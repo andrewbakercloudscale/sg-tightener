@@ -214,3 +214,39 @@ def test_the_worst_external_rules_come_first():
     assert [(x["source"], x["risky"]) for x in got] == [("0.0.0.0/0", True), ("0.0.0.0/0", False),
                                                         ("100.0.0.0/8", False), ("13.0.0.0/8", False)]
     assert got[0]["open"] and got[0]["service"] == "SSH"
+
+
+def _posture_doc(perm, entries):
+    g = {"sg-1": {"name": "admin", "vpc": "vpc-1", "tag": "", "owner": "123456789012",
+                  "rules": [sg_review._rule(perm)], "egress": []}}
+    e = {"eni-1": {"ips": ["10.0.1.5"], "prefixes": [], "groups": ["sg-1"], "subnet": "subnet-pub", "vpc": "vpc-1",
+                   "kind": "EC2 instance", "desc": "", "instance": "", "public": "198.51.100.9", "ipv6": []}}
+    routes = {"read": True, "subnets": {"subnet-pub": {"igw4": True, "igw6": True, "table": "rtb-1"}}, "main": {}}
+    nacls = {"subnet-pub": {"id": "acl-1", "entries": entries, "entries6": []}}
+    snap = {"groups": g, "enis": e, "routes": routes, "nacls": nacls, "stale": []}
+    return {"account": "123456789012", "regions": {"eu-west-1": {"snapshot": snap}}}
+
+
+# the shape snapshot() builds from describe_network_acls: allow tcp 22, then the default deny
+_SSH_ONLY = [{"n": 100, "proto": "6", "allow": True, "cidr": "0.0.0.0/0", "from": 22, "to": 22},
+             {"n": 32767, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]
+
+
+def _exposure(d):
+    return sorted((i["key"], i["sev"]) for i in sg_review.posture_findings(d) if i["key"] in ("exposed", "latent-open"))
+
+
+def test_all_traffic_behind_an_ssh_only_acl_is_exposed():
+    perm = {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    assert _exposure(_posture_doc(perm, _SSH_ONLY)) == [("exposed", "critical")]
+
+
+def test_tcp_all_ports_behind_an_ssh_only_acl_is_exposed():
+    perm = {"IpProtocol": "tcp", "FromPort": 0, "ToPort": 65535, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    assert _exposure(_posture_doc(perm, _SSH_ONLY)) == [("exposed", "critical")]
+
+
+def test_ssh_behind_an_acl_denying_ssh_stays_latent():
+    perm = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    deny = [{"n": 50, "proto": "6", "allow": False, "cidr": "0.0.0.0/0", "from": 22, "to": 22}]
+    assert _exposure(_posture_doc(perm, deny))[0][0] == "latent-open"

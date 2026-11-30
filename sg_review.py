@@ -3608,6 +3608,19 @@ def _revoke_cli(region: str, gid: str, rule: dict, cidr: str = "", ref: str = ""
                    reason or f"sg_review: remove {ports_label(rule)} {'to' if egress else 'from'} {src}")  # fmt: skip
 
 
+def _nacl_refuses(nacl: dict, src, proto: str, lo: int, hi: int) -> dict | None:
+    """The ACL deny when every protocol and port of [lo, hi] is refused; None when anything gets through. The
+    verdict is constant between entry boundaries, so checking the boundary ports is exhaustive."""
+    es = nacl.get("entries") or []
+    protos = [proto] if proto != "-1" else sorted({x["proto"] for x in es} | {"-1"})
+    for p in protos:
+        ports = ({lo} | {max(lo, x["from"]) for x in es if x["from"] <= hi}
+                 | {x["to"] + 1 for x in es if lo <= x["to"] < hi})  # fmt: skip
+        if any(nacl_verdict(nacl, src, p, port) is None for port in ports):
+            return None
+    return nacl_verdict(nacl, src, protos[0], lo)
+
+
 def _route(snap: dict, eni: dict) -> dict | None:
     routes = snap.get("routes") or {}
     if not routes.get("read", "subnets" in routes):
@@ -3659,7 +3672,7 @@ def group_reach(snaps: dict, enis: dict, eni_ids, v6: bool = False) -> dict:
 
 
 def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[bool | None, str]:
-    """Whether the internet can reach `eni` on `rule`'s first port: a public address, a route to an internet
+    """Whether the internet can reach `eni` on any of `rule`'s ports: a public address, a route to an internet
     gateway, and a network ACL that lets it in. (None, why) when that cannot be told."""
     if v6:
         if not eni.get("ipv6"):
@@ -3673,8 +3686,7 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[
         return False, f"its subnet has no {'::/0' if v6 else '0.0.0.0/0'} route to an internet gateway"
     if not v6:
         nacl = (snap.get("nacls") or {}).get(eni.get("subnet", ""))
-        if nacl and nacl_verdict(nacl, SAMPLE_INTERNET, str(rule["proto"]), rule["from"]):
-            v = nacl_verdict(nacl, SAMPLE_INTERNET, str(rule["proto"]), rule["from"])
+        if nacl and (v := _nacl_refuses(nacl, SAMPLE_INTERNET, str(rule["proto"]), rule["from"], rule["to"])):
             return False, f"network ACL {v['acl']} rule {v['rule']} refuses the internet"
     addr = eni["ipv6"][0] if v6 else eni["public"]
     return True, f"{addr} is public and routed to an internet gateway"
