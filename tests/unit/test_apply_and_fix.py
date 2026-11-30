@@ -75,7 +75,7 @@ def test_apply_shows_every_change_its_groups_interfaces_and_request_before_anyth
                                                                          "description": "lb"}}]})
     assert res["status"] == "approved"
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"rules": [
-        {"key": f"{REGION}|{WEB}|tcp|443|443|10.0.0.0/8", "top": ["10.1.0.7", "10.30.0.9"], "seen": 2, "days": 30,
+        {"key": f"{REGION}|{WEB}|6|443|443|10.0.0.0/8", "top": ["10.1.0.7", "10.30.0.9"], "seen": 2, "days": 30,
          "last_used": 1, "action": "tighten"}]})
     p = con.apply_preview({"account": ACCOUNT, "region": REGION})
     assert p["summary"] == {"add": 1, "remove": 1, "groups": 1, "interfaces": 2, "known": True, "at_risk": 1}
@@ -92,7 +92,7 @@ def test_the_apply_preview_says_when_nothing_seen_is_cut_off(con, monkeypatch):
                  "changes": [{"group": WEB, "op": "remove", "rule": {"direction": "in", "proto": "tcp", "from": 8080,
                                                                       "to": 8080, "source": "10.9.0.0/16"}}]})
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"rules": [
-        {"key": f"{REGION}|{WEB}|tcp|8080|8080|10.9.0.0/16", "top": [], "seen": 0, "days": 90, "action": "remove"}]})
+        {"key": f"{REGION}|{WEB}|6|8080|8080|10.9.0.0/16", "top": [], "seen": 0, "days": 90, "action": "remove"}]})
     p = con.apply_preview({"account": ACCOUNT, "region": REGION})
     assert p["summary"]["at_risk"] == 0 and p["changes"][0]["evidence"]["sources"] == 0
 
