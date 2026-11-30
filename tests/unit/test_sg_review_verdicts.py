@@ -121,7 +121,7 @@ def test_own_traffic_acl_health_and_known_services_are_medium(week):
 def test_the_page_has_the_attention_box_and_restore(tmp_path):
     out = tmp_path / "p.html"
     assert sg_review.main(["--data-dir", str(ipintel.DATA_DIR), "demo", "--offline", "--out", str(out)]) == 0
-    page = out.read_text()
+    page = out.read_text(encoding="utf-8")
     for marker in ('id="attention"', "Needs attention", "data-att-restore", "authorize-security-group-ingress",
                    'id="refusedCause"', "verdictBlock"):  # fmt: skip
         assert marker in page, marker
@@ -258,12 +258,12 @@ def test_org_rolls_up_every_account_and_names_the_one_not_read(monkeypatch, tmp_
     code = sg_review.main(["--data-dir", str(ipintel.DATA_DIR), "org", "--regions", demo.REGION, "--offline", "--yes",
                            "--out-dir", str(out)])  # fmt: skip
     assert code == 2  # one account not read
-    roll = json.loads((out / "org.json").read_text())
+    roll = json.loads((out / "org.json").read_text(encoding="utf-8"))
     assert roll["schema"] == "sg-tightener.review-org/v1" and roll["accounts"] == 2 and roll["failed"] == 1
     main, locked = roll["rows"]
     assert main["account"] == demo.ACCOUNT and main["attention"]["critical"] >= 1 and main["items"]
     assert locked["status"] == "not read" and "AccessDenied" in locked["error"]
-    index = (out / "index.html").read_text()
+    index = (out / "index.html").read_text(encoding="utf-8")
     assert f"sg-review-{demo.ACCOUNT}.html" in index and "locked" in index
     assert (out / f"sg-review-{demo.ACCOUNT}.html").exists()
     # every rejected source across the OU, in one list, worst verdict first

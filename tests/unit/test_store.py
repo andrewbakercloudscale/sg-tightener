@@ -87,7 +87,7 @@ def test_an_sqlite_sg_db_copies_across_and_its_audit_chain_still_verifies(tmp_pa
     old = tmp_path / "old" / "sg.db"
     old.parent.mkdir()
     con = sqlite3.connect(old)
-    con.executescript(Path(__file__).parents[1].joinpath("fixtures", "sg_db_sqlite_schema.sql").read_text())
+    con.executescript(Path(__file__).parents[1].joinpath("fixtures", "sg_db_sqlite_schema.sql").read_text(encoding="utf-8"))
     prev = sg_db.GENESIS
     for i in range(3):
         e = {"at": f"2026-01-0{i + 1}T00:00:00+00:00", "actor": "alice", "origin": "tool", "action": "import",

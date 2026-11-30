@@ -44,7 +44,7 @@ def _approved(estate, path="approved.json"):
              {"src": "10.20.33.12", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": api_a},
              {"src": "10.4.9.50", "dst": "10.4.2.11", "dstport": 9100, "protocol": "6", "interface": estate.enis["10.4.2.11"]}]
     doc = {"schema": "sg-tightener.approved/v2", "ips": sorted({f["src"] for f in flows}), "flows": flows}
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         json.dump(doc, fh)
     return path
 
@@ -112,7 +112,7 @@ def test_one_asset_gets_a_group_of_its_own_with_approval_audit_and_revert(estate
 
     assert sg_db.main(["asset-plan", "--region", REGION, "--eni", eni, "--approved", _approved(estate),
                        "--out", "asset-plan.json"]) == 0
-    with open("asset-plan.json") as fh:
+    with open("asset-plan.json", encoding="utf-8") as fh:
         plan = json.load(fh)
     srcs = {r["source"] for r in plan["ingress"]}
     assert "10.0.0.0/8" not in srcs and "172.16.0.0/12" not in srcs, "the wide private ranges are narrowed"

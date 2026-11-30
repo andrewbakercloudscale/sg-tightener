@@ -283,7 +283,7 @@ def test_always_running_on_linux_is_a_systemd_user_service(tmp_path):
     svc = sg_console.Service(["/py", "/a b/sg_console.py", "serve"], system="Linux", home=tmp_path,
                              run=lambda cmd, **k: calls.append(cmd) or R())
     svc.install()
-    text = svc.path.read_text()
+    text = svc.path.read_text(encoding="utf-8")
     assert 'ExecStart="/py" "/a b/sg_console.py" "serve"' in text and "Restart=always" in text
     assert ["systemctl", "--user", "enable", "--now", "sg-console.service"] in calls
     assert not sg_console.Service([], system="Windows", home=tmp_path).status()["supported"]
@@ -302,7 +302,7 @@ def test_the_console_address_stays_the_same_across_restarts(tmp_path):
 
 
 def test_the_page_has_sign_in_read_and_always_running():
-    page = sg_console.ASSET.read_text()
+    page = sg_console.ASSET.read_text(encoding="utf-8")
     for needle in ('id="ssoGo"', 'id="ssoAccounts"', 'id="chosenRows"', 'id="svcOn"', "/api/sso/start", "/api/read/confirm",
                    "/api/autostart", 'data-method="keys"', "/api/keys/use", 'id="ouTree"', "/api/sso/ous", "/api/sso/roles",
                    'id="pRole"', "/api/read/all", "/api/read/all/confirm", 'id="batch"'):

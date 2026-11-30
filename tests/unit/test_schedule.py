@@ -111,6 +111,6 @@ def test_over_the_limit_it_is_priced_and_left_for_a_yes(con):
 
 
 def test_the_page_has_the_schedule_and_accounts_needing_attention():
-    page = sg_console.ASSET.read_text()
+    page = sg_console.ASSET.read_text(encoding="utf-8")
     assert 'id="schedCard"' in page and "/api/schedule" in page
     assert 'id="fAttention"' in page and "Accounts that need attention" in page

@@ -115,7 +115,7 @@ def test_nothing_to_apply_is_an_empty_preview(con):
 
 
 def test_the_page_previews_apply_and_only_a_second_button_applies():
-    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html").read()
+    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html", encoding="utf-8").read()
     i = page.index('$("gApply").addEventListener')
     body = page[i:i + 6000]
     assert body.index("/api/apply-preview") < body.index('"/api/apply", w')
@@ -209,7 +209,7 @@ def test_fix_needs_the_region_in_the_database(con):
 
 
 def test_rejected_traffic_has_a_fix_button_with_everything_known_about_the_source():
-    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html").read()
+    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html", encoding="utf-8").read()
     assert 'data-rfix="' in page and "data-allow" not in page and 'id="fixDlg"' in page
     assert '$("refusedRows").querySelectorAll("[data-rfix]")' in page, "never the Remediate buttons (data-fix) elsewhere"
     for words in ("What it tried to reach", "Why it was refused", "Security groups on the destination", "The destination that refused it", "The source: ",
@@ -238,7 +238,7 @@ def test_refused_rows_carry_every_target_and_the_verdict():
 
 
 def test_surveillance_previews_the_impact_but_offers_no_apply():
-    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html").read()
+    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html", encoding="utf-8").read()
     assert '$("gApply").disabled = surv' not in page and "Preview approved changes" in page
     i = page.index('$("gApply").addEventListener')
     assert 'P.mode === "enforce" ? `<div class="acts"><button class="btn primary" id="gApplyGo">' in page[i:i + 6000]
@@ -249,7 +249,7 @@ def test_the_preview_says_the_accounts_mode(con):
 
 
 def test_fix_offers_the_other_groups_it_was_refused_on_in_the_same_request():
-    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html").read()
+    page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html", encoding="utf-8").read()
     assert 'id="fixAlso" checked' in page and "the group${xs.length === 1 ? \"\" : \"s\"} on the other interfaces" in page
     i = page.index("function wireFix")
     assert '$("fixAlso")?.checked' in page[i:i + 1500] and "new Set(gs)" in page[i:i + 1500]
