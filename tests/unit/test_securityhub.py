@@ -9,6 +9,8 @@ import sg_review
 import sg_store
 import sg_review_demo
 import sg_securityhub as hub
+import dataclasses
+import sg_ou_report
 
 NOW = "2026-11-21T10:00:00.000Z"
 
@@ -74,3 +76,49 @@ def test_ou_findings():
                              "port_range": "22", "severity": "HIGH"}, NOW)
     assert f["AwsAccountId"] == "111122223333" and f["Severity"]["Label"] == "HIGH"
     assert f["Resources"][0]["Id"].endswith("security-group/sg-9")
+
+
+ACCT, REGION = "111111111111", "us-east-1"
+
+
+class FakeHub:
+    def __init__(self, calls, fail):
+        self.calls, self.fail = calls, fail
+
+    def batch_import_findings(self, Findings):
+        if self.fail:
+            raise RuntimeError("throttled")
+        self.calls.append(Findings)
+        return {"SuccessCount": len(Findings), "FailedCount": 0}
+
+
+class FakeSession:
+    def __init__(self):
+        self.calls, self.fail = [], False
+
+    def client(self, name, region_name=None):
+        return FakeHub(self.calls, self.fail)
+
+
+def _row():
+    return dataclasses.asdict(sg_ou_report.Finding(ACCT, "a", REGION, "SG", "sg-1", "0.0.0.0/0", "22", "HIGH"))
+
+
+def _states(sess):
+    return [f["RecordState"] for call in sess.calls for f in call]
+
+
+def test_a_region_whose_scan_failed_keeps_its_findings_open(tmp_path):
+    state, sess = str(tmp_path / "s.json"), FakeSession()
+    sg_ou_report.send_to_securityhub([_row()], {ACCT: sess}, state, [REGION])
+    sess.calls.clear()
+    errors = [{"account_id": ACCT, "region": REGION, "stage": "scan", "error": "boom"}]
+    sg_ou_report.send_to_securityhub([], {ACCT: sess}, state, [REGION], errors)
+    assert "ARCHIVED" not in _states(sess)
+    # an account-wide error (no region) also keeps them open
+    sg_ou_report.send_to_securityhub([], {ACCT: sess}, state, [REGION],
+                                     [{"account_id": ACCT, "region": None, "stage": "x", "error": "e"}])
+    assert "ARCHIVED" not in _states(sess)
+    # a clean run then archives it: the state was kept
+    sg_ou_report.send_to_securityhub([], {ACCT: sess}, state, [REGION], [])
+    assert _states(sess) == ["ARCHIVED"]

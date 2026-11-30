@@ -580,13 +580,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         LOG.info("pandas not installed; wrote JSON only at %s", args.json)
 
     if args.securityhub:
-        send_to_securityhub(report["findings"], sessions, args.securityhub_state, regions)
+        send_to_securityhub(report["findings"], sessions, args.securityhub_state, regions, errors)
     return exit_code(summary, errors)
 
 
-def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regions: Sequence[str] = ()) -> dict:
+def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regions: Sequence[str] = (),
+                        errors: Sequence[dict] = ()) -> dict:
     """Each account's findings to its own Security Hub (BatchImportFindings must come from that account), with
-    the session assumed in it; findings sent last time that are gone are archived."""
+    the session assumed in it; findings sent last time that are gone are archived, except where this run's scan
+    failed (`errors`; an error with no region covers the whole account)."""
     import sg_securityhub
 
     try:
@@ -598,11 +600,13 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
     by_acct: dict[str, list[dict]] = {}
     for r in rows:
         by_acct.setdefault(r["account_id"], []).append(sg_securityhub.from_ou_finding(r, now))
+    failed = {(e.get("account_id"), e.get("region")) for e in errors}
     total = {"sent": 0, "failed": 0, "archived": 0}
     for aid, sess in sessions.items():
         grouped = sg_securityhub.by_region(by_acct.get(aid, []))
         for region in sorted(set(grouped) | set(regions)):
-            todo = sg_securityhub.plan(grouped.get(region, []), state, f"{aid}/{region}", now)
+            complete = (aid, region) not in failed and (aid, None) not in failed
+            todo = sg_securityhub.plan(grouped.get(region, []), state, f"{aid}/{region}", now, archive=complete)
             if not todo:
                 continue
             try:
