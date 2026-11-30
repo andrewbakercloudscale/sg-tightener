@@ -1502,6 +1502,8 @@ def slice_sets(qsets: list, s: int) -> list:
     if s3:
         return s3
     cw = [q for q in qsets if not q.get("s3")]
+    # Logs Insights takes at most 50 log groups per query: one query per 50, sets saved in docs included
+    cw = [{**q, "groups": q["groups"][i:i + 50]} for q in cw for i in range(0, len(q["groups"]), 50)]
     return cw or [q for q in qsets if q.get("s3")]
 
 

@@ -1218,3 +1218,36 @@ def test_resets_are_put_down_to_kafka_sts_or_idle_rds():
     assert got["sts-churn"]["resets"] == 100
     assert got["rds-idle"]["resets"] == 30, "only resets RDS sent"
     assert sg_flows.reset_issues({"regions": {}, "chunks": []}) == {}
+
+
+class _Logs:
+    """A fake CloudWatch Logs client: records the groups of each query; only vpc-flow-55 holds a flow."""
+
+    def __init__(self):
+        self.calls, self.qs = [], {}
+
+    def start_query(self, logGroupNames, **_):
+        self.calls.append(list(logGroupNames))
+        qid = str(len(self.calls))
+        self.qs[qid] = "vpc-flow-55" in logGroupNames
+        return {"queryId": qid}
+
+    def get_query_results(self, queryId):
+        rows = []
+        if self.qs[queryId]:
+            rows = [[{"field": "src", "value": "10.0.1.9"}, {"field": "dst", "value": "10.0.0.5"},
+                     {"field": "eni", "value": "eni-55"}, {"field": "proto", "value": "6"},
+                     {"field": "dport", "value": "443"}, {"field": "action", "value": "ACCEPT"},
+                     {"field": "flows", "value": "3"}]]
+        return {"status": "Complete", "results": rows, "statistics": {"bytesScanned": 1}}
+
+
+def test_log_groups_after_the_50th_are_queried():
+    snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
+                           "format": sg_review.DEFAULT_FORMAT} for i in range(60)]}
+    qsets = sg_review.query_sets(snap)
+    logs = _Logs()
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", 0, 3600, qsets, ["10.0.0.0/16"])
+    assert all(len(g) <= 50 for g in logs.calls)
+    assert sorted(g for call in logs.calls for g in call) == [f"vpc-flow-{i:02d}" for i in range(60)]
+    assert any(r[2] == "eni-55" for r in c["rows"])
