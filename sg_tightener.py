@@ -1209,9 +1209,9 @@ def iter_s3_flow_log_lines(
     """Yield (object summary, lines) for every flow-log object in the window.
 
     Objects are selected by LastModified. ``.gz`` objects are decompressed.
-    An object that cannot be read is logged and skipped; if more than 10% of
-    the objects in the window fail, RuntimeError is raised after the last
-    one, so nobody acts on a partial view.
+    An object that cannot be read is logged and skipped; if any object in the
+    window failed, RuntimeError is raised after the last one, naming how many,
+    so nobody acts on a partial view.
     """
     prefix = (prefix or "").rstrip("/")
     total = 0
@@ -1232,9 +1232,9 @@ def iter_s3_flow_log_lines(
                 LOG.warning("failed to read s3://%s/%s: %s", bucket, obj["Key"], exc)
                 continue
             yield obj, lines
-    if total and failed / total > 0.10:
+    if failed:
         raise RuntimeError(
-            f"S3 flow-log read failure ratio {failed}/{total} exceeds 10% — refusing "
+            f"{failed} of {total} S3 flow-log objects could not be read — refusing "
             "to act on a partial view. Check IAM and bucket policies."
         )
 

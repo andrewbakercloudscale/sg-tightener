@@ -859,3 +859,27 @@ class TestOrgReports:
 
         findings, errors = sg_transfer_audit._scan_region(Session(), "111", "a", "eu-west-1")
         assert findings == [] and errors and errors[0]["stage"] == "transfer"
+
+
+def test_one_unreadable_s3_object_fails_the_read():
+    import datetime as dt
+    import io
+
+    import pytest
+
+    import sg_tightener
+
+    t = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+    objs = [{"Key": f"k{i}.log", "LastModified": t} for i in range(20)]
+
+    class S3:
+        def get_paginator(self, name):
+            return type("P", (), {"paginate": lambda self, **kw: [{"Contents": objs}]})()
+
+        def get_object(self, Bucket, Key):
+            if Key == "k7.log":
+                raise OSError("AccessDenied")
+            return {"Body": io.BytesIO(b"line\n")}
+
+    with pytest.raises(RuntimeError, match="1 of 20"):
+        list(sg_tightener.iter_s3_flow_log_lines(S3(), "b", "", t - dt.timedelta(hours=1), t + dt.timedelta(hours=1)))
