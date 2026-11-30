@@ -133,3 +133,32 @@ def test_a_read_uses_s3_from_its_flow_log_on_and_cloudwatch_before(data, monkeyp
     (chunk,) = sg_review.read_chunk(object(), "eu-west-1", since, since + 3600, qsets, ["10.0.0.0/16"])
     assert chunk["st"] == "ok" and chunk["b"] == 12345 and len(fake.sql) == 1
     assert chunk["rows"][0][:6] == ["10.1.0.9", "10.0.0.5", "eni-1", "6", 443, "ACCEPT"]
+
+
+ATHENA_CFG = {"on": True, "account": "999988887777", "region": "eu-west-1", "database": "vpc_flow_logs",
+              "table": "flow_logs", "workgroup": "primary", "output": "s3://athena-results/sgt/",
+              "bucket": "org-flow-logs", "prefix": "", "layout": "hive", "hourly": True}  # fmt: skip
+
+
+class _FailedAthena:
+    def __init__(self, why):
+        self.why = why
+
+    def start_query_execution(self, **kw):
+        return {"QueryExecutionId": "q1"}
+
+    def get_query_execution(self, QueryExecutionId):
+        return {"QueryExecution": {"Status": {"State": "FAILED", "StateChangeReason": self.why},
+                                   "Statistics": {"DataScannedInBytes": 0}}}  # fmt: skip
+
+
+def test_a_missing_table_is_a_failed_read_not_an_empty_one(monkeypatch):
+    why = "TABLE_NOT_FOUND: line 1:15: Table 'awsdatacatalog.flowlogs.vpc_flow_logs' does not exist"
+    got, _, status = sg_athena.run(ATHENA_CFG, "SELECT 1", client=_FailedAthena(why))
+    assert got is None and status.startswith("Failed: TABLE_NOT_FOUND")
+    got, _, status = sg_athena.run(ATHENA_CFG, "SELECT 1", client=_FailedAthena("SCHEMA_NOT_FOUND: x does not exist"))
+    assert got is None
+    monkeypatch.setattr(sg_athena, "_client", lambda cfg: _FailedAthena(why))
+    assert sg_athena.test(ATHENA_CFG)["ok"] is False
+    got, _, status = sg_athena.run(ATHENA_CFG, "SELECT 1", client=_FailedAthena("NoSuchKey: gone"))
+    assert got == [] and status == "Complete"
