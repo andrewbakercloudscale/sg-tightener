@@ -252,6 +252,7 @@ def load_names(path=None) -> list[dict]:
 # ------------------------------------------------------------------------------------- flow-log reads
 
 ROWS = 10000  # the most rows one Logs Insights query returns
+INSIGHTS_MAX_GROUPS = 50  # the most log groups one Logs Insights query reads
 MIN_SPLIT = 60  # a slice that hits ROWS is halved while longer than this (the busiest VPCs read: under 4 minutes)
 EPHEMERAL = 32768  # ports from here up are folded into one: replies to the account's own connections land there
 PRIVATE_V4 = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
@@ -474,10 +475,12 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
               cancelled=lambda: False) -> tuple[list[dict] | None, int, str]:  # fmt: skip
     """(rows or None, bytes scanned, status) of one Logs Insights query over [start, end). A slice before the
     log group existed, or older than its retention, holds nothing: no rows, not an error."""
+    if len(groups) > INSIGHTS_MAX_GROUPS:  # Logs Insights would read only some of them: callers batch (slice_sets)
+        raise ValueError(f"one Logs Insights query reads at most {INSIGHTS_MAX_GROUPS} log groups, not {len(groups)}")
     try:
         qid = with_backoff(
             lambda: logs.start_query(
-                logGroupNames=groups[:50], startTime=int(start), endTime=int(end) - 1, queryString=query, limit=ROWS
+                logGroupNames=groups, startTime=int(start), endTime=int(end) - 1, queryString=query, limit=ROWS
             )  # fmt: skip
         )["queryId"]
     except ClientError as exc:
@@ -1351,7 +1354,8 @@ def plan(now: float, days: int, have=()) -> list[tuple[int, int]]:
 
 def query_sets(snap: dict, account: str = "") -> list[dict]:
     """The flow logs one region's queries read: CloudWatch Logs destinations, active, in a format that has
-    the fields needed, grouped by format (one query per format). With flow logs in S3 set up (sg_athena), the
+    the fields needed, grouped by format (one set per format, read in queries of up to INSIGHTS_MAX_GROUPS log
+    groups each: slice_sets). With flow logs in S3 set up (sg_athena), the
     flow logs delivered to that bucket too: one Athena query per format, from when the first was created."""
     import sg_athena
 
@@ -1476,6 +1480,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
     out = {"r": region, "s": s, "e": e, "st": st, "b": nbytes, "rows": rows, "pub": pub, "pc": pub_cut,
            "err": "; ".join(errors)}
     out["q1"] = 1  # one scan per slice (before, a second query scanned it all again for refused internet sources)
+    out["g50"] = 1  # every log group read (before, only the first 50 per format: missed_groups)
     if has_rst:
         out["rst"] = rst  # connection resets were counted in this slice (its format has tcp-flags)
     if top:
@@ -1502,8 +1507,9 @@ def slice_sets(qsets: list, s: int) -> list:
     if s3:
         return s3
     cw = [q for q in qsets if not q.get("s3")]
-    # Logs Insights takes at most 50 log groups per query: one query per 50, sets saved in docs included
-    cw = [{**q, "groups": q["groups"][i:i + 50]} for q in cw for i in range(0, len(q["groups"]), 50)]
+    # one query per INSIGHTS_MAX_GROUPS log groups, sets saved in docs included
+    n = INSIGHTS_MAX_GROUPS
+    cw = [{**q, "groups": q["groups"][i:i + n]} for q in cw for i in range(0, len(q["groups"]), n)]
     return cw or [q for q in qsets if q.get("s3")]
 
 
@@ -1595,7 +1601,7 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
         missing = 0
         for r in regions:
             have = [(c["s"], c["e"]) for c in doc["chunks"] if c["r"] == r and c["st"] in ("ok", "cut")
-                    and not coarse_cut(c)]  # cut hours are read again
+                    and not coarse_cut(c) and not missed_groups(doc, c)]  # cut hours are read again
             missing += sum(e - s for s, e in plan(now, days, have))
         est = rate * missing if rate is not None else None
         out.append({"days": days, "missing_hours": round(missing / HOUR, 1), "bytes": est,
@@ -4573,7 +4579,7 @@ def plan_read(sess, doc: dict, regions: Sequence[str], days: int, now: float, sa
             doc["chunks"] = [c for c in doc["chunks"] if c["r"] != region or "egr" in c]
         drop_stale_tails(doc, region, now)
         have = [(c["s"], c["e"]) for c in doc["chunks"] if c["r"] == region and c["st"] in ("ok", "cut")
-                and not c.get("tail") and not coarse_cut(c)]  # fmt: skip
+                and not c.get("tail") and not coarse_cut(c) and not missed_groups(doc, c)]  # fmt: skip
         vpcs = _vpc_ranges(entry["snapshot"])
         span = None if _whole(entry) else entry.get("slice")  # how short slices had to be to fit the row limit
         tasks += [(region, a, b, qsets, vpcs) for s, e in plan(now, days, have) for a, b in _pieces(s, e, span)]
@@ -4602,6 +4608,17 @@ def coarse_cut(c: dict) -> bool:
     """A slice that hit the row limit while it could still have been split (read before slices went below an
     hour): read again, split finer, and replaced."""
     return c["st"] == "cut" and c["e"] - c["s"] > MIN_SPLIT and not c.get("top")
+
+
+def missed_groups(doc: dict, c: dict) -> bool:
+    """A slice read before log groups were queried INSIGHTS_MAX_GROUPS at a time, in a region with more than
+    that for one format: the groups after the 50th were never read, so it is read again and replaced."""
+    if "g50" in c:
+        return False
+    qsets = (doc["regions"].get(c["r"]) or {}).get("query_sets") or []
+    if any(q.get("s3") and c["s"] >= (q.get("since") or 0) for q in qsets):  # read through Athena: no such limit
+        return False
+    return any(len(q.get("groups") or []) > INSIGHTS_MAX_GROUPS for q in qsets)
 
 
 def _whole(entry: dict) -> bool:
@@ -4682,7 +4699,8 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
         with lock:
             if any(c["st"] != "failed" for c in got):  # replaces an earlier read of these hours that hit the row limit
                 doc["chunks"] = [c for c in doc["chunks"]
-                                 if not (c["r"] == region and coarse_cut(c) and c["s"] < e and c["e"] > s)]  # fmt: skip
+                                 if not (c["r"] == region and (coarse_cut(c) or missed_groups(doc, c))
+                                         and c["s"] < e and c["e"] > s)]  # fmt: skip
             if region in hint["_whole"] and region in doc["regions"]:
                 doc["regions"][region]["whole"] = 1
                 doc["regions"][region].pop("slice", None)

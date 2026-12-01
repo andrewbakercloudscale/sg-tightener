@@ -1251,3 +1251,51 @@ def test_log_groups_after_the_50th_are_queried():
     assert all(len(g) <= 50 for g in logs.calls)
     assert sorted(g for call in logs.calls for g in call) == [f"vpc-flow-{i:02d}" for i in range(60)]
     assert any(r[2] == "eni-55" for r in c["rows"])
+
+
+def test_one_query_refuses_more_log_groups_than_logs_insights_reads():
+    with pytest.raises(ValueError, match="at most 50"):
+        sg_review.run_query(_Logs(), [f"g{i}" for i in range(51)], "q", 0, 3600)
+
+
+def _groups_doc(n):
+    """A doc whose one region has n log groups in one format and one hour read before groups were batched."""
+    start = 1_790_000_000 // 3600 * 3600
+    snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
+                           "format": sg_review.DEFAULT_FORMAT} for i in range(n)]}
+    doc = sg_review.new_doc("111122223333", "")
+    doc["regions"]["eu-west-1"] = {"query_sets": sg_review.query_sets(snap)}
+    old = {"r": "eu-west-1", "s": start, "e": start + 3600, "st": "ok", "b": 5, "rows": [], "pub": [], "pc": False,
+           "err": "", "q1": 1}
+    doc["chunks"] = [old]
+    return doc, old, start
+
+
+def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups_were_missed():
+    many, old, start = _groups_doc(60)
+    few, _, _ = _groups_doc(40)
+    now = start + 3 * 3600
+    missing = lambda d: sg_review.estimate(d, "111122223333", now=now)["ranges"][0]["missing_hours"]
+    assert sg_review.missed_groups(many, old) and not sg_review.missed_groups(few, few["chunks"][0])
+    on_s3, s3_old, _ = _groups_doc(60)
+    on_s3["regions"]["eu-west-1"]["query_sets"].append({"format": sg_review.DEFAULT_FORMAT, "s3": "1", "since": start})
+    assert not sg_review.missed_groups(on_s3, s3_old), "an hour read through Athena never missed groups"
+    assert missing(many) == missing(few) + 1, "the hour that missed groups 51 to 60 is read again"
+
+    logs = _Logs()
+
+    class Sess:
+        def client(self, *_a, **_k):
+            return logs
+
+    orig = sg_review.save
+    sg_review.save = lambda d: None
+    try:
+        qsets = many["regions"]["eu-west-1"]["query_sets"]
+        sg_review.run_read(Sess(), many, [("eu-west-1", start, start + 3600, qsets, ["10.0.0.0/16"])], 1, now)
+    finally:
+        sg_review.save = orig
+    assert old not in many["chunks"], "replaced, not counted twice"
+    (new,) = many["chunks"]
+    assert new["g50"] == 1 and any(r[2] == "eni-55" for r in new["rows"])
+    assert missing(many) == missing(few)
