@@ -284,7 +284,7 @@ falling back to `AWS_REGION`. Writes `sg_compact-manifest-<ts>.json`.
 | `--out` | `report.xlsx` | Excel report |
 | `--json` | `report.json` | JSON report |
 | `--max-workers` | `16` | Parallel account/region scans |
-| `--securityhub` | off | Also send each account's findings to its Security Hub (ASFF), and archive the ones no longer found |
+| `--securityhub` | off | Also send each account's findings to its Security Hub (ASFF), and archive the ones no longer found, except in a region whose scan failed this run |
 | `--securityhub-state` | `securityhub-state.json` | What was sent last time, used to archive |
 
 Exit codes: `0` every account and region scanned, nothing CRITICAL; `1` a

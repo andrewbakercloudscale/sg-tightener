@@ -600,7 +600,8 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
     by_acct: dict[str, list[dict]] = {}
     for r in rows:
         by_acct.setdefault(r["account_id"], []).append(sg_securityhub.from_ou_finding(r, now))
-    failed = {(e.get("account_id"), e.get("region")) for e in errors}
+    # an optional check (PrivateLink, reachability) refused on every run must not stop archiving
+    failed = {(e.get("account_id"), e.get("region")) for e in errors if not e.get("optional")}
     total = {"sent": 0, "failed": 0, "archived": 0}
     for aid, sess in sessions.items():
         grouped = sg_securityhub.by_region(by_acct.get(aid, []))

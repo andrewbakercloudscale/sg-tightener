@@ -82,22 +82,20 @@ ACCT, REGION = "111111111111", "us-east-1"
 
 
 class FakeHub:
-    def __init__(self, calls, fail):
-        self.calls, self.fail = calls, fail
+    def __init__(self, calls):
+        self.calls = calls
 
     def batch_import_findings(self, Findings):
-        if self.fail:
-            raise RuntimeError("throttled")
         self.calls.append(Findings)
         return {"SuccessCount": len(Findings), "FailedCount": 0}
 
 
 class FakeSession:
     def __init__(self):
-        self.calls, self.fail = [], False
+        self.calls = []
 
     def client(self, name, region_name=None):
-        return FakeHub(self.calls, self.fail)
+        return FakeHub(self.calls)
 
 
 def _row():
@@ -121,4 +119,15 @@ def test_a_region_whose_scan_failed_keeps_its_findings_open(tmp_path):
     assert "ARCHIVED" not in _states(sess)
     # a clean run then archives it: the state was kept
     sg_ou_report.send_to_securityhub([], {ACCT: sess}, state, [REGION], [])
+    assert _states(sess) == ["ARCHIVED"]
+
+
+def test_a_failed_optional_check_does_not_stop_archiving(tmp_path):
+    state, sess = str(tmp_path / "s.json"), FakeSession()
+    sg_ou_report.send_to_securityhub([_row()], {ACCT: sess}, state, [REGION])
+    sess.calls.clear()
+    # a role without the PrivateLink permissions gets this error on every run
+    errors = [{"account_id": ACCT, "region": REGION, "stage": "privatelink-services", "error": "denied",
+               "optional": True}]
+    sg_ou_report.send_to_securityhub([], {ACCT: sess}, state, [REGION], errors)
     assert _states(sess) == ["ARCHIVED"]
