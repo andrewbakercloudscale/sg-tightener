@@ -178,6 +178,39 @@ def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate, c
     assert not any("NOTE" in line for line in sg_assets.plan_text(plain))
 
 
+def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_logged(estate, monkeypatch, capsys):
+    """Regression: the request kept a fixed list of the plan's keys, so the note stopped at whoever planned it."""
+    _Who(monkeypatch)
+    assert sg_db.main(["import", "--regions", REGION]) == 0
+    path, eni = _approved(estate), estate.enis["10.4.2.10"]
+    with open(path) as fh:
+        approved = json.load(fh)
+    approved["flows"].append({"src": "10.20.33.77", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"})
+    approved["ips"].append("10.20.33.77")
+    with open(path, "w") as fh:
+        json.dump(approved, fh)
+    assert sg_db.main(["asset-plan", "--region", REGION, "--eni", eni, "--approved", path, "--out", "asset-plan.json"]) == 0
+    note = "NOTE: flows to 10.4.2.10 were logged by an interface that is gone"
+    assert note in capsys.readouterr().out
+    assert sg_db.main(["asset-propose", "--plan", "asset-plan.json", "--reason", "isolate api-a"]) == 0
+    (req,) = _db().requests("approved")  # approvals are off here: one person's request is approved as made
+    assert req["changes"]["logged_by_missing_interface"] == ["10.4.2.10"]
+    capsys.readouterr()
+    assert sg_db.main(["requests"]) == 0
+    assert note in capsys.readouterr().out
+
+    other = estate.enis["10.4.2.11"]
+    assert sg_db.main(["asset-plan", "--region", REGION, "--eni", other, "--approved", path, "--out", "other.json"]) == 0
+    with open("other.json") as fh:
+        plan = json.load(fh)
+    older = {k: v for k, v in plan.items() if k not in ("logged_by_missing_interface", "integrity")}  # as it was written before
+    with open("older.json", "w") as fh:
+        json.dump(sg_db.sg_tightener.sign(older, plan["integrity"]["by"]), fh)
+    assert sg_db.main(["asset-propose", "--plan", "older.json", "--reason", "isolate api-a"]) == 0
+    (old,) = [r for r in _db().requests("approved") if r["changes"]["eni"] == other]
+    assert old["changes"]["logged_by_missing_interface"] == []
+
+
 def test_an_asset_keeps_flows_to_a_prefix_delegated_to_it(estate):
     """Pods get addresses from a prefix delegated to the node's interface. A flow to one of them with no interface
     id, or logged by an interface that is gone, is the asset's, as build_plan already reads it."""

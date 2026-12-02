@@ -188,7 +188,6 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         synthetic = {"GroupId": f"asset:{a['eni']}", "GroupName": f"sgt-{a['eni']}", "VpcId": a["vpc_id"],
                      "IpPermissions": [sg_db.to_permission(r, d) for r, d in sorted(ingress.items())]}  # fmt: skip
         iface = {**raw[a["eni"]], "Groups": [{"GroupId": synthetic["GroupId"]}]}
-        ips = set(a["ips"])
         # A flow to this address logged by an interface that is gone may have reached this asset or an earlier
         # holder of the address: nothing says which, so it is kept, as a flow with no interface id is.
         own = sg_tightener.InterfaceIndex([iface])  # its addresses and delegated prefixes, as build_plan matches them
@@ -257,6 +256,7 @@ def propose(store: sg_db.Store, plan: dict, actor: str, reason: str, ticket: str
             raise AssetError(f"request #{c['id']} for {plan['eni']} is already {c['status']}")
     body = {k: plan[k] for k in ("eni", "instance", "vpc_id", "from_groups", "group_name", "ingress", "egress",
                                  "narrowed", "evidence", "generated_at")}  # fmt: skip
+    body["logged_by_missing_interface"] = plan.get("logged_by_missing_interface", [])  # absent from an older plan
     body["kind"] = "asset"
     rid = store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING id",

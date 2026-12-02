@@ -158,7 +158,7 @@ def test_destination_with_no_known_interface_is_kept_per_rule(estate, caplog):
     with caplog.at_level("WARNING", logger="sg_tightener"):
         plan = _plan(approved)
     assert plan["unattributed_destinations"] == ["10.4.7.99"] and plan["logged_by_missing_interface"] == []
-    assert "match no network interface" in caplog.text and "the traffic went to the old holder" not in caplog.text
+    assert "match no network interface" in caplog.text and "are held by an interface in" not in caplog.text
     reused = {**approved, "flows": approved["flows"] + [{**approved["flows"][0], "dst": "10.4.1.20", "interface": "eni-0deleted"}]}
     with caplog.at_level("WARNING", logger="sg_tightener"):
         assert sg_tightener.plan_from_approved(reused, REGION)["logged_by_missing_interface"] == ["10.4.1.20"]
