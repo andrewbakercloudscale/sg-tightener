@@ -861,7 +861,7 @@ class TestOrgReports:
         assert findings == [] and errors and errors[0]["stage"] == "transfer"
 
 
-def test_one_unreadable_s3_object_fails_the_read():
+def test_unreadable_s3_objects_fail_the_read_and_name_the_first():
     import datetime as dt
     import io
 
@@ -877,9 +877,9 @@ def test_one_unreadable_s3_object_fails_the_read():
             return type("P", (), {"paginate": lambda self, **kw: [{"Contents": objs}]})()
 
         def get_object(self, Bucket, Key):
-            if Key == "k7.log":
+            if Key in ("k7.log", "k12.log"):
                 raise OSError("AccessDenied")
             return {"Body": io.BytesIO(b"line\n")}
 
-    with pytest.raises(RuntimeError, match="1 of 20"):
+    with pytest.raises(RuntimeError, match=r"2 of 20 .* s3://b/k7\.log "):
         list(sg_tightener.iter_s3_flow_log_lines(S3(), "b", "", t - dt.timedelta(hours=1), t + dt.timedelta(hours=1)))

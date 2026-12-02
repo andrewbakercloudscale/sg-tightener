@@ -1210,12 +1210,13 @@ def iter_s3_flow_log_lines(
 
     Objects are selected by LastModified. ``.gz`` objects are decompressed.
     An object that cannot be read is logged and skipped; if any object in the
-    window failed, RuntimeError is raised after the last one, naming how many,
-    so nobody acts on a partial view.
+    window failed, RuntimeError is raised after the last one, naming how many
+    and the first, so nobody acts on a partial view.
     """
     prefix = (prefix or "").rstrip("/")
     total = 0
     failed = 0
+    first = ""
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
@@ -1229,13 +1230,15 @@ def iter_s3_flow_log_lines(
                 lines = body.decode("utf-8", errors="ignore").splitlines()
             except Exception as exc:  # noqa: BLE001 — broad on purpose, see docstring
                 failed += 1
+                first = first or obj["Key"]
                 LOG.warning("failed to read s3://%s/%s: %s", bucket, obj["Key"], exc)
                 continue
             yield obj, lines
     if failed:
         raise RuntimeError(
-            f"{failed} of {total} S3 flow-log objects could not be read — refusing "
-            "to act on a partial view. Check IAM and bucket policies."
+            f"{failed} of {total} S3 flow-log objects could not be read, the first "
+            f"s3://{bucket}/{first} — refusing to act on a partial view. Check IAM "
+            "and bucket policies, and remove or replace any corrupt object."
         )
 
 
