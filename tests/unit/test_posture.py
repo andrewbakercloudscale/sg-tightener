@@ -250,3 +250,13 @@ def test_ssh_behind_an_acl_denying_ssh_stays_latent():
     perm = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
     deny = [{"n": 50, "proto": "6", "allow": False, "cidr": "0.0.0.0/0", "from": 22, "to": 22}]
     assert _exposure(_posture_doc(perm, deny))[0][0] == "latent-open"
+
+
+def test_a_range_is_exposed_between_ports_the_acl_denies():
+    # an ACL that blocks SSH and RDP and allows the rest, as snapshot() reads it
+    acl = [{"n": 100, "proto": "6", "allow": False, "cidr": "0.0.0.0/0", "from": 22, "to": 22},
+           {"n": 110, "proto": "6", "allow": False, "cidr": "0.0.0.0/0", "from": 3389, "to": 3389},
+           {"n": 200, "proto": "-1", "allow": True, "cidr": "0.0.0.0/0", "from": 0, "to": 65535},
+           {"n": 32767, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]
+    perm = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 3389, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    assert _exposure(_posture_doc(perm, acl)) == [("exposed", "critical")]
