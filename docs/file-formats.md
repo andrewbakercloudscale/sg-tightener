@@ -46,7 +46,9 @@ interface is kept on **every** group whose rule admits it (the older per-rule
 behaviour) and listed in the plan, so a replaced interface never costs access:
 
 * a `dst` that no interface in the region owns now (deleted or replaced, such
-  as a Fargate task or an autoscaled instance, or in another account): see
+  as a Fargate task or an autoscaled instance, or in another account), or a
+  flow whose `interface` is not in the region now (deleted, or another
+  account's), even when an interface here holds the address: see
   `unattributed_destinations`;
 * an address in `ips` that no flow mentions: see `sources_without_flows`.
 
@@ -110,7 +112,8 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `removed_without_evidence` | Eligible rules with no observed traffic: revoked, nothing authorised in their place |
 | `port_merge_flagged` | Several eligible port ranges on the same protocol could be merged |
 | `attribution` | `per-group` (built from `flows`) or `per-rule` (an `approved.json` without them) |
-| `unattributed_destinations` | Per-group plans only: destinations that matched no network interface; their sources were kept per rule |
+| `unattributed_destinations` | Per-group plans only: destinations that matched no network interface, or whose logging interface is not in the region now (deleted, or another account's); their sources were kept per rule |
+| `logged_by_missing_interface` | Per-group plans only: the `unattributed_destinations` that an interface in the region holds now, while their flows were logged by one that is not there (deleted, or another account's). The traffic may have gone to an earlier holder of the address. An asset plan (`sg_db.py asset-plan`) has the same key, for the asset's own addresses |
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |

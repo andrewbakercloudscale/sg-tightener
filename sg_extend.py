@@ -468,6 +468,7 @@ def resolve_destination_groups(
     """
     index = InterfaceIndex(interfaces)
     out: dict[tuple[str, str | None], set[str]] = {}
+    gone: list[str] = []  # logged by an interface not in the region now, at an address another one holds
     for dst, iface in set(destinations):
         eni, status = index.resolve(dst, iface)
         if status == "ambiguous":
@@ -476,9 +477,16 @@ def resolve_destination_groups(
                         "interface-id; skipped rather than opened in all of them (pass "
                         "--groups, or add ${interface-id} to the log format)", dst, len(vpcs))
             continue
+        if status == "unknown" and index.owners(dst):  # held here, so only the logging interface is missing
+            gone.append(f"{dst} ({iface})")
         gids = index.groups(eni)
         if gids:
             out[(dst, iface)] = gids
+    if gone:
+        LOG.warning("%d destination(s) were logged by an interface that is not in this region now (deleted, "
+                    "or another account's), so they cannot be tied to the interface holding the address and "
+                    "are not used to choose groups (pass --groups to choose them): %s%s",
+                    len(gone), ", ".join(sorted(gone)[:20]), " ..." if len(gone) > 20 else "")
     return out
 
 

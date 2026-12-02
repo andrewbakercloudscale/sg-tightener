@@ -370,9 +370,51 @@ class TestPerGroupPlan:
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-api", _rule(443, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.9.9.9", 5432)],
                           interfaces=[_eni("10.4.1.20", "sg-db")])
-        assert plan["unattributed_destinations"] == ["10.9.9.9"]
+        assert plan["unattributed_destinations"] == ["10.9.9.9"] and plan["logged_by_missing_interface"] == []
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
+        gone = build_plan(sgs, ["10.1.1.1"], flows=[_iflow("10.1.1.1", "10.9.9.9", 5432, "eni-gone")],
+                          interfaces=[_eni("10.4.1.20", "sg-db")])
+        assert gone["logged_by_missing_interface"] == [], "no interface here holds 10.9.9.9: nothing was reused"
         assert _granted(plan, "sg-api") == set()  # port 5432 is not 443
+
+    def test_a_deleted_interface_whose_address_was_reused_keeps_its_groups_sources(self):
+        """The record names the interface that logged it. eni-old is gone and eni-new holds its address now:
+        the flow is no evidence for sg-new alone, and sg-old (still on a replacement) must keep the source."""
+        line = "2 111122223333 eni-old 10.1.1.1 10.4.1.20 40000 5432 6 3 180 1700000000 1700000060 ACCEPT OK"
+        (r,) = sg_tightener.flow_records([line], sg_tightener.DEFAULT_LOG_FORMAT_FIELDS)  # the reader analyse uses, so the key names are the real ones
+        flow = sg_tightener._flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
+        assert flow["interface"] == "eni-old"
+        sgs = [_group("sg-old", _rule(5432, "10.0.0.0/8")), _group("sg-new", _rule(5432, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-new", "vpc-a", "10.4.1.20", "sg-new"), _x_eni("eni-old2", "vpc-a", "10.4.1.99", "sg-old")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=[flow], interfaces=enis)
+        assert plan["unattributed_destinations"] == plan["logged_by_missing_interface"] == ["10.4.1.20"]
+        live = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-new"}], interfaces=enis)
+        assert live["logged_by_missing_interface"] == [] and "sg-old" not in {g["group_id"] for g in live["groups"] if g["authorise"]}
+        bare = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-bare"}],
+                          interfaces=[_x_eni("eni-bare", "vpc-a", "10.4.1.20")])
+        assert bare["unattributed_destinations"] == ["10.4.1.20"] and bare["logged_by_missing_interface"] == [], \
+            "an interface with no groups is there: its flow is unattributed, not logged by a missing one"
+        assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
+        dash = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "-"}], interfaces=enis)
+        assert dash["logged_by_missing_interface"] == dash["unattributed_destinations"] == [], \
+            "a dash is no interface id, not a deleted interface: the address decides, as it does with none"
+        assert "sg-old" not in {g["group_id"] for g in dash["groups"] if g["authorise"]}
+        twice = [*enis, _x_eni("eni-b", "vpc-b", "10.4.1.20", "sg-old")]  # the address in two VPCs, and no interface id
+        amb = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": None}], interfaces=twice)
+        assert amb["ambiguous_destinations"] == ["10.4.1.20"] and amb["logged_by_missing_interface"] == []
+        assert _granted(plan, "sg-new") == {(5432, "10.1.1.1/32")}, "kept per rule, as any unattributed source is"
+
+    def test_the_sending_sides_copy_from_a_deleted_sender_is_kept_everywhere_not_dropped(self):
+        """No flow-direction in the format: eni-client logged its own copy of a connection to the database and
+        has since been deleted. Nothing tells that record from a deleted receiver's, so it is kept per rule: the
+        plan is wider than the traffic, never narrower. Dropping it when the receiver also logged the
+        connection would lose a deleted receiver's evidence whenever the new holder got the same traffic."""
+        sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-other", _rule(5432, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-db", "vpc-a", "10.4.1.20", "sg-db"), _x_eni("eni-x", "vpc-a", "10.4.1.99", "sg-other")]
+        flows = [_iflow("10.1.1.1", "10.4.1.20", 5432, "eni-db"), _iflow("10.1.1.1", "10.4.1.20", 5432, "eni-client")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=flows, interfaces=enis)
+        assert plan["unattributed_destinations"] == ["10.4.1.20"] and plan["sender_side_records_ignored"] == 0
+        assert _granted(plan, "sg-db") == _granted(plan, "sg-other") == {(5432, "10.1.1.1/32")}
 
     def test_missing_destination_counts_as_unknown(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
@@ -606,6 +648,23 @@ class TestSgExtendResolution:
             self.ENIS, [("10.0.3.20", None), ("10.0.3.21", "eni-node")])
         assert out == {("10.0.3.20", None): {"sg-pods"}, ("10.0.3.21", "eni-node"): {"sg-pods"}}
 
+    def test_a_reject_logged_by_a_deleted_interface_opens_nothing_on_the_address_new_holder(self, caplog):
+        import sg_extend
+        with caplog.at_level("WARNING", logger="sg_extend"):
+            assert sg_extend.resolve_destination_groups(
+                self.ENIS[2:], [("10.0.3.4", "eni-gone"), ("10.0.3.20", "eni-gone2")]) == {}
+        assert caplog.text.count("\n") == 1, "one line however many there are"
+        assert "2 destination(s) were logged by an interface that is not in this region now" in caplog.text
+        assert caplog.text.endswith("10.0.3.20 (eni-gone2), 10.0.3.4 (eni-gone)\n")
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="sg_extend"):
+            sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.0.3.4", f"eni-{n:02d}") for n in range(21)])
+        assert "21 destination(s)" in caplog.text and "(eni-19) ...\n" in caplog.text and "eni-20" not in caplog.text
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="sg_extend"):  # nobody holds the address: left out as before, no line
+            assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.7.7.7", "eni-gone")]) == {}
+        assert caplog.text == ""
+
     def test_record_from_the_sending_interface_is_ignored(self):
         """Without flow-direction an egress reject is logged by the sender's
         interface; its groups must not get an ingress rule."""
@@ -722,6 +781,19 @@ def _viz(flows, interfaces, groups):
 
 
 class TestSgVizResolution:
+    def test_a_flow_logged_by_a_deleted_interface_is_not_drawn_on_the_address_new_holder(self):
+        db = {"GroupId": "sg-db", "IpPermissions": [_rule(5432, "10.0.0.0/8")]}
+        data = _viz([_viz_flow("10.0.2.10", "10.0.1.20", 5432, iface="eni-gone")],
+                    [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
+        (conn,) = data["connections"]
+        assert conn["eni"] is None and conn["groups"] == [] and conn["allowed_by"] == []
+        (said,) = data["flow_log_check"]["warnings"]
+        assert said.startswith("1 destination address(es) have flows logged by an interface that is not in this region")
+        assert said.endswith(": 10.0.1.20")
+        nobody = _viz([_viz_flow("10.0.2.10", "10.0.9.9", 5432, iface="eni-gone")],
+                      [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
+        assert nobody["flow_log_check"]["warnings"] == [], "an address nobody holds was always shown this way"
+
     def test_security_group_reference_matches_a_source_that_is_never_a_destination(self):
         """Regression: only destination interfaces were indexed, so a rule
         referencing the client's group never matched in a real export."""
@@ -802,6 +874,13 @@ class TestSgDiagnose:
                                     _iflow("8.8.8.8", "10.4.1.20", 5432, "eni-db"),
                                     _iflow("10.4.2.10", "10.9.9.9", 443, "eni-api")], self.SGS, self.ENIS)
         assert out["blocked"] == [] and out["unresolved"] == ["10.4.7.7"] and out["ignored"] == 2
+
+    def test_a_reject_logged_by_a_deleted_interface_is_not_blamed_on_the_address_new_holder(self):
+        """eni-db holds 10.4.1.20 now; the reject was logged by an interface since deleted. Blaming sg-db would
+        print a command, and record a flow, that opens the wrong group."""
+        import sg_diagnose
+        out = sg_diagnose.diagnose([_iflow("10.9.0.1", "10.4.1.20", 5432, "eni-gone")], self.SGS, self.ENIS)
+        assert out["blocked"] == [] and out["unresolved"] == ["10.4.1.20"]
 
     def test_extend_commands_cover_each_group_set_and_port(self):
         import sg_diagnose

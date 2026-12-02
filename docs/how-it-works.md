@@ -197,7 +197,8 @@ analyse/plan/apply loop is too slow. `sg_extend` reads recent `REJECT` flows and
   group only receives rules for flows that hit its own interfaces, AWS-service
   ranges included. When the log format has `${interface-id}` (the default and
   recommended formats do), the logging interface decides, which stays exact
-  where VPCs reuse addresses; records logged by the sending side are ignored.
+  where VPCs reuse addresses; records logged by the sending side are ignored,
+  and so are records logged by an interface that is not in the region now.
   Without it, the address is looked up in the region (EKS delegated prefixes
   included), and an address used in more than one VPC is skipped with a
   warning. `--max-groups` (default 20) refuses runs that would touch more.
@@ -275,10 +276,12 @@ Read-only. Exports a region's traffic over a window as one JSON file
 destination interface, port, protocol) with accepted and rejected totals, a
 per-bucket timeline, and the security-group rules that allow it.
 
-* **Interface-exact.** Destinations resolve by the flow's `interface-id`, then
-  by address, including delegated prefixes (EKS pods), so overlapping VPCs
-  become separate connections. An address used in several VPCs with no
-  interface id is shown without one, with a warning.
+* **Interface-exact.** Destinations resolve by the flow's `interface-id`, or
+  by address when the record has none, including delegated prefixes (EKS
+  pods), so overlapping VPCs become separate connections. An address used in
+  several VPCs with no interface id is shown without one, with a warning. So
+  is a flow logged by an interface that is not in the region now, when an
+  interface here holds its address.
 * **Reference rules match.** Each connection carries the source's own
   interface and groups (`src_eni`, `src_groups`, preferring the destination's
   VPC), so a rule that admits another security group is credited.
@@ -389,12 +392,18 @@ review `plan.json` by hand.
 
 * **Evidence that cannot be tied to an interface is kept everywhere.** A source
   whose destination no current network interface owns (a replaced Fargate
-  task, a terminated instance, another account), or an address added to `ips`
-  by hand, is kept on every group whose rule admits it, not only the group it
-  reached. The plan lists these under `unattributed_destinations` and
-  `sources_without_flows`. An `approved.json` from an older version (no
-  `flows`) is planned this way throughout, with a warning. This errs towards
-  keeping access; the replacement is still never wider than the original rule.
+  task, a terminated instance, another account), a flow logged by an interface
+  that is not in the region now (deleted, or another account's, even when an
+  interface here holds the address), or an address added to `ips` by hand, is
+  kept on every group whose rule admits it, not only the group it reached.
+  Without `${flow-direction}` in the log format that includes the sending
+  side's copy of a connection whose sender is deleted or in another account,
+  so plans for a fleet that replaces its clients often are wider than with the
+  recommended format, which drops those copies. The plan lists these under
+  `unattributed_destinations` and `sources_without_flows`. An `approved.json`
+  from an older version (no `flows`) is planned this way throughout, with a
+  warning. This errs towards keeping access; the replacement is still never
+  wider than the original rule.
 * **PrivateLink.** Interface endpoints (the consumer side) are planned like
   any other interface: their network interface carries the endpoint's group,
   and flow logs record each client reaching it. The provider side is not.
@@ -412,8 +421,9 @@ review `plan.json` by hand.
 * **Overlapping VPC ranges.** With `${interface-id}` in the log format (the
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a
-  record logged by the sending side is ignored. Without it, an address used
-  in more than one VPC is kept per rule and listed under
+  record logged by the sending side is ignored while that interface is still
+  in the region (see the first point). Without `${interface-id}`, an address
+  used in more than one VPC is kept per rule and listed under
   `ambiguous_destinations`.
 * **Rules with no observed traffic are removed.** They appear under
   `removed_without_evidence` in the plan and in a warning. If one should stay,

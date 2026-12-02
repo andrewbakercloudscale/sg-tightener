@@ -166,7 +166,9 @@ def _merged_rules(groups: dict[str, dict], account: str, direction: str) -> dict
 def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", instance: str = "",
                max_rules: int = sg_tightener.DEFAULT_MAX_RULES, by: str = "") -> list[dict]:  # fmt: skip
     """One plan per interface of the asset: the group it should have on its own, from its own flows."""
-    assets = [a for a in describe_assets(ec2) if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]
+    everyone = describe_assets(ec2)
+    here = {a["eni"] for a in everyone}
+    assets = [a for a in everyone if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]
     if not assets:
         raise AssetError(f"no network interface {eni or 'for instance ' + instance} in {account} {region}")
     raw = {e["NetworkInterfaceId"]: e for e in ec2.describe_network_interfaces(
@@ -186,8 +188,11 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         synthetic = {"GroupId": f"asset:{a['eni']}", "GroupName": f"sgt-{a['eni']}", "VpcId": a["vpc_id"],
                      "IpPermissions": [sg_db.to_permission(r, d) for r, d in sorted(ingress.items())]}  # fmt: skip
         iface = {**raw[a["eni"]], "Groups": [{"GroupId": synthetic["GroupId"]}]}
-        ips = set(a["ips"])
-        mine = [f for f in flows_all if f.get("interface") == a["eni"] or (not f.get("interface") and f.get("dst") in ips)]
+        # A flow to this address logged by an interface that is gone may have reached this asset or an earlier
+        # holder of the address: nothing says which, so it is kept, as a flow with no interface id is.
+        own = sg_tightener.InterfaceIndex([iface])  # its addresses and delegated prefixes, as build_plan matches them
+        mine = [f for f in flows_all if f.get("interface") == a["eni"]
+                or (own.owners(f.get("dst")) and (f.get("interface") or "") not in here)]  # fmt: skip
         hand = sorted(set(approved.get("ips") or []) - in_any_flow)  # added by hand: kept wherever a rule admits them
         plan = sg_tightener.build_plan([synthetic], sorted({f["src"] for f in mine}) + hand, flows=mine,
                                        interfaces=[iface], max_rules=max_rules, region=region)  # fmt: skip
@@ -207,12 +212,17 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         doc = {"schema": PLAN_SCHEMA, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "account": account,
                "region": region, "eni": a["eni"], "instance": a["instance"], "vpc_id": a["vpc_id"], "ips": a["ips"],
                "from_groups": a["groups"], "group_name": f"sgt-{a['eni']}",
+               "logged_by_missing_interface": plan["logged_by_missing_interface"],
                "ingress": [sg_db._rule_json(r, d) for r, d in sorted(final.items())],
                "egress": [sg_db._rule_json(r, d) for r, d in sorted(egress.items())],
                "narrowed": {"removed": [sg_db._rule_json(r, d) for r, d in sorted(removed.items())],
                             "added": [sg_db._rule_json(r, d) for r, d in sorted(added.items())]},
                "evidence": {"flows": len(mine), "sources": len({f["src"] for f in mine}), "hand_added": len(hand)}}  # fmt: skip
         plans.append(sg_tightener.sign(doc, by))
+        if plan["logged_by_missing_interface"]:
+            LOG.warning("%s: flows to %s were logged by an interface that is not in %s now (deleted, or another "
+                        "account's). They may have reached an earlier holder of the address; their sources are kept.",
+                        a["eni"], ", ".join(plan["logged_by_missing_interface"]), region)  # fmt: skip
     return plans
 
 
@@ -225,6 +235,9 @@ def plan_text(p: dict) -> list[str]:
         out.append("  - " + sg_db.rule_text(sg_db._rule_tuple(r), r.get("description", "")))
     for r in p["narrowed"]["added"]:
         out.append("  + " + sg_db.rule_text(sg_db._rule_tuple(r), r.get("description", "")))
+    if p.get("logged_by_missing_interface"):
+        out.append(f"  NOTE: flows to {', '.join(p['logged_by_missing_interface'])} were logged by an interface that is "
+                   "gone: they may have reached an earlier holder of the address, and their sources are kept")
     kept = len(p["ingress"]) - len(p["narrowed"]["added"])
     out.append(f"  {kept} inbound rule(s) kept as they are, {len(p['egress'])} outbound")
     return out
@@ -243,6 +256,7 @@ def propose(store: sg_db.Store, plan: dict, actor: str, reason: str, ticket: str
             raise AssetError(f"request #{c['id']} for {plan['eni']} is already {c['status']}")
     body = {k: plan[k] for k in ("eni", "instance", "vpc_id", "from_groups", "group_name", "ingress", "egress",
                                  "narrowed", "evidence", "generated_at")}  # fmt: skip
+    body["logged_by_missing_interface"] = plan.get("logged_by_missing_interface", [])  # absent from an older plan
     body["kind"] = "asset"
     rid = store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING id",

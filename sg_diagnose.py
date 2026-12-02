@@ -76,8 +76,9 @@ def diagnose(
     ``caused_by`` (the revoked rules from ``manifest`` that would have
     admitted it). ``allowed_by_groups`` counts rejects the groups do admit
     (refused by a network ACL, or return traffic); ``unresolved`` lists
-    destinations no single interface owns (deleted, another account, or an
-    address several VPCs use).
+    destinations that cannot be tied to one interface (deleted, another
+    account, an address several VPCs use, or a record logged by an interface
+    that is not in the region now).
     """
     index = InterfaceIndex(interfaces)
     perms = {sg["GroupId"]: sg.get("IpPermissions", []) for sg in sgs}
@@ -203,7 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                  result["allowed_by_groups"])
     if result["unresolved"]:
         LOG.warning("%d destination(s) could not be tied to one interface (deleted, another "
-                    "account, or used in several VPCs): %s", len(result["unresolved"]),
+                    "account, used in several VPCs, or logged by an interface that is not in the "
+                    "region now): %s", len(result["unresolved"]),
                     ", ".join(result["unresolved"][:20]))
 
     blocked = result["blocked"]
