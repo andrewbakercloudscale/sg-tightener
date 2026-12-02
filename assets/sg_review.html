@@ -706,7 +706,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (s.cut.length) gaps.push(`Some slices in ${esc(s.cut.join(", "))} returned 10,000 rows even at one hour, the most Logs Insights gives: the rules there are marked Incomplete and should not be changed from this review`);
     if (s.public_cut) gaps.push(`${plural(s.public_cut, "slice")} had more than 10,000 refused internet sources: the busiest are listed, the count is a floor`);
     if (s.frozen.length) gaps.push(`${plural(s.frozen.length, "group")} had a rule changed by rule id (ModifySecurityGroupRules or a revoke by id): CloudTrail does not record the earlier value, so before that change the group's rules are taken as they were after it`);
-    if (s.failed) gaps.push(`${plural(s.failed, "slice")} failed to read and will be tried again on the next read`);
+    if (s.failed) gaps.push(`${plural(s.failed, "slice")} failed to read and will be tried again on the next read${(s.failed_why || []).length ? `: ${esc(s.failed_why.join("; "))}` : ""}`);
     if (s.intel_seed.length) gaps.push(`The public lists that name IP addresses (${esc(s.intel_seed.join(", "))}) were not downloaded when this page was written: a few well-known ranges stand in. Run the report again without --offline`);
     $("#coverage").hidden = !gaps.length;
     $("#coverage").innerHTML = gaps.length ? `<strong>What this review cannot see</strong><ul>${gaps.map((g) => `<li>${g}</li>`).join("")}</ul>` : "";

@@ -1418,7 +1418,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                     tick(nbytes, 0)
                 return []
             errors.append(f"detail query {status}")
-            continue
+            break  # the slice is failed whatever the other queries give: they are not asked, so not billed
         if len(rs) >= (ROWS if not q.get("s3") else _athena_cap()):
             if e - s <= MIN_SPLIT and hint is not None:  # a minute still overflows: splitting cannot fit this region
                 hint.setdefault("_whole", set()).add(region)
@@ -1461,16 +1461,18 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
             nbytes += b
             if es is None:
                 errors.append(f"outbound query {status}")
-            else:
-                egr += [[r.get("src"), r.get("dst"), r.get("eni"), r.get("proto"), _int(r.get("dport")),
-                         _int(r.get("flows"))] for r in es]  # fmt: skip
+                break
+            egr += [[r.get("src"), r.get("dst"), r.get("eni"), r.get("proto"), _int(r.get("dport")),
+                     _int(r.get("flows"))] for r in es]  # fmt: skip
     if cancelled() and errors:  # stopped part way: not recorded, so the next read asks for these hours again
         if tick:
             tick(nbytes, 0)
         return []
     if tick:
         tick(nbytes, e - s)
-    st = "failed" if errors and not rows and not pub else ("cut" if cut else "ok")
+    if errors:  # a query failed, so part of these hours is missing: none of it is kept and the next read asks again
+        rows, pub, egr, rst, cut, pub_cut = [], [], [], [], False, False
+    st = "failed" if errors else ("cut" if cut else "ok")
     top = cut and hint is not None and region in hint.get("_whole", ())
     out = {"r": region, "s": s, "e": e, "st": st, "b": nbytes, "rows": rows, "pub": pub, "pc": pub_cut,
            "err": "; ".join(errors)}
@@ -1574,16 +1576,25 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
     """What each read range would cost, from the bytes per second of log earlier reads scanned."""
     now = now or time.time()
     doc = doc or new_doc(account, "")
-    secs = sum(c["e"] - c["s"] for c in doc["chunks"] if c["st"] in ("ok", "cut"))
     def billed(c):  # what reading it again costs now: slices read with two queries scanned each hour twice
         return c["b"] if c.get("q1") else c["b"] / 2
 
-    nbytes = sum(billed(c) for c in doc["chunks"])
-    # minute-long pieces (a busy region split as far as it goes) scan several times the bytes per hour that
-    # longer slices do, and busy regions are no longer read that way: price from the longer slices when known
-    big = [c for c in doc["chunks"] if c["e"] - c["s"] > MIN_SPLIT]
-    big_secs = sum(c["e"] - c["s"] for c in big if c["st"] in ("ok", "cut"))
-    rate = (sum(billed(c) for c in big) / big_secs if big_secs >= HOUR else nbytes / secs) if secs else None
+    def rate_of(chunks):  # bytes per second of log
+        secs = sum(c["e"] - c["s"] for c in chunks)
+        # minute-long pieces (a busy region split as far as it goes) scan several times the bytes per hour that
+        # longer slices do, and busy regions are no longer read that way: price from the longer slices when known
+        big = [c for c in chunks if c["e"] - c["s"] > MIN_SPLIT]
+        big_secs = sum(c["e"] - c["s"] for c in big)
+        if big_secs >= HOUR:
+            return sum(billed(c) for c in big) / big_secs
+        return sum(billed(c) for c in chunks) / secs if secs else None
+
+    # A slice that failed after scanning prices its own hours too, since the next try bills that much again: its
+    # bytes without its hours would raise the price of every read. The higher of the two rates, so that a failure
+    # that scanned little does not make every read look cheap to --max-cost.
+    read = [c for c in doc["chunks"] if c["st"] in ("ok", "cut")]
+    rates = [rate_of(read), rate_of(read + [c for c in doc["chunks"] if c["st"] == "failed" and c["b"]])]
+    rate = max([r for r in rates if r is not None], default=None)
     if rate is not None and doc.get("egress") and not any("egr" in c for c in doc["chunks"]):
         rate *= 1.5  # measured without the outbound query, which scans the same log again
     out = []
@@ -1597,13 +1608,10 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
         est = rate * missing if rate is not None else None
         out.append({"days": days, "missing_hours": round(missing / HOUR, 1), "bytes": est,
                     "cost": round(est / 1e9 * INSIGHTS_PER_GB, 2) if est is not None else None})  # fmt: skip
-    return {
-        "rate": rate,
-        "ranges": out,
-        "regions": len(regions),
-        "spent_bytes": sum(c["b"] for c in doc["chunks"]),  # what was actually billed
-        "spent": round(sum(c["b"] for c in doc["chunks"]) / 1e9 * INSIGHTS_PER_GB, 2),
-    }
+    # what was actually billed: "bw" is what earlier tries of a slice scanned before they failed
+    spent = sum(c["b"] + c.get("bw", 0) for c in doc["chunks"])
+    return {"rate": rate, "ranges": out, "regions": len(regions), "spent_bytes": spent,
+            "spent": round(spent / 1e9 * INSIGHTS_PER_GB, 2)}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------- labelling
@@ -2670,6 +2678,7 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
             "public_cut": pub_cut,
             "slices": len(chunks),
             "failed": sum(1 for c in doc["chunks"] if c["st"] == "failed"),
+            "failed_why": failed_why(doc),
             "intel_seed": sg_ipintel.get().counts.get("seed", []),
         },
         "regions": regions,
@@ -4595,6 +4604,12 @@ def cut_tasks(doc: dict, first_only: bool = False) -> list[tuple]:
     return tasks
 
 
+def failed_why(doc: dict) -> list[str]:
+    """Why slices failed to read: up to three different reasons, for whoever has to put it right."""
+    why = sorted({c["err"] for c in doc["chunks"] if c["st"] == "failed" and c.get("err")})
+    return why[:3] + ([f"and {len(why) - 3} more"] if len(why) > 3 else [])
+
+
 def coarse_cut(c: dict) -> bool:
     """A slice that hit the row limit while it could still have been split (read before slices went below an
     hour): read again, split finer, and replaced."""
@@ -4687,13 +4702,19 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
                 span = min(c["e"] - c["s"] for c in got)
                 entry = doc["regions"][region]
                 entry["slice"] = min(entry.get("slice") or span, span)
-        for chunk in got:
+            # this read of these hours replaces a failed one, which is then no longer counted as failed
+            old = [c for c in doc["chunks"] if got and c["st"] == "failed" and c["r"] == region
+                   and c["s"] < e and c["e"] > s]  # fmt: skip
+            doc["chunks"] = [c for c in doc["chunks"] if not any(c is o for o in old)]
+        for i, chunk in enumerate(got):
             if tail:
                 chunk["tail"] = True
+            if chunk["st"] == "failed":  # when, and how often these hours have failed: watch waits longer each time
+                chunk["at"], chunk["n"] = now, 1 + max([c.get("n", 1) for c in old] or [0])
+            if old and not i:  # what the tries that failed scanned was billed too: kept apart from this read's own bytes
+                chunk["bw"] = sum(c["b"] + c.get("bw", 0) for c in old)
             with lock:
                 doc["chunks"].append(chunk)
-                if chunk["st"] == "failed":  # a failed slice is not ticked: its bytes count here
-                    state["bytes"] += chunk["b"]
         if cancelled() and sum(c["e"] - c["s"] for c in got) < e - s:  # stopped part way: not counted as read
             return
         with lock:
@@ -4903,7 +4924,8 @@ def cmd_read(args) -> int:
     LOG.info("%s %d of %d slices, %s scanned, %s", "stopped after" if stop.is_set() else "read", state["done"],
              len(tasks), _gb(state["bytes"]), _cost(state["bytes"] / 1e9 * INSIGHTS_PER_GB))  # fmt: skip
     if failed:
-        LOG.warning("%d slice(s) failed and will be read again next time", failed)
+        LOG.warning("%d slice(s) failed and will be read again next time: %s", failed,
+                    "; ".join(failed_why(doc)) or "no reason recorded")
     LOG.info("next: python sg_review.py report --account %s", account)
     return 130 if stop.is_set() else 0
 
@@ -5151,6 +5173,12 @@ def watch_once(sess, args, now: float | None = None) -> dict:
     tasks = plan_read(sess, doc, regions, 1, now, say=LOG.debug)
     if getattr(args, "tail", True):
         tasks += plan_tail(doc, regions, now)
+    # hours that failed wait an hour, then two, then four, then six at a time: every try bills the queries that work
+    # (also when AWS refuses a later one of the slice's calls), and watch runs every few minutes. Six at most, so
+    # that hours still in watch's day are read the day their cause is fixed.
+    lately = [c for c in doc["chunks"]  # only a failed slice has "at"
+              if c.get("at", 0) > now - min(SIX, HOUR * 2 ** (c.get("n", 1) - 1))]
+    tasks = [t for t in tasks if not any(c["r"] == t[0] and c["s"] < t[2] and c["e"] > t[1] for c in lately)]
     save(doc)
     out = {"account": account, "read": 0, "bytes": 0, "items": 0, "posted": 0, "skipped": ""}
     if tasks:
@@ -5161,6 +5189,10 @@ def watch_once(sess, args, now: float | None = None) -> dict:
         else:
             st = run_read(sess, doc, tasks, 1, now)
             out["read"], out["bytes"] = st["done"], st["bytes"]
+    failed = [c for c in doc["chunks"] if c["st"] == "failed" and c["e"] > now - DAY - SIX]  # the hours watch reads
+    if failed:
+        LOG.warning("%s: %d slice(s) of the last day failed to read: %s",
+                    account, len(failed), "; ".join(failed_why({"chunks": failed})) or "no reason recorded")
     if not any(c["st"] in ("ok", "cut") for c in doc["chunks"]):
         LOG.warning("nothing read yet for %s: no flow log in CloudWatch Logs in %s?", account, ", ".join(regions))
         return out

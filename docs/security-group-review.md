@@ -786,7 +786,11 @@ too: a compromise in progress is not left for `--alerts all`.
 Changes made to security groups outside sg-tightener are reported by `sg_db.py reconcile`, not by
 `watch` ([the database](database.md)). An item that closes is
 forgotten, so it is posted at once if it comes back. A read estimated above `--max-cost` (default
-US$0.50) is skipped and logged. With neither `--slack` nor `--email-to`, the alert is printed.
+US$0.50) is skipped and logged. Hours that failed to read are tried again after an hour, then two,
+then four, then every six, since every try is billed for the queries that worked. `read` tries them
+at once, and its tries count too; an hour that leaves watch's day while it waits is read only by
+`read`. Each cycle logs how many slices of the last day failed and why. With neither `--slack` nor
+`--email-to`, the alert is printed.
 
 | Flag | Default | Meaning |
 |---|---|---|
