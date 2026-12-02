@@ -1272,3 +1272,18 @@ def test_resets_are_put_down_to_kafka_sts_or_idle_rds():
     assert got["sts-churn"]["resets"] == 100
     assert got["rds-idle"]["resets"] == 30, "only resets RDS sent"
     assert sg_flows.reset_issues({"regions": {}, "chunks": []}) == {}
+
+
+def test_coverage_measures_today_up_to_the_scan_not_up_to_now():
+    from datetime import datetime
+
+    now = datetime.now().replace(hour=15, minute=0, second=0, microsecond=0).timestamp()
+    midnight = datetime.fromtimestamp(now).replace(hour=0).timestamp()
+    scan_end = midnight + 11 * 3600  # the scan at 11:34 read up to 11:00
+    spans = [("111122223333", "eu-west-1", midnight, scan_end, "ok"),
+             ("999988887777", "eu-west-1", midnight, scan_end, "ok")]
+    got = sg_review.coverage(spans, 1, now, read_at={"111122223333": midnight + 11.5 * 3600})
+    by = {a["account"]: a for a in got["accounts"]}
+    assert by["111122223333"]["cells"] == [100.0] and by["111122223333"]["gap_hours"] == 0
+    assert by["111122223333"]["as_of"] == midnight + 11.5 * 3600 and got["as_of"] == by["111122223333"]["as_of"]
+    assert by["999988887777"]["cells"][0] < 100 and by["999988887777"]["as_of"] is None, "no scan time: up to now"

@@ -116,6 +116,9 @@ a.btn { text-decoration: none; }
 .btn.primary:hover { background: var(--accent-hover); }
 .btn.danger { color: var(--bad); }
 .cov td.c { padding: 2px; text-align: center; } .cov th.d { font-size: 11px; font-weight: 600; white-space: nowrap; writing-mode: vertical-rl; transform: rotate(180deg); padding: 4px 2px; }
+.cov th.d.today { writing-mode: horizontal-tb; transform: none; white-space: normal; vertical-align: bottom; width: 72px; text-align: center; }
+.cov th.d.today .v { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); }
+.cov th.d.today .asof { display: block; margin-top: 4px; font-size: 10px; font-weight: 500; line-height: 1.2; text-transform: none; letter-spacing: 0; color: var(--muted); }
 .cov .sq { display: inline-block; min-width: 30px; padding: 3px 2px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: #fff; background: var(--bad); }
 .cov .sq.full { background: var(--good); } .cov .sq.most { background: var(--warn); } .cov .sq.none { background: color-mix(in srgb, var(--muted) 35%, transparent); color: var(--ink-2); }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
@@ -711,7 +714,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     <div class="card" id="covCard">
       <div class="card-head"><h3 style="margin:0">Flow log coverage</h3><button class="btn sm" type="button" id="covWhy" aria-expanded="false">Explain</button></div>
       <p class="muted small" style="margin:6px 0">How much of each day's flow logs has been read, account by account, so gaps are seen before they are trusted. Accounts with the most hours missing come first: look at red and amber squares first, then press <b>Read all</b> above to fill them (a read only reads hours not read yet).</p>
-      <p class="small" id="covHelp" hidden style="margin:6px 0">Each square is one day (midnight to midnight on this computer; today up to the newest quarter hour flow logs can be read). It shows the share of that day read, over every region of the account ever read: <b style="color:var(--good)">green</b> all of it, <b style="color:var(--warn)">amber</b> most of it, <b style="color:var(--bad)">red</b> under half, grey nothing. A <b>!</b> marks hours a read tried and failed (an expired AWS sign-in, the network dropping) that nothing has read since: reading again fills them. Hours never read at all are usually days before the account was first read, or further back than <b>How far back</b>. A region whose flow logs were turned off shows as a gap from then on. Hover a square for the numbers. 50 accounts to a page: <b>Previous</b> and <b>Next</b> under the table.</p>
+      <p class="small" id="covHelp" hidden style="margin:6px 0">Each square is one day (midnight to midnight on this computer). Today is measured up to the newest hour the account's last read reached, so a read that got everything it could shows 100; the label on the last column says when that scan ran. Hours since then are read by the next scan. It shows the share of that day read, over every region of the account ever read: <b style="color:var(--good)">green</b> all of it, <b style="color:var(--warn)">amber</b> most of it, <b style="color:var(--bad)">red</b> under half, grey nothing. A <b>!</b> marks hours a read tried and failed (an expired AWS sign-in, the network dropping) that nothing has read since: reading again fills them. Hours never read at all are usually days before the account was first read, or further back than <b>How far back</b>. A region whose flow logs were turned off shows as a gap from then on. Hover a square for the numbers. 50 accounts to a page: <b>Previous</b> and <b>Next</b> above and below the table.</p>
       <div class="tools"><label class="small">Days <select id="covDays"><option value="7">7</option><option value="14" selected>14</option><option value="30">30</option><option value="90">90</option></select></label>
         <label class="small"><input type="checkbox" id="covGaps" checked> Only accounts with gaps</label>
         <input id="covFilter" type="search" placeholder="Filter accounts…" aria-label="Filter the coverage accounts">
@@ -1048,6 +1051,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     <div class="card"><h3 style="margin-top:0">By account</h3><p class="muted small">Worst first. An account is red if any asset is red. <b>Right-sized</b> is the share of its assets rated green; the line marks the target.</p><div id="oAccounts"></div></div>
     <div class="card"><h3 style="margin-top:0">Biggest wins: the rules that would fix the most</h3><p class="muted small">Ranked by never-seen IP addresses times the assets the rule reaches. Tighten these first.</p><div id="oWins"></div></div>
     <div class="card"><h3 style="margin-top:0">Every asset</h3>
+      <p class="muted small" style="margin:0 0 6px">Every interface in the accounts read, most over-exposed first: how many addresses its groups let in beyond what used them. Start with the red ones at the top; filter by account, rating or name. 50 to a page, with Previous and Next above and below.</p>
       <div class="tools"><select id="oAcct" aria-label="Account"><option value="">Every account</option></select><span class="chips" id="oRag"><button data-r="red" aria-pressed="true">Red</button><button data-r="amber" aria-pressed="true">Amber</button><button data-r="green" aria-pressed="false">Green</button></span><input id="oQ" type="search" placeholder="Filter: asset, group, kind, port…" aria-label="Filter assets"><span class="muted small" id="oN"></span></div>
       <div id="oAssets"></div></div>
   </section>
@@ -2490,14 +2494,19 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("covSum").textContent = `${COV.complete} account(s) read completely, ${COV.gaps} with gaps · ${rows.length} shown`;
     if (!rows.length) { $("covOut").innerHTML = `<p class="muted small">${COV.accounts.length ? "No gaps: every account's flow logs are read for every day shown." : "No flow logs read yet."}</p>`; return; }
     const cls = (p) => p === null ? "none" : p >= 99.95 ? "full" : p >= 50 ? "most" : p > 0 ? "" : "none";
-    const head = COV.days.map((d) => `<th class="d">${esc(d)}</th>`).join("");
+    const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}).toLowerCase();
+    const lastI = COV.days.length - 1;
+    const head = COV.days.map((d, i) => i === lastI && COV.as_of
+      ? `<th class="d today" title="Today is measured up to the newest hour each account's last read reached, not up to now: hours since are not missing yet"><span class="v">${esc(d)}</span><span class="asof">As of ${esc(clock(COV.as_of))} when scan was run</span></th>`
+      : `<th class="d">${esc(d)}</th>`).join("");
     const cp = page("cov", rows.length, drawCoverage);
     const body = rows.slice(cp.a, cp.b).map((a) => `<tr><td><b>${esc(a.name || a.account)}</b><br><span class="muted small">${esc(a.account)} · ${a.regions.length} region(s)</span></td><td class="num">${a.gap_hours.toLocaleString()} h</td>${a.cells.map((p, i) => {
       const fh = a.failed[i];
-      const tip = p === null ? "not yet" : `${COV.days[i]}: ${p}% read over ${a.regions.join(", ")}${fh ? `; ${fh} h failed and not read since` : ""}`;
+      const upto = i === lastI && a.as_of ? `, up to ${clock(a.last)} (the newest hour readable when its scan ran at ${clock(a.as_of)})` : "";
+      const tip = p === null ? "not yet" : `${COV.days[i]}: ${p}% read${upto} over ${a.regions.join(", ")}${fh ? `; ${fh} h failed and not read since` : ""}`;
       return `<td class="c"><span class="sq ${cls(p)}" title="${esc(tip)}">${p === null ? "" : p >= 99.95 ? "100" : Math.floor(p)}${fh ? "!" : ""}</span></td>`;
     }).join("")}</tr>`).join("");
-    $("covOut").innerHTML = `<table class="cov"><thead><tr><th>Account</th><th class="num" title="Hours of flow logs not read, over all its regions, in the days shown">Missing</th>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    $("covOut").innerHTML = `${cp.bar}<table class="cov"><thead><tr><th>Account</th><th class="num" title="Hours of flow logs not read, over all its regions, in the days shown">Missing</th>${head}</tr></thead><tbody>${body}</tbody></table>`;
     pagerAfter($("covOut").querySelector("table"), cp.bar);
   }
   $("covWhy").addEventListener("click", () => { const h = $("covHelp"); h.hidden = !h.hidden; $("covWhy").setAttribute("aria-expanded", String(!h.hidden)); });
@@ -5024,10 +5033,13 @@ section.nodata .card:not(.empty-state) { display: none; }
     const shown = all.filter((x) => on.has(x.rag) && (!q || [x.name, x.eni, x.kind, x.region, x.instance, ...x.groups, ...x.open_risky].join(" ").toLowerCase().includes(q)))
       .sort((p, q2) => RANK[p.rag] - RANK[q2.rag] || q2.over - p.over);
     $("oN").textContent = `${shown.length.toLocaleString()} of ${all.length.toLocaleString()} assets`;
-    $("oAssets").innerHTML = shown.length ? `<table class="small"><thead><tr><th>Rating</th><th>Account</th><th>Asset</th><th>Groups</th><th class="num">Over-exposure</th><th>Change in window</th><th>Open to the internet</th></tr></thead><tbody>${shown.slice(0, 500).map((x) => `<tr><td>${ragPill(x.rag)}</td><td style="white-space:nowrap">${acctLink(x.a)}${ownerCell(x.a)}</td>
+    const ap = page("oAssets", shown.length, () => O && drawAssets(O.accounts));
+    $("oAssets").innerHTML = shown.length ? `${ap.bar}<table class="small"><thead><tr><th>Rating</th><th>Account</th><th>Asset</th><th>Groups</th><th class="num">Over-exposure</th><th>Change in window</th><th>Open to the internet</th></tr></thead><tbody>${shown.slice(ap.a, ap.b).map((x) => `<tr><td>${ragPill(x.rag)}</td><td style="white-space:nowrap">${acctLink(x.a)}${ownerCell(x.a)}</td>
       <td><b>${esc(x.name || x.eni)}</b>${x.public ? ' <span class="pill" style="--p:var(--warn)">public IP</span>' : ""}<div class="muted">${esc(x.kind)} · <code>${esc(x.eni)}</code> · ${esc(x.region)}</div></td>
       <td>${x.groups.map(esc).join(", ")}</td><td class="num"><b>${big(x.over)}</b></td><td>${delta(x.over, x.start)}</td>
       <td>${x.open_risky.length ? x.open_risky.map((p) => `<span class="pill" style="--p:var(--bad)">${esc(p)}</span>`).join(" ") : x.open ? `<span class="muted">${x.open} rule${x.open === 1 ? "" : "s"}, not risky ports</span>` : '<span class="muted">no</span>'}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">No asset matches.</p>';
+    const at = $("oAssets").querySelector("table");
+    if (at) pagerAfter(at, ap.bar);
   }
   $("oRange").addEventListener("change", () => act(null, loadOver));
   $("oAcct").addEventListener("change", () => O && drawAssets(O.accounts));

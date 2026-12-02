@@ -1047,11 +1047,13 @@ def _overlap(ivs: list, a: float, b: float) -> float:
     return sum(max(0, min(e, b) - max(s, a)) for s, e in ivs if s < b and e > a)
 
 
-def coverage(spans: list, days: int, now: float, names: dict | None = None) -> dict:
+def coverage(spans: list, days: int, now: float, names: dict | None = None, read_at: dict | None = None) -> dict:
     """How much of each of the last ``days`` days (local midnight to midnight, today until the newest hour that
     can be read) each account's flow logs were read, over every region of it ever read: the share read, and hours
     a read tried and failed (out of reach, an expired sign-in) that nothing read since. ``spans`` from
-    sg_store.slice_spans. A gap is hours never read, or read and failed."""
+    sg_store.slice_spans. A gap is hours never read, or read and failed. ``read_at`` {account: when its read was
+    last saved}: an account read today has today measured up to the newest hour that read reached, not up to now
+    (hours that came after the scan are not missing from it), and its row says when (``as_of``)."""
     from datetime import datetime, timedelta
 
     names = names or {}
@@ -1074,7 +1076,12 @@ def coverage(spans: list, days: int, now: float, names: dict | None = None) -> d
     for account in sorted(regions):
         regs = sorted(regions[account])
         cells, failed_h, gap_h = [], [], 0.0
-        for a, b in bounds:
+        last = max((iv[-1][1] for r in regs for iv in [good.get((account, r))] if iv), default=None)
+        at = (read_at or {}).get(account)
+        as_of = at if at and last and at >= starts[-1] and last > starts[-1] else None
+        for i, (a, b) in enumerate(bounds):
+            if as_of and i == len(bounds) - 1:
+                b = min(b, last)
             want = max(0.0, b - a) * len(regs)
             have = sum(_overlap(good.get((account, r), []), a, b) for r in regs)
             fail = 0.0
@@ -1086,12 +1093,11 @@ def coverage(spans: list, days: int, now: float, names: dict | None = None) -> d
             cells.append(None if want <= 0 else round(100 * have / want, 1))
             failed_h.append(round(max(0.0, fail) / 3600, 1))
             gap_h += max(0.0, want - have) / 3600
-        last = max((iv[-1][1] for r in regs for iv in [good.get((account, r))] if iv), default=None)
         rows.append({"account": account, "name": names.get(account, ""), "regions": regs, "cells": cells,
-                     "failed": failed_h, "gap_hours": round(gap_h, 1), "last": last})  # fmt: skip
+                     "failed": failed_h, "gap_hours": round(gap_h, 1), "last": last, "as_of": as_of})  # fmt: skip
     rows.sort(key=lambda r: (-r["gap_hours"], r["account"]))
     return {"days": [datetime.fromtimestamp(a).strftime("%a %d %b") for a, _ in bounds], "starts": [a for a, _ in bounds],
-            "until": top, "accounts": rows,
+            "until": top, "accounts": rows, "as_of": max((r["as_of"] for r in rows if r["as_of"]), default=None),
             "complete": sum(1 for r in rows if r["gap_hours"] < 0.05),
             "gaps": sum(1 for r in rows if r["gap_hours"] >= 0.05)}  # fmt: skip
 

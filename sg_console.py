@@ -743,7 +743,7 @@ class Console:
             names = st.account_names()
         finally:
             st.close()
-        return sg_review.coverage(sg_store.slice_spans(now - (days + 1) * 86400), days, now, names)
+        return sg_review.coverage(sg_store.slice_spans(now - (days + 1) * 86400), days, now, names, sg_review.stamps())
 
     def db_metrics(self) -> dict:
         """The Settings tab's figures: the database (size, rows and storage of each table, connections, cache),
