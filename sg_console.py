@@ -2546,6 +2546,7 @@ class Console:
         reading = [j["account"] for j in list(self.jobs.values()) if j["status"] in ("starting", "running")]
         return {"now": now, "builds": builds, "paused": paused, "reading": reading[:10], "reading_n": len(reading),
                 "lbcap": self.lb_idle_status(),
+                "examining": [k for k, v in getattr(self, "_exam", {}).items() if v.get("finished") is None],
                 "batch": {k: b.get(k) for k in ("id", "status", "read", "to_read", "eta", "count", "cost", "accounts")} if b else None}
 
     def batch_status(self) -> dict | None:
@@ -3180,6 +3181,70 @@ class Console:
             self._lbm = {}
         self._lbm[key] = (time.time(), res)
         return res
+
+    # ---- Examine: nmap from this computer against one private address, in the background; results kept
+    def _examine_path(self):
+        import sg_ipintel
+        import sg_store
+
+        return sg_store.File(sg_ipintel.DATA_DIR / "examine.json")
+
+    def _examine_saved(self) -> dict:
+        try:
+            return json.loads(self._examine_path().read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def examine_start(self, body: dict) -> dict:
+        import sg_examine
+
+        try:
+            ip = sg_examine.check_ip(body.get("ip", ""))
+        except sg_examine.ExamineError as exc:
+            raise ConsoleError(400, str(exc))
+        if not sg_examine.nmap_path():
+            raise ConsoleError(409, "nmap is not installed on this computer: brew install nmap")
+        if not hasattr(self, "_exam"):
+            self._exam = {}
+        cur = self._exam.get(ip)
+        if cur and cur.get("finished") is None:
+            return self.examine_get(ip)
+        running = sum(1 for x in self._exam.values() if x.get("finished") is None)
+        if running >= 3:
+            raise ConsoleError(409, "three addresses are being examined already: wait for one to finish")
+        job = {"ip": ip, "started": time.time(), "finished": None, "error": ""}
+        self._exam[ip] = job
+
+        def go():
+            try:
+                res = sg_examine.run(ip)
+                with self._lock:
+                    saved = self._examine_saved()
+                    saved[ip] = {**res, "at": time.time()}
+                    self._examine_path().write_text(json.dumps(saved))
+                LOG.info("examined %s: %d open port(s) in %.0f s", ip, len(res["ports"]), time.time() - job["started"])
+            except Exception as exc:  # noqa: BLE001 - said beside the address
+                job["error"] = str(exc)[:400]
+                LOG.warning("examining %s: %s", ip, exc)
+            finally:
+                job["finished"] = time.time()
+
+        threading.Thread(target=go, daemon=True).start()
+        self._rec("read", f"examined {ip} with nmap from this computer", "info")
+        return self.examine_get(ip)
+
+    def examine_get(self, ip: str = "") -> dict:
+        """One address's examination (running, its last result, or its error); with no address, whether nmap is
+        here and every address examined so far."""
+        import sg_examine
+
+        saved, jobs = self._examine_saved(), getattr(self, "_exam", {})
+        if not ip:
+            return {"available": bool(sg_examine.nmap_path()), "results": saved,
+                    "running": [k for k, v in jobs.items() if v.get("finished") is None]}  # fmt: skip
+        job = jobs.get(ip) or {}
+        return {"ip": ip, "running": bool(job) and job.get("finished") is None, "started": job.get("started"),
+                "error": job.get("error", ""), "result": saved.get(ip)}  # fmt: skip
 
     # ---- idle load balancers: captured from AWS for every account read, kept in the database
     def _lb_idle_path(self):
@@ -3973,6 +4038,8 @@ def make_handler(console: Console, token: str, port: int):
                     if self.headers.get("If-None-Match") == f'"{tag}"':
                         return self._send(304, b"", "application/json", {"ETag": f'"{tag}"'})
                     return self._send(200, body, "application/json", {"ETag": f'"{tag}"'})
+                if url.path == "/api/examine":
+                    return self._json(200, console.examine_get(q.get("ip", "")))
                 if url.path == "/api/lb-idle":
                     return self._json(200, console.lb_idle())
                 if url.path == "/api/lb-metrics":
@@ -4045,7 +4112,7 @@ def make_handler(console: Console, token: str, port: int):
                      "/api/read/confirm": console.read_confirm, "/api/read/stop": console.read_stop,
                      "/api/read/all": console.read_all, "/api/read/all/confirm": console.read_all_confirm, "/api/schedule": console.set_schedule,
                      "/api/reports/retry": console.reports_retry, "/api/tighten/prefs": console.set_tighten_prefs,
-                     "/api/settings": console.set_settings, "/api/scanners": console.set_scanner, "/api/builds/stop": console.builds_stop, "/api/lb-idle/capture": console.lb_idle_capture, "/api/lb-idle/stop": console.lb_idle_stop, "/api/backup": console.backup_now, "/api/dsn-test": console.test_dsn,
+                     "/api/settings": console.set_settings, "/api/scanners": console.set_scanner, "/api/builds/stop": console.builds_stop, "/api/lb-idle/capture": console.lb_idle_capture, "/api/examine": console.examine_start, "/api/lb-idle/stop": console.lb_idle_stop, "/api/backup": console.backup_now, "/api/dsn-test": console.test_dsn,
                      "/api/read/all/stop": console.read_all_stop, "/api/keys/use": console.keys_use,
                      "/api/stop_all": console.stop_all,
                      "/api/autostart": console.autostart, "/api/athena": console.set_athena,
@@ -4102,7 +4169,7 @@ ACTION_NAMES = {
     "/api/read": "read one account", "/api/read/confirm": "confirmed a read", "/api/read/stop": "stopped a read",
     "/api/read/all": "read many accounts", "/api/read/all/confirm": "confirmed reading many accounts",
     "/api/read/all/stop": "stopped reading many accounts", "/api/stop_all": "stopped everything", "/api/schedule": "changed the scheduled read",
-    "/api/reports/retry": "retried reports", "/api/settings": "changed settings", "/api/scanners": "changed the approved scanners", "/api/builds/stop": "stopped or resumed report builds", "/api/lb-idle/capture": "captured load balancers", "/api/lb-idle/stop": "stopped capturing load balancers", "/api/backup": "backed up the database",
+    "/api/reports/retry": "retried reports", "/api/settings": "changed settings", "/api/scanners": "changed the approved scanners", "/api/builds/stop": "stopped or resumed report builds", "/api/lb-idle/capture": "captured load balancers", "/api/examine": "examined an address with nmap", "/api/lb-idle/stop": "stopped capturing load balancers", "/api/backup": "backed up the database",
     "/api/dsn-test": "tested a database connection", "/api/keys/use": "signed in with keys on this computer",
     "/api/autostart": "switched Always running", "/api/athena": "changed flow logs in S3 (Athena)", "/api/database/start": "started the database",
 }  # fmt: skip
