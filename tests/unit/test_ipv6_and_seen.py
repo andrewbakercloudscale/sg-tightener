@@ -174,6 +174,13 @@ def test_interface_index_owns_ipv6_addresses_and_prefixes():
     assert idx.resolve("2a05:d018:0:1::9")[1] == "ok"
 
 
+def test_a_record_logged_by_a_deleted_interface_is_not_credited_to_who_holds_the_address_now():
+    idx = sg_tightener.InterfaceIndex([{"NetworkInterfaceId": "eni-new", "PrivateIpAddress": "10.0.0.5",
+                                        "Groups": [{"GroupId": "sg-new"}]}])  # fmt: skip
+    assert idx.resolve("10.0.0.5", "eni-old") == (None, "unknown")
+    assert idx.resolve("10.0.0.5", "eni-new")[1] == "ok" and idx.resolve("10.0.0.5")[1] == "ok"
+
+
 # ------------------------------------------------------------------------------------------ the demo
 @pytest.fixture(scope="module")
 def demo_report():

@@ -1474,7 +1474,10 @@ class InterfaceIndex:
                      does not own ``dst``: it is the SENDING side's copy of
                      the connection (an egress record in a format without
                      flow-direction) and says nothing about who received it;
-    * ``unknown``    no interface owns ``dst`` (deleted, another account);
+    * ``unknown``    no interface owns ``dst`` (deleted, another account),
+                     or the record was logged by an ``iface`` that no
+                     longer exists: whoever holds ``dst`` now did not
+                     receive that packet;
     * ``ambiguous``  no ``iface`` was recorded and interfaces in more than
                      one VPC use the address (VPCs with overlapping ranges).
 
@@ -1524,8 +1527,10 @@ class InterfaceIndex:
 
     def resolve(self, dst: str | None, iface: str | None = None,
                 prefer_vpc: str | None = None) -> tuple[dict | None, str]:
-        if iface and iface in self.by_id:
-            eni = self.by_id[iface]
+        if iface:
+            eni = self.by_id.get(iface)
+            if eni is None:  # deleted since: its address may have gone to another interface, which did not get this
+                return None, "unknown"
             return (eni, "ok") if dst and self.owns(eni, dst) else (None, "not-owner")
         owners = self.owners(dst)
         if not owners:
@@ -1583,7 +1588,9 @@ def _attribute_flows(
     * no ``flows`` at all (an approved/v1 file): every source;
     * a flow whose destination matches no interface in the region (the
       interface was deleted or replaced, as Fargate tasks and autoscaled
-      instances are, or the address is in another account);
+      instances are, or the address is in another account), or that was
+      logged by an interface no longer there, even when another interface
+      holds the address now;
     * a flow with no interface id whose address interfaces in several VPCs
       use (``ambiguous_destinations``);
     * an address in ``ips`` that no flow mentions (added by hand or by
@@ -2084,7 +2091,8 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "
-            "%s; sources that reached only them are kept on every group whose "
+            "%s, or were logged by one that no longer exists; sources that "
+            "reached only them are kept on every group whose "
             "rule admits them (per rule). See unattributed_destinations in the plan.",
             len(plan["unattributed_destinations"]), region,
         )

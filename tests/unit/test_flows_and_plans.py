@@ -374,6 +374,20 @@ class TestPerGroupPlan:
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
         assert _granted(plan, "sg-api") == set()  # port 5432 is not 443
 
+    def test_a_deleted_interface_whose_address_was_reused_keeps_its_groups_sources(self):
+        """The record names the interface that logged it. eni-old is gone and eni-new holds its address now:
+        the flow is no evidence for sg-new alone, and sg-old (still on a replacement) must keep the source."""
+        line = "2 111122223333 eni-old 10.1.1.1 10.4.1.20 40000 5432 6 3 180 1700000000 1700000060 ACCEPT OK"
+        (r,) = sg_tightener.flow_records([line], sg_tightener.DEFAULT_LOG_FORMAT_FIELDS)  # the reader analyse uses, so the key names are the real ones
+        flow = sg_tightener._flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
+        assert flow["interface"] == "eni-old"
+        sgs = [_group("sg-old", _rule(5432, "10.0.0.0/8")), _group("sg-new", _rule(5432, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-new", "vpc-a", "10.4.1.20", "sg-new"), _x_eni("eni-old2", "vpc-a", "10.4.1.99", "sg-old")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=[flow], interfaces=enis)
+        assert plan["unattributed_destinations"] == ["10.4.1.20"]
+        assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
+        assert _granted(plan, "sg-new") == {(5432, "10.1.1.1/32")}, "kept per rule, as any unattributed source is"
+
     def test_missing_destination_counts_as_unknown(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[{"src": "10.1.1.1", "dst": None,
@@ -605,6 +619,16 @@ class TestSgExtendResolution:
         out = sg_extend.resolve_destination_groups(
             self.ENIS, [("10.0.3.20", None), ("10.0.3.21", "eni-node")])
         assert out == {("10.0.3.20", None): {"sg-pods"}, ("10.0.3.21", "eni-node"): {"sg-pods"}}
+
+    def test_a_reject_logged_by_a_deleted_interface_opens_nothing_on_the_address_new_holder(self, caplog):
+        import sg_extend
+        with caplog.at_level("WARNING", logger="sg_extend"):
+            assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.0.3.4", "eni-gone")]) == {}
+        assert "10.0.3.4 was logged by eni-gone, which no longer exists" in caplog.text
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="sg_extend"):  # nobody holds the address: left out as before, no line
+            assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.7.7.7", "eni-gone")]) == {}
+        assert caplog.text == ""
 
     def test_record_from_the_sending_interface_is_ignored(self):
         """Without flow-direction an egress reject is logged by the sender's

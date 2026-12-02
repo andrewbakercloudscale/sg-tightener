@@ -389,8 +389,9 @@ review `plan.json` by hand.
 
 * **Evidence that cannot be tied to an interface is kept everywhere.** A source
   whose destination no current network interface owns (a replaced Fargate
-  task, a terminated instance, another account), or an address added to `ips`
-  by hand, is kept on every group whose rule admits it, not only the group it
+  task, a terminated instance, another account), a flow logged by an interface
+  that no longer exists (even when another interface holds its address now),
+  or an address added to `ips` by hand, is kept on every group whose rule admits it, not only the group it
   reached. The plan lists these under `unattributed_destinations` and
   `sources_without_flows`. An `approved.json` from an older version (no
   `flows`) is planned this way throughout, with a warning. This errs towards
