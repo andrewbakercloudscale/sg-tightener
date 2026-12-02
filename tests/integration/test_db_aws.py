@@ -61,6 +61,32 @@ def test_apply_refuses_when_aws_changed_since_last_read(estate):
     assert ("tcp", 5432, "10.4.1.0/24") in _ingress(ec2, db) and ("tcp", 22, "0.0.0.0/0") not in _ingress(ec2, db)
 
 
+def test_a_failed_add_leaves_the_rule_it_replaces_in_place(estate):
+    ec2, db = estate.ec2, estate.groups["db"]
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    sg_db.main(["import", "--regions", REGION])
+    sg_db.main(["add", "--region", REGION, "--group", db, "--proto", "tcp", "--port", "5432",
+                "--source", "10.1.0.0/16", "--reason", "narrow", "--ticket", "CHG-8"])
+    sg_db.main(["remove", "--region", REGION, "--group", db, "--proto", "tcp", "--port", "5432",
+                "--source", "10.0.0.0/8", "--reason", "narrow", "--ticket", "CHG-8"])
+
+    class Throttled:
+        def __getattr__(self, name):
+            return getattr(ec2, name)
+
+        def authorize_security_group_ingress(self, **kw):
+            if kw.get("DryRun"):
+                return ec2.authorize_security_group_ingress(**kw)
+            raise ec2.exceptions.ClientError({"Error": {"Code": "RequestLimitExceeded", "Message": "slow down"}},
+                                             "AuthorizeSecurityGroupIngress")
+
+    res = sg_db.push(_db(), Throttled(), account, REGION, "tests", strategy="room")
+    assert ("tcp", 5432, "10.0.0.0/8") in _ingress(ec2, db), "the old rule stays until its replacement is in"
+    assert res["done"] == 0 and len(res["failed"]) == 2 and "not tried" in res["failed"][1]
+    assert sg_db.main(["apply", "--region", REGION, "--yes"]) == 0  # the next apply finishes the job
+    assert _ingress(ec2, db) >= {("tcp", 5432, "10.1.0.0/16")} and ("tcp", 5432, "10.0.0.0/8") not in _ingress(ec2, db)
+
+
 def test_exec_runs_a_printed_fix_through_the_database(estate, capsys):
     ec2, api = estate.ec2, estate.groups["api"]
     cmd = (f"aws ec2 revoke-security-group-ingress --region {REGION} --group-id {api} "
