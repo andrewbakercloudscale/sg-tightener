@@ -955,8 +955,8 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
     """Make AWS match desired. Refuses if AWS changed outside the tool since it was last read (reconcile
     first, so a person has seen it). Refuses in surveillance mode, and before any change unless a DryRun
     shows every call needed is allowed. Once an add fails in a group, that group's later removes are not tried
-    (each is listed as failed), so a rule is never taken away before the one replacing it is in; its other adds
-    still run. Returns {"done": n, "failed": [...]}."""
+    (each is listed as failed), so no further rule in that group is taken away once one of its adds has failed;
+    its other adds still run. Returns {"done": n, "failed": [...]}."""
     store.require_enforce(account, "change security groups")
     groups = [gid] if gid else sorted(store.groups(account, region))
     ext = None
@@ -991,6 +991,7 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
         for op, rule, desc in ops:
             if op == "remove" and add_failed:  # the rule it replaces is not in: removing this one could cut traffic
                 out["failed"].append(f"{g}: remove {rule_text(rule)}: not tried, an add in this group failed")
+                LOG.warning("%s: did not remove %s: an add in this group failed", g, rule_text(rule))
                 continue
             perm = to_permission(rule, "" if op == "remove" else desc)
             call = {("remove", IN): ec2.revoke_security_group_ingress, ("add", IN): ec2.authorize_security_group_ingress,

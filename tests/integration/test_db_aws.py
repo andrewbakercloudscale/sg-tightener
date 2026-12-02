@@ -87,6 +87,36 @@ def test_a_failed_add_leaves_the_rule_it_replaces_in_place(estate):
     assert _ingress(ec2, db) >= {("tcp", 5432, "10.1.0.0/16")} and ("tcp", 5432, "10.0.0.0/8") not in _ingress(ec2, db)
 
 
+def test_a_failed_add_stops_only_its_own_groups_removes(estate, caplog):
+    ec2 = estate.ec2
+    first, second = sorted([(estate.groups["db"], 5432), (estate.groups["api"], 443)])  # apply's group order
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    sg_db.main(["import", "--regions", REGION])
+    for gid, port in (first, second):
+        for verb, src in [("add", "10.1.0.0/16"), ("add", "10.2.0.0/16"), ("remove", "10.0.0.0/8")]:
+            sg_db.main([verb, "--region", REGION, "--group", gid, "--proto", "tcp", "--port", str(port),
+                        "--source", src, "--reason", "narrow", "--ticket", "CHG-8"])
+
+    class Throttled:  # only the first group's 10.1.0.0/16 add fails
+        def __getattr__(self, name):
+            return getattr(ec2, name)
+
+        def authorize_security_group_ingress(self, **kw):
+            cidr = kw["IpPermissions"][0]["IpRanges"][0]["CidrIp"]
+            if kw.get("DryRun") or kw["GroupId"] != first[0] or cidr != "10.1.0.0/16":
+                return ec2.authorize_security_group_ingress(**kw)
+            raise ec2.exceptions.ClientError({"Error": {"Code": "RequestLimitExceeded", "Message": "slow down"}},
+                                             "AuthorizeSecurityGroupIngress")
+
+    with caplog.at_level("WARNING"):
+        res = sg_db.push(_db(), Throttled(), account, REGION, "tests", strategy="room")
+    want = {("tcp", first[1], "10.0.0.0/8"), ("tcp", first[1], "10.2.0.0/16")}
+    assert want <= _ingress(ec2, first[0]), "its other add still runs and its remove waits"
+    assert ("tcp", second[1], "10.1.0.0/16") in _ingress(ec2, second[0])
+    assert ("tcp", second[1], "10.0.0.0/8") not in _ingress(ec2, second[0]), "the other group goes ahead"
+    assert res["done"] == 4 and [f.split(": ")[0] for f in res["failed"]] == [first[0], first[0]]
+    assert f"{first[0]}: did not remove inbound tcp {first[1]} from 10.0.0.0/8" in caplog.text
+
 def test_exec_runs_a_printed_fix_through_the_database(estate, capsys):
     ec2, api = estate.ec2, estate.groups["api"]
     cmd = (f"aws ec2 revoke-security-group-ingress --region {REGION} --group-id {api} "
