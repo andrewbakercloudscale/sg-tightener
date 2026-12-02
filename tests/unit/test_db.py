@@ -231,3 +231,19 @@ def test_bridge_without_room_is_refused(store, monkeypatch):
         store.desire(ACCT, REGION, "sg-1", "alice", "more", add={(IN, "tcp", 443, 443, "10.1.0.0/24"): ""})
     with pytest.raises(Refused, match="bridge"):
         store.pending(ACCT, REGION, strategy="bridge")
+
+
+def test_one_person_in_another_role_or_account_cannot_approve_their_own_request(store):
+    admin = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Admin_0123abcd/alice@example.com (alice)"
+    same = ["arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_ReadOnly_4567efgh/Alice@example.com",
+            "arn:aws:sts::444455556666:assumed-role/AWSReservedSSO_Admin_0123abcd/alice@example.com"]  # fmt: skip
+    with store:
+        rid = store.propose(ACCT, REGION, admin, "ssh for the jump host", "CHG-1", [("sg-1", "add", SSH_WORLD, "")])
+    for actor in [admin, *same]:
+        with store, pytest.raises(Refused, match=r"the same person .*\(alice@example\.com\): a different person"):
+            store.decide(rid, actor, True)
+    assert sg_db.person("arn:aws:iam::111122223333:user/ops/Alice") == "111122223333:user/alice"
+    assert sg_db.person("arn:aws:iam::444455556666:user/alice") != sg_db.person("arn:aws:iam::111122223333:user/alice")
+    with store:
+        store.decide(rid, same[0].replace("Alice", "bob"), True)
+    assert store._request(rid)["status"] == "approved"

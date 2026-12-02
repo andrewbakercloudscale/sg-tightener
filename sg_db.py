@@ -748,12 +748,14 @@ class Store:
         r = self._request(rid)
         if r["status"] != "pending":
             raise Refused(f"request #{rid} is {r['status']}, not pending")
-        if approve and principal(actor) == principal(r["proposer"]) and self.approvals():
-            raise Refused(f"request #{rid} was proposed by {principal(actor)}: a different person must approve it")
+        same = person(actor) == person(r["proposer"])
+        if approve and same and self.approvals():
+            raise Refused(f"request #{rid} was proposed by {principal(r['proposer'])}, the same person as "
+                          f"{principal(actor)} ({person(actor)}): a different person must approve it")  # fmt: skip
         if not approve and not note.strip():
             raise Refused("say why it is rejected (--note): it goes in the audit trail")
         if approve:
-            if principal(actor) == principal(r["proposer"]):
+            if same:
                 note = f"{note}; " * bool(note.strip()) + "approved by its proposer (two-person approval is off)"
             return self._approve(rid, actor, note)
         self.db.execute("UPDATE requests SET status = 'rejected', decided_by = ?, decided_at = ?, note = ? WHERE id = ?",
@@ -835,6 +837,22 @@ class Store:
 def principal(actor: str) -> str:
     """The AWS identity in an actor name ("arn (local user)"): who must differ between proposer and approver."""
     return actor.split(" (", 1)[0]
+
+
+def person(actor: str) -> str:
+    """Who an actor is for two-person approval. An assumed role is its session name, whatever the account and role:
+    Identity Center sets it to the user name, so one person in two permission sets or accounts is one person.
+    Any other role's caller picks the session name, so there the check is only as good as how sessions are named.
+    An IAM user is its name in its account. Anything else is the whole principal."""
+    arn = principal(actor)
+    p = arn.split(":", 5)
+    if len(p) == 6 and p[0] == "arn":
+        kind, _, rest = p[5].partition("/")
+        if p[2] == "sts" and kind == "assumed-role" and "/" in rest:
+            return rest.rsplit("/", 1)[1].lower()
+        if p[2] == "iam" and kind == "user" and rest:
+            return f"{p[4]}:user/{rest.rsplit('/', 1)[-1]}".lower()
+    return arn
 
 
 def _groups_of(changes) -> str:
