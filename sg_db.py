@@ -1423,8 +1423,12 @@ def cmd_propose(args, store: Store) -> int:
     t = Targets(args)
     account = args.account or t.account
     ensure_current(store, t.session(account).client("ec2", region_name=region), account, region, t.actor)
+    reason = args.reason
+    if plan.get("coverage_checked") is False and reason.strip():  # the reason is what the approver reads
+        LOG.warning("this plan was made with --no-coverage-check: groups its flow logs never saw were planned too")
+        reason += " [plan made with --no-coverage-check: flow-log coverage was not checked]"
     with store:
-        rid = store.propose(account, region, t.actor, args.reason, args.ticket, plan_changes(plan, account))
+        rid = store.propose(account, region, t.actor, reason, args.ticket, plan_changes(plan, account))
     print(_requested(store, rid, region))
     return 0
 

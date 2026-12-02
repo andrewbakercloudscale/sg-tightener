@@ -211,3 +211,15 @@ def test_a_plan_becomes_one_change_request(estate, monkeypatch, tmp_path):
     assert {(c["op"], c["rule"]["source"]) for c in req["changes"]} == {("remove", "10.0.0.0/8"), ("add", "10.4.0.0/24")}
     sg_db.main(["apply", "--region", REGION, "--yes"])
     assert ("tcp", 443, "10.4.0.0/24") in _ingress(ec2, api) and ("tcp", 443, "10.0.0.0/8") not in _ingress(ec2, api)
+
+
+def test_a_plan_made_without_the_coverage_check_says_so_on_its_request(estate, monkeypatch, tmp_path):
+    _Who(monkeypatch)
+    plan = {"schema": "sg-tightener.plan/v1", "region": REGION, "coverage_checked": False, "groups": [{
+        "group_id": estate.groups["api"],
+        "revoke": [{"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}],
+        "authorise": []}]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    assert sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", "90 days of flow logs"]) == 0
+    (req,) = _db().requests()
+    assert req["reason"].startswith("90 days of flow logs") and "--no-coverage-check" in req["reason"]
