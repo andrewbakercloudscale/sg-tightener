@@ -1590,7 +1590,9 @@ def _attribute_flows(
       interface was deleted or replaced, as Fargate tasks and autoscaled
       instances are, or the address is in another account), or that was
       logged by an interface no longer there, even when another interface
-      holds the address now;
+      holds the address now. That includes the sending side's copy from a
+      sender since deleted, in a format without flow-direction: nothing
+      tells it from the copy of a deleted receiver, so it is kept too;
     * a flow with no interface id whose address interfaces in several VPCs
       use (``ambiguous_destinations``);
     * an address in ``ips`` that no flow mentions (added by hand or by

@@ -275,10 +275,11 @@ Read-only. Exports a region's traffic over a window as one JSON file
 destination interface, port, protocol) with accepted and rejected totals, a
 per-bucket timeline, and the security-group rules that allow it.
 
-* **Interface-exact.** Destinations resolve by the flow's `interface-id`, then
-  by address, including delegated prefixes (EKS pods), so overlapping VPCs
-  become separate connections. An address used in several VPCs with no
-  interface id is shown without one, with a warning.
+* **Interface-exact.** Destinations resolve by the flow's `interface-id`, or
+  by address when the record has none, including delegated prefixes (EKS
+  pods), so overlapping VPCs become separate connections. An address used in
+  several VPCs with no interface id is shown without one, with a warning. A
+  flow logged by an interface that no longer exists is shown without one too.
 * **Reference rules match.** Each connection carries the source's own
   interface and groups (`src_eni`, `src_groups`, preferring the destination's
   VPC), so a rule that admits another security group is credited.
@@ -391,8 +392,12 @@ review `plan.json` by hand.
   whose destination no current network interface owns (a replaced Fargate
   task, a terminated instance, another account), a flow logged by an interface
   that no longer exists (even when another interface holds its address now),
-  or an address added to `ips` by hand, is kept on every group whose rule admits it, not only the group it
-  reached. The plan lists these under `unattributed_destinations` and
+  or an address added to `ips` by hand, is kept on every group whose rule
+  admits it, not only the group it reached. Without `${flow-direction}` in the
+  log format that includes the sending side's copy of a connection whose
+  sender has since been deleted, so plans for a fleet that replaces its
+  clients often are wider than with the recommended format, which drops those
+  copies. The plan lists these under `unattributed_destinations` and
   `sources_without_flows`. An `approved.json` from an older version (no
   `flows`) is planned this way throughout, with a warning. This errs towards
   keeping access; the replacement is still never wider than the original rule.

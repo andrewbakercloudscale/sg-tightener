@@ -623,8 +623,11 @@ class TestSgExtendResolution:
     def test_a_reject_logged_by_a_deleted_interface_opens_nothing_on_the_address_new_holder(self, caplog):
         import sg_extend
         with caplog.at_level("WARNING", logger="sg_extend"):
-            assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.0.3.4", "eni-gone")]) == {}
-        assert "10.0.3.4 was logged by eni-gone, which no longer exists" in caplog.text
+            assert sg_extend.resolve_destination_groups(
+                self.ENIS[2:], [("10.0.3.4", "eni-gone"), ("10.0.3.20", "eni-gone2")]) == {}
+        assert caplog.text.count("\n") == 1, "one line however many there are"
+        assert "2 destination(s) were logged by an interface that is not in this region now" in caplog.text
+        assert "10.0.3.20 (eni-gone2), 10.0.3.4 (eni-gone)" in caplog.text
         caplog.clear()
         with caplog.at_level("WARNING", logger="sg_extend"):  # nobody holds the address: left out as before, no line
             assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.7.7.7", "eni-gone")]) == {}
@@ -746,6 +749,13 @@ def _viz(flows, interfaces, groups):
 
 
 class TestSgVizResolution:
+    def test_a_flow_logged_by_a_deleted_interface_is_not_drawn_on_the_address_new_holder(self):
+        db = {"GroupId": "sg-db", "IpPermissions": [_rule(5432, "10.0.0.0/8")]}
+        data = _viz([_viz_flow("10.0.2.10", "10.0.1.20", 5432, iface="eni-gone")],
+                    [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
+        (conn,) = data["connections"]
+        assert conn["eni"] is None and conn["groups"] == [] and conn["allowed_by"] == []
+
     def test_security_group_reference_matches_a_source_that_is_never_a_destination(self):
         """Regression: only destination interfaces were indexed, so a rule
         referencing the client's group never matched in a real export."""
@@ -826,6 +836,13 @@ class TestSgDiagnose:
                                     _iflow("8.8.8.8", "10.4.1.20", 5432, "eni-db"),
                                     _iflow("10.4.2.10", "10.9.9.9", 443, "eni-api")], self.SGS, self.ENIS)
         assert out["blocked"] == [] and out["unresolved"] == ["10.4.7.7"] and out["ignored"] == 2
+
+    def test_a_reject_logged_by_a_deleted_interface_is_not_blamed_on_the_address_new_holder(self):
+        """eni-db holds 10.4.1.20 now; the reject was logged by an interface since deleted. Blaming sg-db would
+        print a command, and record a flow, that opens the wrong group."""
+        import sg_diagnose
+        out = sg_diagnose.diagnose([_iflow("10.9.0.1", "10.4.1.20", 5432, "eni-gone")], self.SGS, self.ENIS)
+        assert out["blocked"] == [] and out["unresolved"] == ["10.4.1.20"]
 
     def test_extend_commands_cover_each_group_set_and_port(self):
         import sg_diagnose
