@@ -113,7 +113,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `port_merge_flagged` | Several eligible port ranges on the same protocol could be merged |
 | `attribution` | `per-group` (built from `flows`) or `per-rule` (an `approved.json` without them) |
 | `unattributed_destinations` | Per-group plans only: destinations that matched no network interface, or whose logging interface is not in the region now (deleted, or another account's); their sources were kept per rule |
-| `logged_by_missing_interface` | Per-group plans only: the `unattributed_destinations` that an interface in the region holds now, while their flows were logged by one that is not there (deleted, or another account's). The traffic went to the earlier holder of the address |
+| `logged_by_missing_interface` | Per-group plans only: the `unattributed_destinations` that an interface in the region holds now, while their flows were logged by one that is not there (deleted, or another account's). The traffic may have gone to an earlier holder of the address. An asset plan (`sg_db.py asset-plan`) has the same key, for the asset's own addresses |
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |

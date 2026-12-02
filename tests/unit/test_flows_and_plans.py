@@ -392,8 +392,16 @@ class TestPerGroupPlan:
         assert live["logged_by_missing_interface"] == [] and "sg-old" not in {g["group_id"] for g in live["groups"] if g["authorise"]}
         bare = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-bare"}],
                           interfaces=[_x_eni("eni-bare", "vpc-a", "10.4.1.20")])
-        assert bare["unattributed_destinations"] == ["10.4.1.20"] and bare["logged_by_missing_interface"] == [],             "an interface with no groups is there: its flow is unattributed, not logged by a missing one"
+        assert bare["unattributed_destinations"] == ["10.4.1.20"] and bare["logged_by_missing_interface"] == [], \
+            "an interface with no groups is there: its flow is unattributed, not logged by a missing one"
         assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
+        dash = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "-"}], interfaces=enis)
+        assert dash["logged_by_missing_interface"] == dash["unattributed_destinations"] == [], \
+            "a dash is no interface id, not a deleted interface: the address decides, as it does with none"
+        assert "sg-old" not in {g["group_id"] for g in dash["groups"] if g["authorise"]}
+        twice = [*enis, _x_eni("eni-b", "vpc-b", "10.4.1.20", "sg-old")]  # the address in two VPCs, and no interface id
+        amb = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": None}], interfaces=twice)
+        assert amb["ambiguous_destinations"] == ["10.4.1.20"] and amb["logged_by_missing_interface"] == []
         assert _granted(plan, "sg-new") == {(5432, "10.1.1.1/32")}, "kept per rule, as any unattributed source is"
 
     def test_the_sending_sides_copy_from_a_deleted_sender_is_kept_everywhere_not_dropped(self):

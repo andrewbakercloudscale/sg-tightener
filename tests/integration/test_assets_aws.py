@@ -154,7 +154,7 @@ def test_one_asset_gets_a_group_of_its_own_with_approval_audit_and_revert(estate
     assert store.verify()[0]
 
 
-def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate):
+def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate, caplog):
     """The asset's address was another interface's earlier in the window. Whether the asset or the earlier holder
     got that traffic is unknown, so the source is kept. Another live interface's record of the address is not."""
     eni, other = estate.enis["10.4.2.10"], estate.enis["10.4.2.11"]
@@ -163,9 +163,44 @@ def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate):
              {"src": "10.20.33.88", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": other},
              {"src": "10.20.33.99", "dst": "10.4.2.11", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"}]
     approved = {"ips": sorted({f["src"] for f in flows}), "flows": flows}
-    (plan,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, approved, eni=eni)
+    with caplog.at_level("WARNING"):
+        (plan,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, approved, eni=eni)
     assert {r["source"] for r in plan["ingress"] if r["from"] == 443} == {"10.20.33.11/32", "10.20.33.77/32"}
-    assert plan["evidence"]["flows"] == 2
+    assert plan["evidence"]["flows"] == 2 and plan["logged_by_missing_interface"] == ["10.4.2.10"]
+    said = "flows to 10.4.2.10 were logged by an interface that is"
+    assert f"{eni}: {said} not in {REGION} now" in caplog.text
+    assert any(f"NOTE: {said} gone" in line for line in sg_assets.plan_text(plan))
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        (plain,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, {**approved, "flows": flows[:1]}, eni=eni)
+    assert plain["logged_by_missing_interface"] == [] and "logged by an interface" not in caplog.text
+    assert not any("NOTE" in line for line in sg_assets.plan_text(plain))
+
+
+def test_an_asset_keeps_flows_to_a_prefix_delegated_to_it(estate):
+    """Pods get addresses from a prefix delegated to the node's interface. A flow to one of them with no interface
+    id, or logged by an interface that is gone, is the asset's, as build_plan already reads it."""
+    eni = estate.enis["10.4.2.10"]
+
+    class WithPrefix:  # moto does not model delegated prefixes: EC2 answers as it would with one on the interface
+        def __getattr__(self, name):
+            return getattr(estate.ec2, name)
+
+        def describe_network_interfaces(self, **kw):
+            out = estate.ec2.describe_network_interfaces(**kw)
+            for e in out["NetworkInterfaces"]:
+                if e["NetworkInterfaceId"] == eni:
+                    e["Ipv4Prefixes"] = [{"Ipv4Prefix": "10.4.3.0/28"}]
+            return out
+
+    flows = [{"src": "10.20.33.11", "dst": "10.4.3.5", "dstport": 443, "protocol": "6"},
+             {"src": "10.20.33.77", "dst": "10.4.3.6", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"},
+             {"src": "10.20.33.88", "dst": "10.4.3.99", "dstport": 443, "protocol": "6"}]  # outside the prefix
+    approved = {"ips": sorted({f["src"] for f in flows}), "flows": flows}
+    (plan,) = sg_assets.plan_asset(WithPrefix(), "123456789012", REGION, approved, eni=eni)
+    assert {r["source"] for r in plan["ingress"] if r["from"] == 443} == {"10.20.33.11/32", "10.20.33.77/32"}
+    assert plan["evidence"]["flows"] == 2 and plan["logged_by_missing_interface"] == ["10.4.3.6"]
 
 
 def test_an_auto_scaling_instance_is_refused_and_pointed_at_its_groups(estate):

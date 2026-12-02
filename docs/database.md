@@ -230,7 +230,7 @@ python sg_db.py show --region eu-west-1 --account 444455556666
 | `mode [show\|surveillance\|enforce] (--account ID \| --all) --reason "…" [--anyway]` | Surveillance (report only, the default) or enforce (apply) |
 | `check --regions R [--ou-id …] [--assets] [--sample N]` | DryRun every write on every group: can this identity apply here? Nothing changes |
 | `assets --region R [--account ID] [--json]` | Every network interface, its groups and whether it can have its own group |
-| `asset-plan --region R (--eni E \| --instance I) --approved approved.json [--out F]` | A group of its own for one asset, from its own flows |
+| `asset-plan --region R (--eni E \| --instance I) --approved approved.json [--out F]` | A group of its own for one asset, from its own flows. Flows to its address that an interface no longer in the region logged are kept too, and the plan says so |
 | `asset-propose --plan asset-plan.json --reason "…"`, `asset-apply ID [--yes]` | Propose it; apply it once approved (enforce mode) |
 | `asset-revert --region R --eni E --reason "…"`, `asset-log (--eni E \| --instance I) [--json]` | Put the asset's groups back; its history |
 
