@@ -309,7 +309,7 @@ def run(cfg: dict, sql: str, wait: float = 900, cancelled=lambda: False, client=
             break
         if state in ("FAILED", "CANCELLED"):
             why = x["Status"].get("StateChangeReason", "")
-            if state == "FAILED" and ("does not exist" in why or "NoSuchKey" in why):
+            if state == "FAILED" and "NoSuchKey" in why:
                 return [], scanned, "Complete"  # nothing delivered for these hours yet
             return None, scanned, f"{state.title()}: {why}"[:300]
         if cancelled() or waited >= wait:
