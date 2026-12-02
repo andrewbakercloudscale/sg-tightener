@@ -415,11 +415,9 @@ def _fresh(path, age: float) -> bool:
     return at is not None and time.time() - at < age
 
 
-def _keep_failed(pairs: list, path, failed: set) -> list:
-    """`pairs` plus the saved (cidr, label) rows of the providers in `failed`, so one failed feed keeps its old copy."""
-    old = (_read_json(path) or []) if failed else []
-    keep = [tuple(r) for r in old if any(r[1] == n or r[1].startswith(n + " (") for n in failed)]
-    return list(dict.fromkeys([tuple(p) for p in pairs] + keep))
+def _saved(path, name: str) -> list:
+    """The saved (cidr, label) rows of one provider, so a failed feed keeps its old copy in its place in the order."""
+    return [tuple(r) for r in _read_json(path) or [] if r[1] == name or r[1].startswith(name + " (")]
 
 
 def refresh(force: bool = False) -> dict:
@@ -438,17 +436,16 @@ def refresh(force: bool = False) -> dict:
             log.info("AWS ranges not read: %s", exc)
     if force or not _fresh(d / "saas.json", DAY):
         pairs: list = []
-        failed: set = set()
+        answered = False
         for name, url, how in SAAS_FEEDS:
             try:
                 got_one = parse_feed(name, how, _get(url, 15))
             except (OSError, ValueError, AttributeError) as exc:
                 log.info("%s ranges not read: %s", name, exc)
                 got_one = []
-            pairs += got_one
-            if not got_one:  # an error page parses as no ranges
-                failed.add(name)
-        pairs = _keep_failed(pairs, d / "saas.json", failed)
+            answered = answered or bool(got_one)
+            pairs += got_one or _saved(d / "saas.json", name)  # an error page parses as no ranges
+        pairs = list(dict.fromkeys(pairs)) if answered else []  # every feed down: no write, so the next run retries
         if pairs:
             _file(d / "saas.json").write_text(json.dumps(pairs))
             got["saas"] = len(pairs)
@@ -462,17 +459,16 @@ def refresh(force: bool = False) -> dict:
             log.info("Tor exit list not read: %s", exc)
     if force or not _fresh(d / "threat.json", DAY):
         pairs = []
-        failed = set()
+        answered = False
         for name, url in THREAT_FEEDS:
             try:
                 got_one = [(c, name) for c in parse_threat(_get(url, 30))]
             except (OSError, ValueError) as exc:
                 log.info("%s not read: %s", name, exc)
                 got_one = []
-            pairs += got_one
-            if not got_one:
-                failed.add(name)
-        pairs = _keep_failed(pairs, d / "threat.json", failed)
+            answered = answered or bool(got_one)
+            pairs += got_one or _saved(d / "threat.json", name)
+        pairs = list(dict.fromkeys(pairs)) if answered else []
         if pairs:  # a failed download keeps the old copy
             _file(d / "threat.json").write_text(json.dumps(pairs))
             got["threat"] = len(pairs)
