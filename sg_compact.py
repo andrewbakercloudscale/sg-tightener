@@ -58,6 +58,7 @@ from sg_tightener import (
     apply_plan,
     caller_arn,
     check_integrity,
+    warn_unread,
     friendly_login_errors,
     revert_from_manifest,
     state_hash,
@@ -420,6 +421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with open(args.plan, "r", encoding="utf-8") as fh:
             plan = json.load(fh)
         check_integrity(plan, "plan", args.plan, allow_modified=args.allow_modified)
+        warn_unread(plan, "this plan")  # a plan made by sg_tightener.py is applied here just the same
         if not args.yes:
             _confirm("apply this compaction plan")
         region = (

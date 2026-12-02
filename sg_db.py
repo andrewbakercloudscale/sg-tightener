@@ -1432,8 +1432,12 @@ def cmd_propose(args, store: Store) -> int:
     t = Targets(args)
     account = args.account or t.account
     ensure_current(store, t.session(account).client("ec2", region_name=region), account, region, t.actor)
+    reason = args.reason
+    unread = sg_tightener.warn_unread(plan, "this plan")
+    if unread and reason.strip():  # the reason is what whoever approves it reads; none given is still refused
+        reason += f" [built without {len(unread)} S3 flow-log object(s) that could not be read]"
     with store:
-        rid = store.propose(account, region, t.actor, args.reason, args.ticket, plan_changes(plan, account))
+        rid = store.propose(account, region, t.actor, reason, args.ticket, plan_changes(plan, account))
     print(_requested(store, rid, region))
     return 0
 

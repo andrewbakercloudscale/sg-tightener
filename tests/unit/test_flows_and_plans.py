@@ -1003,19 +1003,18 @@ def _sources_in_s3(s3) -> list[str]:
     return sorted(ips)
 
 
-def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(monkeypatch, tmp_path):
-    """The text read was written by no flow log found here, so analyse records that nothing is covered and plan
-    holds every group back. Before, the Parquet flow log's VPC counted as covered by text it never wrote."""
+def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
+    """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
+    raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""
     import io
     import json
 
     recent = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
-    flow_log = {"FlowLogId": "fl-0parquet", "ResourceId": "vpc-1", "LogDestinationType": "s3",
-                "LogDestination": "arn:aws:s3:::b/p", "FlowLogStatus": "ACTIVE", "TrafficType": "ALL",
-                "DestinationOptions": {"FileFormat": "parquet"}}  # fmt: skip
+    flow_log = {"FlowLogId": "fl-0one", "ResourceId": "vpc-1", "LogDestinationType": "s3",
+                "LogDestination": "arn:aws:s3:::b/p", "FlowLogStatus": "ACTIVE", "TrafficType": "ALL", **flow_log}  # fmt: skip
     pages = {"describe_flow_logs": [{"FlowLogs": [flow_log]}],
              "describe_security_groups": [{"SecurityGroups": [_vpc_group("sg-1", "vpc-1"), _vpc_group("sg-2", "vpc-2")]}],
-             "list_objects_v2": [{"Contents": [{"Key": "p/x.log", "LastModified": recent}]}]}  # fmt: skip
+             "list_objects_v2": [{"Contents": [{"Key": k, "LastModified": recent} for k in objects]}]}  # fmt: skip
 
     class Client:
         def get_paginator(self, name):
@@ -1023,16 +1022,172 @@ def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(m
             return type("P", (), {"paginate": lambda self, **kw: found})()
 
         def get_object(self, Bucket, Key):
-            return {"Body": io.BytesIO(_FLOW_LINE)}
+            if isinstance(objects[Key], Exception):
+                raise objects[Key]
+            return {"Body": io.BytesIO(objects[Key])}
 
     monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: Client())
     out = tmp_path / "approved.json"
     sg_tightener.run_analyse(sg_tightener.AnalyseConfig(
-        region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="p", out_path=str(out)))
-    approved = json.loads(out.read_text(encoding="utf-8"))
+        region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="p", out_path=str(out), **cfg))
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(monkeypatch, tmp_path):
+    """The text read was written by no flow log found here, so analyse records that nothing is covered and plan
+    holds every group back. Before, the Parquet flow log's VPC counted as covered by text it never wrote."""
+    approved = _analyse_s3(monkeypatch, tmp_path, {"DestinationOptions": {"FileFormat": "parquet"}}, {"p/x.log": _FLOW_LINE})
     assert approved["ips"] == ["198.51.100.7"] and approved["flow_log_check"]["resources"] == []
     plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
     assert plan["groups"] == [] and sorted(g["group_id"] for g in plan["skipped_groups"]) == ["sg-1", "sg-2"]
+
+
+def _read_s3(s3, allow: int) -> tuple[list[str], list[str]]:
+    """The sources read from the bucket with ``allow`` objects allowed unread, and the keys left unread."""
+    hour, ips, unread = dt.timedelta(hours=1), set(), []
+    for _obj, lines in sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, allow, unread):
+        ips |= sg_tightener.ips_from_flow_log_lines(lines, DEFAULT_LOG_FORMAT_FIELDS)
+    return sorted(ips), unread
+
+
+def test_allow_unreadable_goes_on_without_up_to_that_many_objects_and_names_them(caplog):
+    s3 = _OneBucket({"a.log.gz": OSError("AccessDenied"), "x.log": _FLOW_LINE, "b.log": b"\x00" * 8})
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert _read_s3(s3, 2) == (["198.51.100.7"], ["a.log.gz", "b.log"])
+    assert "going on without 2 of 3 S3 flow-log objects (--allow-unreadable 2)" in caplog.text
+    assert _read_s3(s3, 3)[1] == ["a.log.gz", "b.log"]
+    hour = dt.timedelta(hours=1)  # a caller that keeps no record still reads
+    assert len(list(sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, 2))) == 1
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert _read_s3(_OneBucket({"x.log": _FLOW_LINE}), 2) == (["198.51.100.7"], [])
+    assert "going on without" not in caplog.text, "nothing was left unread"
+
+
+@pytest.mark.parametrize("allow, told", [
+    (1, r"\(--allow-unreadable 1 allows fewer\.\)$"),
+    (0, r"and no flow log with it\.$"),  # the flag was not given: it is not named
+], ids=["one-allowed", "none-allowed"])  # fmt: skip
+def test_more_unreadable_objects_than_allowed_still_fail_the_read(allow, told):
+    s3 = _OneBucket({"a.log.gz": OSError("AccessDenied"), "x.log": _FLOW_LINE, "b.log": b"\x00" * 8})
+    unread: list = []
+    hour = dt.timedelta(hours=1)
+    with pytest.raises(RuntimeError, match=rf"^2 of 3 .* s3://b/a\.log\.gz \(AccessDenied\): refusing.*{told}"):
+        list(sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, allow, unread))
+    assert unread == [], "a read that failed left nothing to record"
+
+
+def test_allow_unreadable_never_lets_a_parquet_object_pass():
+    s3 = _OneBucket({"x.log": _FLOW_LINE, "y.parquet": b"PAR1\x15\x04\x15\xc8\x01PAR1"})
+    with pytest.raises(RuntimeError, match=r"^s3://b/y\.parquet is a Parquet file"):
+        _read_s3(s3, 5)
+
+
+def test_objects_analyse_went_on_without_are_named_in_approved_json_and_in_the_plan(monkeypatch, tmp_path, caplog):
+    """Whoever plans from the file and whoever applies the plan see that evidence is missing, and which objects."""
+    objects = {"p/x.log": _FLOW_LINE, "p/bad.log.gz": OSError("AccessDenied")}
+    with pytest.raises(RuntimeError, match="1 of 2 S3 flow-log objects could not be read"):
+        _analyse_s3(monkeypatch, tmp_path, {}, objects)  # not asked for: the read stops, as before
+
+    approved = _analyse_s3(monkeypatch, tmp_path, {}, objects, allow_unreadable=1)
+    assert approved["ips"] == ["198.51.100.7"]
+    assert approved["unread_objects"] == ["p/bad.log.gz"]
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+    assert plan["unread_objects"] == ["p/bad.log.gz"]
+    assert "approved.json was built without 1 S3 flow-log object(s) that could not be read" in caplog.text
+    assert "The first: p/bad.log.gz" in caplog.text
+    old = {k: v for k, v in approved.items() if k != "flows"}  # planned per rule: the same record, the same warning
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert sg_tightener.plan_from_approved(old, "eu-west-1")["unread_objects"] == ["p/bad.log.gz"]
+    assert "approved.json was built without 1 S3 flow-log object(s)" in caplog.text
+
+    # a log format with no destination: analyse reads addresses only, through its other S3 read
+    short = _analyse_s3(monkeypatch, tmp_path, {"LogFormat": "${version} ${srcaddr} ${action}"},
+                        {"p/z.gz": OSError(), "p/x.log": b"2 198.51.100.7 ACCEPT\n", "p/bad.log.gz": OSError("AccessDenied")},
+                        allow_unreadable=2)  # fmt: skip
+    assert (short["ips"], short["unread_objects"]) == (["198.51.100.7"], ["p/bad.log.gz", "p/z.gz"]) and "flows" not in short
+
+    whole = _analyse_s3(monkeypatch, tmp_path, {}, {"p/x.log": _FLOW_LINE}, allow_unreadable=1)
+    assert "unread_objects" not in whole, "nothing was left unread, so the file is as it always was"
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert sg_tightener.plan_from_approved(whole, "eu-west-1")["unread_objects"] == []
+    assert "could not be read" not in caplog.text
+
+
+def test_analyse_takes_allow_unreadable_from_the_command_line_and_refuses_a_negative(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+    monkeypatch.setattr(sg_tightener, "run_analyse", seen.append)
+    base = ["analyse", "--region", "eu-west-1", "--s3-bucket", "b"]
+    for given in ([], ["--allow-unreadable", "3"], ["--allow-unreadable", "0"]):
+        assert sg_tightener.main(base + given) == 0
+    assert [cfg.allow_unreadable for cfg in seen] == [0, 3, 0]
+    for bad in ("-1", "many", "1.5", ""):
+        with pytest.raises(SystemExit):
+            sg_tightener.main([*base, "--allow-unreadable", bad])
+        assert "--allow-unreadable: must be a whole number, 0 or more" in capsys.readouterr().err
+    # a log group has no objects: the flag would be taken for something it is not
+    logs = ["analyse", "--region", "eu-west-1", "--log-group", "g", "--allow-unreadable"]
+    assert sg_tightener.main([*logs, "1"]) == 2 and sg_tightener.main([*logs, "0"]) == 0
+    assert sg_tightener.main([*logs, "1", "--s3-bucket", "b"]) == 2, "the log group is what gets read"
+    assert sg_tightener.main(["analyse", "--region", "eu-west-1", "--allow-unreadable", "1"]) == 2
+    assert [cfg.allow_unreadable for cfg in seen] == [0, 3, 0, 0], "and nothing was read where it was refused"
+
+
+def test_a_missing_login_is_one_line_and_no_traceback_from_the_command_line(monkeypatch, caplog):
+    from botocore.exceptions import NoCredentialsError
+
+    def not_logged_in(cfg):
+        raise NoCredentialsError()
+
+    monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+    monkeypatch.setattr(sg_tightener, "run_analyse", not_logged_in)
+    with caplog.at_level("ERROR", logger=sg_tightener.LOG.name):
+        assert sg_tightener.main(["analyse", "--region", "eu-west-1", "--s3-bucket", "b"]) == 1
+    assert "aws sso login" in caplog.text
+
+
+def test_apply_says_before_it_asks_that_the_plan_was_built_without_some_objects(monkeypatch, tmp_path, caplog):
+    import json
+
+    order = []
+    monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+    monkeypatch.setattr(sg_tightener, "check_integrity", lambda *a, **k: None)
+    monkeypatch.setattr(sg_tightener, "_confirm", lambda what: order.append("asked"))
+    monkeypatch.setattr(sg_tightener, "apply_plan", lambda *a, **k: order.append("applied"))
+    path = tmp_path / "plan.json"
+    for unread, said in ((["p/bad.log.gz", "p/worse.log.gz"], True), ([], False)):
+        path.write_text(json.dumps({"region": "eu-west-1", "groups": [], "unread_objects": unread}), encoding="utf-8")
+        caplog.clear()
+        orig = sg_tightener.warn_unread
+        monkeypatch.setattr(sg_tightener, "warn_unread", lambda *a: order.append("warned") or orig(*a))
+        with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+            assert sg_tightener.main(["apply", "--plan", str(path)]) == 0
+        monkeypatch.setattr(sg_tightener, "warn_unread", orig)
+        assert order[-3:] == ["warned", "asked", "applied"]
+        assert ("this plan was built without 2 S3 flow-log object(s)" in caplog.text) is said
+        assert ("The first: p/bad.log.gz. See" in caplog.text) is said
+
+
+def test_sg_compact_apply_gives_the_same_warning_for_a_plan_sg_tightener_made(monkeypatch, tmp_path, caplog):
+    import json
+
+    import sg_compact
+
+    order = []
+    monkeypatch.setattr(sg_compact, "check_integrity", lambda *a, **k: None)
+    monkeypatch.setattr(sg_compact, "_confirm", lambda what: order.append((what, caplog.text.count("built without 1 S3"))))
+    monkeypatch.setattr(sg_compact, "apply_plan", lambda *a, **k: order.append("applied"))
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({"region": "eu-west-1", "groups": [], "unread_objects": ["p/bad.log.gz"]}), encoding="utf-8")
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert sg_compact.main(["apply", "--plan", str(path)]) == 0
+    assert order == [("apply this compaction plan", 1), "applied"], "warned once, before it asked"
 
 
 @pytest.mark.parametrize("key, pack", [

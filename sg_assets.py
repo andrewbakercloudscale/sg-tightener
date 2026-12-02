@@ -177,6 +177,7 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
     if flows_all is None:
         raise AssetError("approved.json has no flows (approved/v1): re-run sg_tightener analyse for per-interface evidence")
     in_any_flow = {f["src"] for f in flows_all}
+    unread = sg_tightener.warn_unread(approved, "approved.json")
     plans = []
     for a in assets:
         why = why_not_alone(a)
@@ -212,7 +213,7 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         doc = {"schema": PLAN_SCHEMA, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "account": account,
                "region": region, "eni": a["eni"], "instance": a["instance"], "vpc_id": a["vpc_id"], "ips": a["ips"],
                "from_groups": a["groups"], "group_name": f"sgt-{a['eni']}",
-               "logged_by_missing_interface": plan["logged_by_missing_interface"],
+               "logged_by_missing_interface": plan["logged_by_missing_interface"], "unread_objects": unread,
                "ingress": [sg_db._rule_json(r, d) for r, d in sorted(final.items())],
                "egress": [sg_db._rule_json(r, d) for r, d in sorted(egress.items())],
                "narrowed": {"removed": [sg_db._rule_json(r, d) for r, d in sorted(removed.items())],
@@ -238,6 +239,9 @@ def plan_text(p: dict) -> list[str]:
     if p.get("logged_by_missing_interface"):
         out.append(f"  NOTE: flows to {', '.join(p['logged_by_missing_interface'])} were logged by an interface that is "
                    "gone: they may have reached an earlier holder of the address, and their sources are kept")
+    if p.get("unread_objects"):
+        out.append(f"  NOTE: built without {len(p['unread_objects'])} S3 flow-log object(s) that could not be read: a "
+                   "source seen only in them looks unused here")
     kept = len(p["ingress"]) - len(p["narrowed"]["added"])
     out.append(f"  {kept} inbound rule(s) kept as they are, {len(p['egress'])} outbound")
     return out
@@ -257,6 +261,7 @@ def propose(store: sg_db.Store, plan: dict, actor: str, reason: str, ticket: str
     body = {k: plan[k] for k in ("eni", "instance", "vpc_id", "from_groups", "group_name", "ingress", "egress",
                                  "narrowed", "evidence", "generated_at")}  # fmt: skip
     body["logged_by_missing_interface"] = plan.get("logged_by_missing_interface", [])  # absent from an older plan
+    body["unread_objects"] = sg_tightener.warn_unread(plan, "this asset plan")  # [] from an older plan
     body["kind"] = "asset"
     rid = store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING id",

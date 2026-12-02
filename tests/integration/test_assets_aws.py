@@ -162,9 +162,12 @@ def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate, c
              {"src": "10.20.33.77", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"},
              {"src": "10.20.33.88", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": other},
              {"src": "10.20.33.99", "dst": "10.4.2.11", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"}]
-    approved = {"ips": sorted({f["src"] for f in flows}), "flows": flows}
+    approved = {"ips": sorted({f["src"] for f in flows}), "flows": flows, "unread_objects": ["p/bad.log.gz"]}
     with caplog.at_level("WARNING"):
         (plan,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, approved, eni=eni)
+    assert plan["unread_objects"] == ["p/bad.log.gz"], "analyse went on without an object: the asset plan says so too"
+    assert "approved.json was built without 1 S3 flow-log object(s)" in caplog.text
+    assert any("NOTE: built without 1 S3 flow-log object(s)" in line for line in sg_assets.plan_text(plan))
     assert {r["source"] for r in plan["ingress"] if r["from"] == 443} == {"10.20.33.11/32", "10.20.33.77/32"}
     assert plan["evidence"]["flows"] == 2 and plan["logged_by_missing_interface"] == ["10.4.2.10"]
     said = "flows to 10.4.2.10 were logged by an interface that is"
@@ -173,12 +176,13 @@ def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate, c
 
     caplog.clear()
     with caplog.at_level("WARNING"):
-        (plain,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, {**approved, "flows": flows[:1]}, eni=eni)
+        (plain,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, {"ips": approved["ips"], "flows": flows[:1]}, eni=eni)
     assert plain["logged_by_missing_interface"] == [] and "logged by an interface" not in caplog.text
+    assert plain["unread_objects"] == [] and "built without" not in caplog.text
     assert not any("NOTE" in line for line in sg_assets.plan_text(plain))
 
 
-def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_logged(estate, monkeypatch, capsys):
+def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_logged(estate, monkeypatch, capsys, caplog):
     """Regression: the request kept a fixed list of the plan's keys, so the note stopped at whoever planned it."""
     _Who(monkeypatch)
     assert sg_db.main(["import", "--regions", REGION]) == 0
@@ -187,28 +191,35 @@ def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_
         approved = json.load(fh)
     approved["flows"].append({"src": "10.20.33.77", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"})
     approved["ips"].append("10.20.33.77")
+    approved["unread_objects"] = ["p/bad.log.gz"]
     with open(path, "w") as fh:
         json.dump(approved, fh)
     assert sg_db.main(["asset-plan", "--region", REGION, "--eni", eni, "--approved", path, "--out", "asset-plan.json"]) == 0
     note = "NOTE: flows to 10.4.2.10 were logged by an interface that is gone"
     assert note in capsys.readouterr().out
-    assert sg_db.main(["asset-propose", "--plan", "asset-plan.json", "--reason", "isolate api-a"]) == 0
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        assert sg_db.main(["asset-propose", "--plan", "asset-plan.json", "--reason", "isolate api-a"]) == 0
+    assert "this asset plan was built without 1 S3 flow-log object(s)" in caplog.text
     (req,) = _db().requests("approved")  # approvals are off here: one person's request is approved as made
     assert req["changes"]["logged_by_missing_interface"] == ["10.4.2.10"]
+    assert req["changes"]["unread_objects"] == ["p/bad.log.gz"]
     capsys.readouterr()
     assert sg_db.main(["requests"]) == 0
-    assert note in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert note in out and "NOTE: built without 1 S3 flow-log object(s) that could not be read" in out
 
     other = estate.enis["10.4.2.11"]
     assert sg_db.main(["asset-plan", "--region", REGION, "--eni", other, "--approved", path, "--out", "other.json"]) == 0
     with open("other.json") as fh:
         plan = json.load(fh)
-    older = {k: v for k, v in plan.items() if k not in ("logged_by_missing_interface", "integrity")}  # as it was written before
+    older = {k: v for k, v in plan.items()
+             if k not in ("logged_by_missing_interface", "unread_objects", "integrity")}  # as it was written before
     with open("older.json", "w") as fh:
         json.dump(sg_db.sg_tightener.sign(older, plan["integrity"]["by"]), fh)
     assert sg_db.main(["asset-propose", "--plan", "older.json", "--reason", "isolate api-a"]) == 0
     (old,) = [r for r in _db().requests("approved") if r["changes"]["eni"] == other]
-    assert old["changes"]["logged_by_missing_interface"] == []
+    assert old["changes"]["logged_by_missing_interface"] == [] and old["changes"]["unread_objects"] == []
 
 
 def test_an_asset_keeps_flows_to_a_prefix_delegated_to_it(estate):

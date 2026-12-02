@@ -283,6 +283,8 @@ def test_an_asset_request_shows_flows_logged_by_an_interface_that_is_gone():
     page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text(encoding="utf-8")
     assert "(r.changes.logged_by_missing_interface || []).length ?" in page
     assert "were logged by an interface that is gone" in page
+    assert "(r.changes.unread_objects || []).length ?" in page
+    assert "S3 flow-log object(s) that could not be read: a source seen only in them looks unused here</li>" in page
 
 
 def test_review_page_is_served_with_the_nonce_and_can_propose_its_plan(console):
