@@ -549,8 +549,42 @@ class TestFlowLogCoverage:
         skip = sg_tightener.groups_outside_flow_log_coverage(sgs, enis, ["subnet-a", "eni-2"])
         assert sorted(skip) == ["sg-none", "sg-part"]
 
-    def test_unknown_coverage_skips_nothing(self):
-        assert sg_tightener.groups_outside_flow_log_coverage([_vpc_group("sg", "vpc-2")], [], None) == {}
+    @staticmethod
+    def _plan(monkeypatch, resources, **kw):
+        monkeypatch.setattr(sg_tightener, "_list_security_groups",
+                            lambda r: [_vpc_group("sg-in", "vpc-1"), _vpc_group("sg-out", "vpc-2")])
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda r: [])
+        monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda r: ([], []))
+        monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda r: [])
+        approved = {"flow_log_check": {"resources": resources}, "ips": ["10.1.1.1"]}
+        return sg_tightener.plan_from_approved(approved, "eu-west-1", **kw)
+
+    def test_unknown_coverage_refuses_to_plan(self, monkeypatch):
+        with pytest.raises(SystemExit, match="--no-coverage-check"):
+            self._plan(monkeypatch, None)
+
+    def test_unknown_coverage_plans_every_group_when_asked_and_says_so(self, monkeypatch):
+        plan = self._plan(monkeypatch, None, coverage_check=False)
+        assert sorted(g["group_id"] for g in plan["groups"]) == ["sg-in", "sg-out"]
+        assert plan["coverage_checked"] is False
+
+    def test_known_coverage_holds_back_uncovered_groups_and_says_so(self, monkeypatch):
+        plan = self._plan(monkeypatch, ["vpc-1"])
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-in"]
+        assert [g["group_id"] for g in plan["skipped_groups"]] == ["sg-out"]
+        assert plan["coverage_checked"] is True
+
+    def test_plan_cli_passes_no_coverage_check(self, monkeypatch, tmp_path):
+        seen = {}
+        monkeypatch.setattr(sg_tightener, "plan_from_approved",
+                            lambda a, r, **kw: seen.update(kw) or {"groups": []})
+        monkeypatch.setattr(sg_tightener, "caller_arn", lambda: "")
+        (tmp_path / "a.json").write_text("{}")
+        out = str(tmp_path / "p.json")
+        for extra, want in (([], True), (["--no-coverage-check"], False)):
+            sg_tightener.main(["plan", "--region", "eu-west-1", "--approved", str(tmp_path / "a.json"),
+                               "--out", out, *extra])
+            assert seen["coverage_check"] is want
 
     def test_skipped_groups_are_left_alone_and_listed(self):
         sgs = [_vpc_group("sg-in", "vpc-1"), _vpc_group("sg-out", "vpc-2")]

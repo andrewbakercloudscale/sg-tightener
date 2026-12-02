@@ -178,6 +178,10 @@ Build replacement rules. Reads AWS, writes nothing to it.
 | `--tolerance` | `0.30` | Fraction of unused addresses allowed inside a replacement block. Also the finest result: spare rules never split a block below it |
 | `--prefix-threshold` | `24` | Only rules wider than this prefix are eligible |
 | `--out` | `plan.json` | Output file |
+| `--no-coverage-check` | off | Plan even when `approved.json` does not record which VPCs, subnets or interfaces its flow logs cover. Without it `plan` refuses, because groups no flow log saw would have their rules revoked with no evidence. The plan records `coverage_checked: false` |
+
+Coverage is unknown when `analyse` could not describe the flow logs (no `ec2:DescribeFlowLogs`), found none
+delivering to the destination (for example, logs delivered from another account), or wrote the file before 2.1.0.
 
 IPv6 rules wider than a `/64` are planned too when they are unique local (`fc00::/7`) or inside one of
 the region's VPC IPv6 blocks: each IPv6 source is kept as its `/64`. `::/0` and other public IPv6

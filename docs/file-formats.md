@@ -117,6 +117,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |
+| `coverage_checked` | `true` when groups outside the analysed flow logs' coverage were held back; `false` when `plan --no-coverage-check` planned without knowing that coverage. Absent in plans written before it was recorded |
 | `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, or on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink) |
 
 `sg_compact` plans also carry `tool`, `region` and `ratio`.

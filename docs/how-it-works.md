@@ -416,8 +416,10 @@ review `plan.json` by hand.
   on a load balancer interface is held back.
 * **Only groups the flow logs can see.** `plan` skips any group whose VPC, or
   every interface carrying it, is outside the flow logs that fed
-  `approved.json` (`skipped_groups`). An `approved.json` from before 2.1.0
-  does not record that coverage, and `plan` warns.
+  `approved.json` (`skipped_groups`). When `approved.json` does not record
+  that coverage (from before 2.1.0, or the flow logs could not be described),
+  `plan` refuses unless given `--no-coverage-check`, and the plan says which
+  (`coverage_checked`).
 * **Overlapping VPC ranges.** With `${interface-id}` in the log format (the
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a
