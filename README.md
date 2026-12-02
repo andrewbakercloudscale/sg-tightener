@@ -528,7 +528,7 @@ missing. Read [the runbook](docs/runbook.md) before applying to production.
 ## Contributing
 
 Bug reports and pull requests are welcome. Run `python -m pytest`
-before opening a PR; CI runs the same suite on Python 3.9 to 3.12. See
+before opening a PR; CI runs the same suite on Python 3.9 to 3.13. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
