@@ -1218,3 +1218,96 @@ def test_resets_are_put_down_to_kafka_sts_or_idle_rds():
     assert got["sts-churn"]["resets"] == 100
     assert got["rds-idle"]["resets"] == 30, "only resets RDS sent"
     assert sg_flows.reset_issues({"regions": {}, "chunks": []}) == {}
+
+
+class _Logs:
+    """A fake CloudWatch Logs client: records the groups of each query; only vpc-flow-55 holds a flow."""
+
+    def __init__(self):
+        self.calls, self.qs = [], {}
+
+    def start_query(self, logGroupNames, **_):
+        self.calls.append(list(logGroupNames))
+        qid = str(len(self.calls))
+        self.qs[qid] = "vpc-flow-55" in logGroupNames
+        return {"queryId": qid}
+
+    def get_query_results(self, queryId):
+        rows = []
+        if self.qs[queryId]:
+            rows = [[{"field": "src", "value": "10.0.1.9"}, {"field": "dst", "value": "10.0.0.5"},
+                     {"field": "eni", "value": "eni-55"}, {"field": "proto", "value": "6"},
+                     {"field": "dport", "value": "443"}, {"field": "action", "value": "ACCEPT"},
+                     {"field": "flows", "value": "3"}]]
+        return {"status": "Complete", "results": rows, "statistics": {"bytesScanned": 1}}
+
+
+def test_log_groups_after_the_50th_are_queried():
+    snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
+                           "format": sg_review.DEFAULT_FORMAT} for i in range(60)]}
+    qsets = sg_review.query_sets(snap)
+    logs = _Logs()
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", 0, 3600, qsets, ["10.0.0.0/16"])
+    assert all(len(g) <= 50 for g in logs.calls)
+    assert sorted(g for call in logs.calls for g in call) == [f"vpc-flow-{i:02d}" for i in range(60)]
+    assert any(r[2] == "eni-55" for r in c["rows"])
+
+
+def test_one_query_refuses_more_log_groups_than_logs_insights_reads():
+    with pytest.raises(ValueError, match="at most 50"):
+        sg_review.run_query(_Logs(), [f"g{i}" for i in range(51)], "q", 0, 3600)
+
+
+def _groups_doc(n):
+    """A doc whose one region has n log groups in one format and one hour read before groups were batched."""
+    start = 1_790_000_000 // 3600 * 3600
+    snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
+                           "format": sg_review.DEFAULT_FORMAT} for i in range(n)]}
+    doc = sg_review.new_doc("111122223333", "")
+    doc["regions"]["eu-west-1"] = {"query_sets": sg_review.query_sets(snap)}
+    old = {"r": "eu-west-1", "s": start, "e": start + 3600, "st": "ok", "b": 5, "rows": [], "pub": [], "pc": False,
+           "err": "", "q1": 1}
+    doc["chunks"] = [old]
+    return doc, old, start
+
+
+def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups_were_missed():
+    many, old, start = _groups_doc(60)
+    few, _, _ = _groups_doc(40)
+    now = start + 3 * 3600
+    missing = lambda d: sg_review.estimate(d, "111122223333", now=now)["ranges"][0]["missing_hours"]
+    assert sg_review.missed_groups(many, old) and not sg_review.missed_groups(few, few["chunks"][0])
+    on_s3, s3_old, _ = _groups_doc(60)
+    on_s3["regions"]["eu-west-1"]["query_sets"].append({"format": sg_review.DEFAULT_FORMAT, "s3": "1", "since": start})
+    assert not sg_review.missed_groups(on_s3, s3_old), "an hour read through Athena never missed groups"
+    assert missing(many) == missing(few) + 1, "the hour that missed groups 51 to 60 is read again"
+
+    logs = _Logs()
+
+    class Sess:
+        def client(self, *_a, **_k):
+            return logs
+
+    orig = sg_review.save
+    sg_review.save = lambda d: None
+    try:
+        qsets = many["regions"]["eu-west-1"]["query_sets"]
+        sg_review.run_read(Sess(), many, [("eu-west-1", start, start + 3600, qsets, ["10.0.0.0/16"])], 1, now)
+    finally:
+        sg_review.save = orig
+    assert old not in many["chunks"], "replaced, not counted twice"
+    (new,) = many["chunks"]
+    assert new["g50"] == 1 and any(r[2] == "eni-55" for r in new["rows"])
+    assert missing(many) == missing(few)
+
+
+def test_plan_read_asks_again_for_an_hour_that_missed_groups(monkeypatch):
+    for n, again in ((60, True), (40, False)):
+        doc, _old, start = _groups_doc(n)
+        now = start + 3 * 3600
+        snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
+                               "format": sg_review.DEFAULT_FORMAT} for i in range(n)]}
+        monkeypatch.setattr(sg_review, "snapshot", lambda _s, _r: snap)
+        monkeypatch.setattr(sg_review, "rule_history", lambda *_a: {"events": [], "whole_since": now, "read": True})
+        tasks = sg_review.plan_read(object(), doc, ["eu-west-1"], 1, now)
+        assert any(s <= start < e for _r, s, e, *_ in tasks) is again
