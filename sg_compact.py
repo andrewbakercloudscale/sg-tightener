@@ -50,7 +50,6 @@ from typing import Sequence
 
 from sg_tightener import (
     DEFAULT_MAX_RULES,
-    _client,  # noqa: F401 — re-exported indirectly via list helper
     _is_strict_rfc1918,
     _list_security_groups,
     _smallest_covering,
