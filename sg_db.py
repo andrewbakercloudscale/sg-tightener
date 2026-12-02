@@ -348,10 +348,19 @@ class Store:
     def __enter__(self):
         self.db.execute("BEGIN")
         self.db.execute("SELECT pg_advisory_xact_lock(hashtext('sg-tightener-write'))")
+        self.db.held = True  # from here a lost connection is not replaced until the block ends (Db.execute)
         return self
 
     def __exit__(self, exc_type, *_):
-        self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+        try:
+            self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+        except sg_store._psycopg().OperationalError:
+            # The connection was lost, and PostgreSQL rolls back what was not committed. A block that was failing
+            # anyway reports its own error; one that reached its end must not look saved.
+            if not (exc_type and self.db.conn.closed):
+                raise
+        finally:
+            self.db.held = False
 
     # ---------------------------------------------------------------- audit
     def audit(self, actor: str, origin: str, action: str, account: str, region: str, group_id: str,

@@ -34,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -265,13 +266,15 @@ def _ensure(conn, schema: str) -> None:
 
 
 class Db:
-    """One connection with SQLite-style parameters. Autocommit; ``transaction()`` groups statements."""
+    """One connection with SQLite-style parameters. Autocommit; ``transaction()`` groups statements. A lost
+    connection is replaced only between transactions, never inside one (``held``)."""
 
     def __init__(self, schema: str, conninfo: str | None = None):
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"not a schema name: {schema!r}")
         self.schema, self.conninfo = schema, conninfo or dsn()
         self.conn = None
+        self.held = False  # inside a transaction (transaction(), or sg_db.Store's with block)
         self._open()
 
     def _open(self) -> None:
@@ -292,12 +295,16 @@ class Db:
 
     def execute(self, sql: str, params=None):
         q = sql if params is None else translate(sql, isinstance(params, dict))
+        # Asked before the statement, while the connection still says what it was doing. Inside a transaction
+        # a new connection would run this statement and the rest of the block one commit at a time, without the
+        # statements before it and without the transaction's lock: the block fails instead, and nothing is kept.
+        between = self.idle or (self.conn.closed and not self.held)
         try:
             return self.conn.execute(q, params)
         except _psycopg().OperationalError:
-            if not self.conn.closed:
+            if not (self.conn.closed and between):
                 raise
-            self._open()  # the server restarted: one more try on a new connection (never inside a transaction)
+            self._open()  # the server restarted between transactions: one more try on a new connection
             return self.conn.execute(q, params)
 
     def executemany(self, sql: str, seq) -> None:
@@ -306,10 +313,18 @@ class Db:
             with self.conn.cursor() as cur:
                 cur.executemany(translate(sql, isinstance(seq[0], dict)), seq)
 
+    @contextlib.contextmanager
     def transaction(self):
-        if self.conn.closed:
-            self._open()
-        return self.conn.transaction()
+        self.execute("SELECT 1")  # a connection lost since the last transaction is replaced here: psycopg's BEGIN has no retry
+        conn, was, self.held = self.conn, self.held, True
+        try:
+            with conn.transaction():
+                yield
+            if conn.closed:  # lost, and the block carried on past the error: psycopg ends it without a word
+                raise _psycopg().OperationalError("the database connection was lost inside a transaction: "
+                                                  "nothing in it was saved")  # fmt: skip
+        finally:
+            self.held = was
 
     def close(self) -> None:
         if self.conn is not None:
@@ -328,7 +343,7 @@ def db(schema: str | None = None) -> Db:
         _local.pid = os.getpid()
     key = (dsn(), schema)
     got = conns.get(key)
-    if got is None or got.conn.closed:
+    if got is None or (got.conn.closed and not got.held):  # held: its transaction is still ending, see Db.execute
         got = conns[key] = Db(schema, key[0])
     return got
 
