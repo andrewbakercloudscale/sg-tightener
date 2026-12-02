@@ -1025,6 +1025,7 @@ def _data_dir():
 @pytest.mark.parametrize("perm", [
     {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
     {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "icmp", "FromPort": 8, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
 ])  # fmt: skip
 def test_the_apply_preview_finds_evidence_under_the_reviews_own_rule_spelling(tmp_path, monkeypatch, _data_dir, perm):
     con = _console(tmp_path, perm)
@@ -1036,3 +1037,16 @@ def test_the_apply_preview_finds_evidence_under_the_reviews_own_rule_spelling(tm
     rm = next(c for c in p["changes"] if c["op"] == "remove")
     assert rm["evidence"]["lost"] == ["10.30.0.9"] and p["summary"]["at_risk"] == 1
     assert rm["flows"] == 12, "the apply order's flow-log hits are found too"
+
+
+@pytest.mark.parametrize("perm", [
+    {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "udp", "FromPort": 1000, "ToPort": 2000, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "icmp", "FromPort": 8, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "50", "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+])  # fmt: skip
+def test_hit_key_spells_a_database_rule_as_the_review_keys_it(perm):
+    (rule,) = sg_db.rules_from_permissions([perm], sg_db.IN)
+    assert f"{REGION}|{sg_db.hit_key(WEB, rule)}" == _verdict(perm)["key"]
