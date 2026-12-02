@@ -974,11 +974,16 @@ class Console:
         What is missing is built in parallel processes: the build is CPU work, one account at a time."""
         out, stale = self._reports_now(kind, range_key, names)
         if stale:  # shown at once from the last rows, brought up to date in the background
-            key = ("refresh", kind, range_key)
+            # a warmed view is brought up to date with every other warmed view, each account loaded once: refreshed
+            # view by view after a read, each loaded every account's rows again (macro 1m, then refused 24h, then
+            # the other six: three full passes, half an hour of three busy cores and gigabytes of swap)
+            warmed = (kind, range_key) in WARM and not REPORTS_WAIT
+            key = ("refresh", "warm") if warmed else ("refresh", kind, range_key)
             with self._report_lock:
                 busy, last = self._report_gates.get(key) or (None, 0.0)
                 if (busy is None or not busy.is_alive()) and time.time() - last > SETTLING:  # not every page load
-                    t = threading.Thread(target=self._reports_now, args=(kind, range_key, names, False), daemon=True)
+                    t = (threading.Thread(target=self._warm_round, args=(names,), daemon=True) if warmed else
+                         threading.Thread(target=self._reports_now, args=(kind, range_key, names, False), daemon=True))
                     self._report_gates[key] = (t, time.time())
                     t.start()
         return out
