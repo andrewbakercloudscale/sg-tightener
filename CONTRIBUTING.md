@@ -33,7 +33,7 @@ python -m ruff check sg_*.py   # CI runs this too: ruff's default rules except E
 ## Pull requests
 
 Describe what changes on a real network, how you tested it, and whether any
-file format changed. CI runs the suite on Python 3.9 to 3.12.
+file format changed. CI runs the suite on Python 3.9 to 3.13.
 
 ## Reporting security issues
 
