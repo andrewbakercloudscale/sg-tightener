@@ -280,7 +280,8 @@ per-bucket timeline, and the security-group rules that allow it.
   by address when the record has none, including delegated prefixes (EKS
   pods), so overlapping VPCs become separate connections. An address used in
   several VPCs with no interface id is shown without one, with a warning. So
-  is a flow logged by an interface that is not in the region now.
+  is a flow logged by an interface that is not in the region now, when an
+  interface here holds its address.
 * **Reference rules match.** Each connection carries the source's own
   interface and groups (`src_eni`, `src_groups`, preferring the destination's
   VPC), so a rule that admits another security group is credited.
@@ -399,10 +400,10 @@ review `plan.json` by hand.
   side's copy of a connection whose sender is deleted or in another account,
   so plans for a fleet that replaces its clients often are wider than with the
   recommended format, which drops those copies. The plan lists these under
-  `unattributed_destinations` and
-  `sources_without_flows`. An `approved.json` from an older version (no
-  `flows`) is planned this way throughout, with a warning. This errs towards
-  keeping access; the replacement is still never wider than the original rule.
+  `unattributed_destinations` and `sources_without_flows`. An `approved.json`
+  from an older version (no `flows`) is planned this way throughout, with a
+  warning. This errs towards keeping access; the replacement is still never
+  wider than the original rule.
 * **PrivateLink.** Interface endpoints (the consumer side) are planned like
   any other interface: their network interface carries the endpoint's group,
   and flow logs record each client reaching it. The provider side is not.
@@ -421,8 +422,8 @@ review `plan.json` by hand.
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a
   record logged by the sending side is ignored while that interface is still
-  in the region (see the first point). Without it, an address used
-  in more than one VPC is kept per rule and listed under
+  in the region (see the first point). Without `${interface-id}`, an address
+  used in more than one VPC is kept per rule and listed under
   `ambiguous_destinations`.
 * **Rules with no observed traffic are removed.** They appear under
   `removed_without_evidence` in the plan and in a warning. If one should stay,

@@ -638,12 +638,12 @@ class TestSgExtendResolution:
             assert sg_extend.resolve_destination_groups(
                 self.ENIS[2:], [("10.0.3.4", "eni-gone"), ("10.0.3.20", "eni-gone2")]) == {}
         assert caplog.text.count("\n") == 1, "one line however many there are"
-        assert "2 record(s) were logged by an interface that is not in this region now" in caplog.text
+        assert "2 destination(s) were logged by an interface that is not in this region now" in caplog.text
         assert caplog.text.endswith("10.0.3.20 (eni-gone2), 10.0.3.4 (eni-gone)\n")
         caplog.clear()
         with caplog.at_level("WARNING", logger="sg_extend"):
             sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.0.3.4", f"eni-{n:02d}") for n in range(21)])
-        assert "21 record(s)" in caplog.text and "(eni-19) ...\n" in caplog.text and "eni-20" not in caplog.text
+        assert "21 destination(s)" in caplog.text and "(eni-19) ...\n" in caplog.text and "eni-20" not in caplog.text
         caplog.clear()
         with caplog.at_level("WARNING", logger="sg_extend"):  # nobody holds the address: left out as before, no line
             assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.7.7.7", "eni-gone")]) == {}

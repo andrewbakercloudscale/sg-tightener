@@ -483,9 +483,9 @@ def resolve_destination_groups(
         if gids:
             out[(dst, iface)] = gids
     if gone:
-        LOG.warning("%d record(s) were logged by an interface that is not in this region now (deleted, or "
-                    "another account's), so they cannot be tied to the interface holding the address; no "
-                    "rule is proposed for them (pass --groups to choose the groups): %s%s",
+        LOG.warning("%d destination(s) were logged by an interface that is not in this region now (deleted, "
+                    "or another account's), so they cannot be tied to the interface holding the address and "
+                    "are not used to choose groups (pass --groups to choose them): %s%s",
                     len(gone), ", ".join(sorted(gone)[:20]), " ..." if len(gone) > 20 else "")
     return out
 
