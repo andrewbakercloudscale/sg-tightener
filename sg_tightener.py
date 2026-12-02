@@ -1475,9 +1475,10 @@ class InterfaceIndex:
                      the connection (an egress record in a format without
                      flow-direction) and says nothing about who received it;
     * ``unknown``    no interface owns ``dst`` (deleted, another account),
-                     or the record was logged by an ``iface`` that no
-                     longer exists: whoever holds ``dst`` now did not
-                     receive that packet;
+                     or the record was logged by an ``iface`` that is not
+                     in the region now (deleted, or another account's):
+                     whoever holds ``dst`` here may not have received
+                     that packet;
     * ``ambiguous``  no ``iface`` was recorded and interfaces in more than
                      one VPC use the address (VPCs with overlapping ranges).
 
@@ -1589,10 +1590,11 @@ def _attribute_flows(
     * a flow whose destination matches no interface in the region (the
       interface was deleted or replaced, as Fargate tasks and autoscaled
       instances are, or the address is in another account), or that was
-      logged by an interface no longer there, even when another interface
-      holds the address now. That includes the sending side's copy from a
-      sender since deleted, in a format without flow-direction: nothing
-      tells it from the copy of a deleted receiver, so it is kept too;
+      logged by an interface not in the region now (deleted, or another
+      account's), even when an interface here holds the address. That
+      includes the sending side's copy from such a sender, in a format
+      without flow-direction: nothing tells it from the copy of a deleted
+      receiver, so it is kept too;
     * a flow with no interface id whose address interfaces in several VPCs
       use (``ambiguous_destinations``);
     * an address in ``ips`` that no flow mentions (added by hand or by
@@ -2093,7 +2095,8 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "
-            "%s, or were logged by one that no longer exists; sources that "
+            "%s, or were logged by one that is not there now (deleted, or "
+            "another account's); sources that "
             "reached only them are kept on every group whose "
             "rule admits them (per rule). See unattributed_destinations in the plan.",
             len(plan["unattributed_destinations"]), region,

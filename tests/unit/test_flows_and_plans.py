@@ -388,6 +388,18 @@ class TestPerGroupPlan:
         assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
         assert _granted(plan, "sg-new") == {(5432, "10.1.1.1/32")}, "kept per rule, as any unattributed source is"
 
+    def test_the_sending_sides_copy_from_a_deleted_sender_is_kept_everywhere_not_dropped(self):
+        """No flow-direction in the format: eni-client logged its own copy of a connection to the database and
+        has since been deleted. Nothing tells that record from a deleted receiver's, so it is kept per rule: the
+        plan is wider than the traffic, never narrower. Dropping it when the receiver also logged the
+        connection would lose a deleted receiver's evidence whenever the new holder got the same traffic."""
+        sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-other", _rule(5432, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-db", "vpc-a", "10.4.1.20", "sg-db"), _x_eni("eni-x", "vpc-a", "10.4.1.99", "sg-other")]
+        flows = [_iflow("10.1.1.1", "10.4.1.20", 5432, "eni-db"), _iflow("10.1.1.1", "10.4.1.20", 5432, "eni-client")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=flows, interfaces=enis)
+        assert plan["unattributed_destinations"] == ["10.4.1.20"] and plan["sender_side_records_ignored"] == 0
+        assert _granted(plan, "sg-db") == _granted(plan, "sg-other") == {(5432, "10.1.1.1/32")}
+
     def test_missing_destination_counts_as_unknown(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[{"src": "10.1.1.1", "dst": None,
@@ -626,8 +638,12 @@ class TestSgExtendResolution:
             assert sg_extend.resolve_destination_groups(
                 self.ENIS[2:], [("10.0.3.4", "eni-gone"), ("10.0.3.20", "eni-gone2")]) == {}
         assert caplog.text.count("\n") == 1, "one line however many there are"
-        assert "2 destination(s) were logged by an interface that is not in this region now" in caplog.text
-        assert "10.0.3.20 (eni-gone2), 10.0.3.4 (eni-gone)" in caplog.text
+        assert "2 record(s) were logged by an interface that is not in this region now" in caplog.text
+        assert caplog.text.endswith("10.0.3.20 (eni-gone2), 10.0.3.4 (eni-gone)\n")
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="sg_extend"):
+            sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.0.3.4", f"eni-{n:02d}") for n in range(21)])
+        assert "21 record(s)" in caplog.text and "(eni-19) ...\n" in caplog.text and "eni-20" not in caplog.text
         caplog.clear()
         with caplog.at_level("WARNING", logger="sg_extend"):  # nobody holds the address: left out as before, no line
             assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.7.7.7", "eni-gone")]) == {}
@@ -755,6 +771,12 @@ class TestSgVizResolution:
                     [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
         (conn,) = data["connections"]
         assert conn["eni"] is None and conn["groups"] == [] and conn["allowed_by"] == []
+        (said,) = data["flow_log_check"]["warnings"]
+        assert said.startswith("1 destination address(es) have flows logged by an interface that is not in this region")
+        assert said.endswith(": 10.0.1.20")
+        nobody = _viz([_viz_flow("10.0.2.10", "10.0.9.9", 5432, iface="eni-gone")],
+                      [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
+        assert nobody["flow_log_check"]["warnings"] == [], "an address nobody holds was always shown this way"
 
     def test_security_group_reference_matches_a_source_that_is_never_a_destination(self):
         """Regression: only destination interfaces were indexed, so a rule
