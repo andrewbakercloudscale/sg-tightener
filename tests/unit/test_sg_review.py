@@ -1218,3 +1218,51 @@ def test_resets_are_put_down_to_kafka_sts_or_idle_rds():
     assert got["sts-churn"]["resets"] == 100
     assert got["rds-idle"]["resets"] == 30, "only resets RDS sent"
     assert sg_flows.reset_issues({"regions": {}, "chunks": []}) == {}
+
+
+def test_shipped_iam_policies_cover_every_ec2_and_logs_read_call():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    tree = ast.parse((root / "sg_review.py").read_text(encoding="utf-8"))
+    ec2_methods = set()
+    logs_methods = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "_pages"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            if node.args[0].id == "ec2":
+                ec2_methods.add(node.args[1].value)
+            elif node.args[0].id == "logs":
+                logs_methods.add(node.args[1].value)
+        elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            if node.func.value.id == "ec2":
+                ec2_methods.add(node.func.attr)
+            elif node.func.value.id == "logs":
+                logs_methods.add(node.func.attr)
+
+    def _to_camel(snake: str) -> str:
+        return "".join(part.capitalize() for part in snake.split("_"))
+
+    needed = {f"ec2:{_to_camel(m)}" for m in ec2_methods} | {f"logs:{_to_camel(m)}" for m in logs_methods}
+    assert "ec2:DescribeManagedPrefixLists" in needed
+    assert "logs:DescribeQueries" in needed
+
+    for policy_file in ("iam-policy-read.json", "iam-policy.json"):
+        policy = json.loads((root / policy_file).read_text(encoding="utf-8"))
+        allowed = set(policy["Statement"][0]["Action"])
+        missing = sorted(needed - allowed)
+        assert not missing, f"{policy_file} is missing {missing}"
+
+    perms_doc = (root / "docs" / "permissions.md").read_text(encoding="utf-8")
+    assert "ec2:DescribeManagedPrefixLists" in perms_doc
+    assert "logs:DescribeQueries" in perms_doc
+
