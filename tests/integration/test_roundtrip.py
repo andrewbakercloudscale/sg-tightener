@@ -154,10 +154,15 @@ def test_destination_with_no_known_interface_is_kept_per_rule(estate, caplog):
         Talker(["10.30.0.5"], "10.4.7.99", 5432),   # no interface has 10.4.7.99
     ]), start, end)
     add_cloudwatch_flow_log(estate, RECOMMENDED_FIELDS, records)
+    approved = _analyse()
     with caplog.at_level("WARNING", logger="sg_tightener"):
-        plan = _plan(_analyse())
-    assert plan["unattributed_destinations"] == ["10.4.7.99"]
-    assert "match no network interface" in caplog.text
+        plan = _plan(approved)
+    assert plan["unattributed_destinations"] == ["10.4.7.99"] and plan["logged_by_missing_interface"] == []
+    assert "match no network interface" in caplog.text and "the traffic went to the old holder" not in caplog.text
+    reused = {**approved, "flows": approved["flows"] + [{**approved["flows"][0], "dst": "10.4.1.20", "interface": "eni-0deleted"}]}
+    with caplog.at_level("WARNING", logger="sg_tightener"):
+        assert sg_tightener.plan_from_approved(reused, REGION)["logged_by_missing_interface"] == ["10.4.1.20"]
+    assert "1 of those destination(s) are held by an interface in %s now" % REGION in caplog.text
     assert _reaches(_granted(plan, estate.groups["db"]), "10.30.0.5", 5432)
     # Still port matched: the API's 443 and 9100 rules never admitted 5432.
     api = next(g for g in plan["groups"] if g["group_id"] == estate.groups["api"])

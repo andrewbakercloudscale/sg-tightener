@@ -370,8 +370,11 @@ class TestPerGroupPlan:
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-api", _rule(443, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.9.9.9", 5432)],
                           interfaces=[_eni("10.4.1.20", "sg-db")])
-        assert plan["unattributed_destinations"] == ["10.9.9.9"]
+        assert plan["unattributed_destinations"] == ["10.9.9.9"] and plan["logged_by_missing_interface"] == []
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
+        gone = build_plan(sgs, ["10.1.1.1"], flows=[_iflow("10.1.1.1", "10.9.9.9", 5432, "eni-gone")],
+                          interfaces=[_eni("10.4.1.20", "sg-db")])
+        assert gone["logged_by_missing_interface"] == [], "no interface here holds 10.9.9.9: nothing was reused"
         assert _granted(plan, "sg-api") == set()  # port 5432 is not 443
 
     def test_a_deleted_interface_whose_address_was_reused_keeps_its_groups_sources(self):
@@ -384,7 +387,12 @@ class TestPerGroupPlan:
         sgs = [_group("sg-old", _rule(5432, "10.0.0.0/8")), _group("sg-new", _rule(5432, "10.0.0.0/8"))]
         enis = [_x_eni("eni-new", "vpc-a", "10.4.1.20", "sg-new"), _x_eni("eni-old2", "vpc-a", "10.4.1.99", "sg-old")]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[flow], interfaces=enis)
-        assert plan["unattributed_destinations"] == ["10.4.1.20"]
+        assert plan["unattributed_destinations"] == plan["logged_by_missing_interface"] == ["10.4.1.20"]
+        live = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-new"}], interfaces=enis)
+        assert live["logged_by_missing_interface"] == [] and "sg-old" not in {g["group_id"] for g in live["groups"] if g["authorise"]}
+        bare = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-bare"}],
+                          interfaces=[_x_eni("eni-bare", "vpc-a", "10.4.1.20")])
+        assert bare["unattributed_destinations"] == ["10.4.1.20"] and bare["logged_by_missing_interface"] == [],             "an interface with no groups is there: its flow is unattributed, not logged by a missing one"
         assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
         assert _granted(plan, "sg-new") == {(5432, "10.1.1.1/32")}, "kept per rule, as any unattributed source is"
 

@@ -1612,6 +1612,7 @@ def _attribute_flows(
     everywhere: list[dict] = []
     unknown_dst: set[str] = set()
     ambiguous: set[str] = set()
+    missing: set[str] = set()
     sender_side = 0
     for f in flows:
         eni, status = index.resolve(f.get("dst"), f.get("interface"))
@@ -1622,6 +1623,8 @@ def _attribute_flows(
         if status != "ok" or not gids:
             everywhere.append(f)
             (ambiguous if status == "ambiguous" else unknown_dst).add(f.get("dst") or "-")
+            if f.get("interface") and f["interface"] not in index.by_id and index.owners(f.get("dst")):
+                missing.add(f["dst"])  # an interface here holds the address, and it is not the one that got this
             continue
         for gid in gids:
             by_group.setdefault(gid, []).append(f)
@@ -1632,6 +1635,7 @@ def _attribute_flows(
     report = {
         "attribution": "per-group",
         "unattributed_destinations": sorted(unknown_dst),
+        "logged_by_missing_interface": sorted(missing),
         "ambiguous_destinations": sorted(ambiguous),
         "sources_without_flows": extra,
         "sender_side_records_ignored": sender_side,
@@ -2100,6 +2104,13 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
             "reached only them are kept on every group whose "
             "rule admits them (per rule). See unattributed_destinations in the plan.",
             len(plan["unattributed_destinations"]), region,
+        )
+    if plan["logged_by_missing_interface"]:
+        LOG.warning(
+            "%d of those destination(s) are held by an interface in %s now, but their flows were logged by "
+            "one that is not there (deleted, or another account's): the traffic went to the old holder, so "
+            "it is no evidence for the new holder's groups alone. See logged_by_missing_interface in the plan.",
+            len(plan["logged_by_missing_interface"]), region,
         )
     if plan["sources_without_flows"]:
         LOG.warning(

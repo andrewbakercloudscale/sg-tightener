@@ -154,6 +154,20 @@ def test_one_asset_gets_a_group_of_its_own_with_approval_audit_and_revert(estate
     assert store.verify()[0]
 
 
+def test_an_asset_keeps_sources_whose_flows_a_deleted_interface_logged(estate):
+    """The asset's address was another interface's earlier in the window. Whether the asset or the earlier holder
+    got that traffic is unknown, so the source is kept. Another live interface's record of the address is not."""
+    eni, other = estate.enis["10.4.2.10"], estate.enis["10.4.2.11"]
+    flows = [{"src": "10.20.33.11", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": eni},
+             {"src": "10.20.33.77", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"},
+             {"src": "10.20.33.88", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": other},
+             {"src": "10.20.33.99", "dst": "10.4.2.11", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"}]
+    approved = {"ips": sorted({f["src"] for f in flows}), "flows": flows}
+    (plan,) = sg_assets.plan_asset(estate.ec2, "123456789012", REGION, approved, eni=eni)
+    assert {r["source"] for r in plan["ingress"] if r["from"] == 443} == {"10.20.33.11/32", "10.20.33.77/32"}
+    assert plan["evidence"]["flows"] == 2
+
+
 def test_an_auto_scaling_instance_is_refused_and_pointed_at_its_groups(estate):
     ec2 = estate.ec2
     sub = ec2.describe_subnets()["Subnets"][0]["SubnetId"]

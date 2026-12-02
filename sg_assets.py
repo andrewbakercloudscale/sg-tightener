@@ -166,7 +166,9 @@ def _merged_rules(groups: dict[str, dict], account: str, direction: str) -> dict
 def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", instance: str = "",
                max_rules: int = sg_tightener.DEFAULT_MAX_RULES, by: str = "") -> list[dict]:  # fmt: skip
     """One plan per interface of the asset: the group it should have on its own, from its own flows."""
-    assets = [a for a in describe_assets(ec2) if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]
+    everyone = describe_assets(ec2)
+    here = {a["eni"] for a in everyone}
+    assets = [a for a in everyone if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]
     if not assets:
         raise AssetError(f"no network interface {eni or 'for instance ' + instance} in {account} {region}")
     raw = {e["NetworkInterfaceId"]: e for e in ec2.describe_network_interfaces(
@@ -187,7 +189,10 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
                      "IpPermissions": [sg_db.to_permission(r, d) for r, d in sorted(ingress.items())]}  # fmt: skip
         iface = {**raw[a["eni"]], "Groups": [{"GroupId": synthetic["GroupId"]}]}
         ips = set(a["ips"])
-        mine = [f for f in flows_all if f.get("interface") == a["eni"] or (not f.get("interface") and f.get("dst") in ips)]
+        # A flow to this address logged by an interface that is gone may have reached this asset or an earlier
+        # holder of the address: nothing says which, so it is kept, as a flow with no interface id is.
+        mine = [f for f in flows_all if f.get("interface") == a["eni"]
+                or (f.get("dst") in ips and (f.get("interface") or "") not in here)]  # fmt: skip
         hand = sorted(set(approved.get("ips") or []) - in_any_flow)  # added by hand: kept wherever a rule admits them
         plan = sg_tightener.build_plan([synthetic], sorted({f["src"] for f in mine}) + hand, flows=mine,
                                        interfaces=[iface], max_rules=max_rules, region=region)  # fmt: skip
