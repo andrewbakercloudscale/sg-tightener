@@ -1299,3 +1299,15 @@ def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups
     (new,) = many["chunks"]
     assert new["g50"] == 1 and any(r[2] == "eni-55" for r in new["rows"])
     assert missing(many) == missing(few)
+
+
+def test_plan_read_asks_again_for_an_hour_that_missed_groups(monkeypatch):
+    for n, again in ((60, True), (40, False)):
+        doc, _old, start = _groups_doc(n)
+        now = start + 3 * 3600
+        snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
+                               "format": sg_review.DEFAULT_FORMAT} for i in range(n)]}
+        monkeypatch.setattr(sg_review, "snapshot", lambda _s, _r: snap)
+        monkeypatch.setattr(sg_review, "rule_history", lambda *_a: {"events": [], "whole_since": now, "read": True})
+        tasks = sg_review.plan_read(object(), doc, ["eu-west-1"], 1, now)
+        assert any(s <= start < e for _r, s, e, *_ in tasks) is again
