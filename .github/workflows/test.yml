@@ -9,8 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # nothing here runs git after the checkout
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: |  # the one ruff pin, an exact ruff==X.Y.Z line; anything else fails this step
+          pin=$(grep -x 'ruff==[0-9.]*' requirements-dev.txt)
+          python -m pip install "$pin"
+      - run: python -m ruff check --output-format github sg_*.py  # findings show on their lines in the PR
+
   test:
-    runs-on: ubuntu-22.04  # newest image that still ships Python 3.9
+    runs-on: ubuntu-22.04  # 3.9 is not in this image: setup-python downloads it
     strategy:
       fail-fast: false
       matrix:
@@ -28,11 +42,12 @@ jobs:
     env:
       SG_TIGHTENER_TEST_PG_DSN: postgresql://sgt:sgt@127.0.0.1:5432/sgtightener_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # nothing here runs git after the checkout
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -r requirements-dev.txt
-      - run: python -m ruff check sg_*.py
       - run: python -m py_compile sg_*.py
       - run: python -m pytest
