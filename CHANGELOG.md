@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Proposing a tightening works again from the console**: `POST /api/tighten` was listed twice in the console's routes, and the second entry (saving the narrowing settings) replaced the first, so a proposal sent there saved settings instead. Saving the settings is now `POST /api/tighten/prefs`. CI now runs `ruff check sg_*.py` for repeated dictionary keys and undefined names (`sg_store._stream` named `Iterable` without importing it).
+
 ## 5.68.0 - 2026-12-01
 
 - **Common network issues, found automatically** (from the live-prd "random resets" checklist): Valkey / ElastiCache Serverless reader port 6380 blocked, Kafka (MSK IAM) client churn, STS endpoint churn, idle pooled connections reset by RDS, Config Server fetching from GitHub, servers' late resets mistaken for scans, and the Instana agent repository as expected traffic. A card on Rejected traffic gives each one's size a day, the accounts and owners, the busiest sources, and what to check and fix (Explain); **Show rows** filters the table to it. Refused rows carry a *likely* pill and the Fix dialog a **Likely cause** box. Kafka, STS and RDS resets need flow logs read with tcp-flags.

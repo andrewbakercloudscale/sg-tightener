@@ -46,6 +46,7 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
+from typing import Iterable
 
 DSN_ENV = "SG_TIGHTENER_PG_DSN"
 SCHEMA_ENV = "SG_TIGHTENER_PG_SCHEMA"

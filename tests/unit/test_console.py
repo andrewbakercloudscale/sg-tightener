@@ -422,6 +422,18 @@ def _demo_store(tmp_path):
     return sg_console.Console(str(tmp_path / "sg.db"), targets=FakeTargets("arn:aws:sts::111122223333:assumed-role/Admin/alice"))
 
 
+def test_tighten_and_the_narrowing_settings_have_their_own_post_routes(console, tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_review, "_prefs_file", lambda: tmp_path / "tighten.json")
+    monkeypatch.setattr(sg_review, "_prefs_seen", (None, {}))
+    p = console["port"]
+    # /api/tighten proposes the plan; it needs the flow logs read first (it used to answer as the settings did)
+    status, err, _ = _req(p, "POST", "/api/tighten", {"account": ACCOUNT, "region": REGION})
+    assert status == 409 and "flow logs" in err["error"]
+    status, got, _ = _req(p, "POST", "/api/tighten/prefs", {"max_rules": 120})
+    assert status == 200 and got["max_rules"] == 120
+    assert _req(p, "GET", "/api/tighten")[1]["max_rules"] == 120
+
+
 def test_the_plan_gives_each_rule_its_new_rule_and_what_it_takes_away(tmp_path):
     old = ipintel.DATA_DIR
     try:
@@ -578,6 +590,13 @@ def test_remediate_has_an_audit_of_every_rule_before_and_after_and_why():
     for col in ("<th style=\"width:24%\">Before</th>", "<th style=\"width:24%\">After</th>", "<th>Why</th>"):
         assert col in page
     assert "function auditWhy" in page and "Download CSV" in page
+
+
+def test_the_page_saves_the_narrowing_settings_on_their_own_route():
+    import pathlib
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
+    save = page[page.index("async function savePrefs("):][:200]
+    assert 'api("/api/tighten/prefs", body)' in save
 
 
 def test_explain_buttons_look_like_buttons():

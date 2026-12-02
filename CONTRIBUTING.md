@@ -9,6 +9,7 @@ is correctness first.
 ./install.sh --dev
 source .venv/bin/activate
 python -m pytest
+python -m ruff check sg_*.py   # CI runs this too: repeated dictionary keys, undefined names
 ```
 
 ## Rules for changes

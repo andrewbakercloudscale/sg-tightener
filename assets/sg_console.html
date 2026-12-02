@@ -2947,7 +2947,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   let tDefaults = null;
   async function loadPrefs() { const p = await api("/api/tighten", undefined, true); tDefaults = p.defaults; showPrefs(p); }
   async function savePrefs(body) {
-    const p = await api("/api/tighten", body);
+    const p = await api("/api/tighten/prefs", body);
     showPrefs(p);
     $("tNote").textContent += " · saved, the plan is being worked out again";
     if ($("xAcct").value) loadFixPlan().catch((e) => flash(e.message, true));

@@ -2,3 +2,11 @@
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+# Only the checks py_compile misses that have bitten us: a dictionary key written twice (F601) and an
+# undefined name (F821). Add more codes here as the code is cleaned up for them.
+select = ["F601", "F821"]

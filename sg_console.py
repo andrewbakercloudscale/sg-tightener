@@ -3903,7 +3903,7 @@ def make_handler(console: Console, token: str, port: int):
                      "/api/sso/signout": console.sso_sign_out, "/api/net-reset": console.net_reset, "/api/read": console.read_start,
                      "/api/read/confirm": console.read_confirm, "/api/read/stop": console.read_stop,
                      "/api/read/all": console.read_all, "/api/read/all/confirm": console.read_all_confirm, "/api/schedule": console.set_schedule,
-                     "/api/reports/retry": console.reports_retry, "/api/tighten": console.set_tighten_prefs,
+                     "/api/reports/retry": console.reports_retry, "/api/tighten/prefs": console.set_tighten_prefs,
                      "/api/settings": console.set_settings, "/api/scanners": console.set_scanner, "/api/builds/stop": console.builds_stop, "/api/backup": console.backup_now, "/api/dsn-test": console.test_dsn,
                      "/api/read/all/stop": console.read_all_stop, "/api/keys/use": console.keys_use,
                      "/api/stop_all": console.stop_all,
@@ -3950,7 +3950,7 @@ PLAN_TIMEOUT = 600  # a request waits this long for a plan; the build carries on
 SLOW_GET = 20  # seconds: a page answer slower than this is noted in the activity log
 QUIET_POSTS = {"/api/net-check", "/api/group-detail"}  # asked by the page on its own: only a failure is worth a line
 ACTION_NAMES = {
-    "/api/propose": "proposed a change", "/api/tighten": "tighten plan", "/api/remediate": "remediation plan", "/api/group-detail": "opened a group's details",
+    "/api/propose": "proposed a change", "/api/tighten": "tighten plan", "/api/tighten/prefs": "saved the narrowing settings", "/api/remediate": "remediation plan", "/api/group-detail": "opened a group's details",
     "/api/merge-apply": "merged and applied", "/api/block": "proposed a block", "/api/block-apply": "applied a block",
     "/api/decide": "decided a change request", "/api/approvals": "two-person approval switched",
     "/api/apply": "applied changes in AWS", "/api/apply-preview": "previewed an apply",
