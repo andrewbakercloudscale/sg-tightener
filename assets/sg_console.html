@@ -579,6 +579,21 @@ section.nodata .card:not(.empty-state) { display: none; }
     body.print-scan #tab-refused > :not(#fPrintHead):not(#fScanCard) { display: none !important; }
     body.print-extop #tab-over > :not(#oPrintHead):not(#oExtCard) { display: none !important; }
     body.print-extop #oExtCard > :not(#oExtTopPart) { display: none !important; }
+    /* the 20 biggest risks: nine columns on a landscape page, every column inside it, long names wrapped */
+    @page extop { size: A4 landscape; margin: 10mm; }
+    body.print-extop #tab-over { page: extop; }
+    body.print-extop #oExtTop table { width: 100% !important; table-layout: fixed; font-size: 9.5px; }
+    body.print-extop #oExtTop th, body.print-extop #oExtTop td { padding: 4px 5px; white-space: normal !important; letter-spacing: 0; vertical-align: top; }
+    body.print-extop #oExtTop td { overflow-wrap: anywhere; font-size: 9.5px; }
+    body.print-extop #oExtTop td :is(a, div, span:not(.pill), b, .small) { font-size: 9.5px; }
+    body.print-extop #oExtTop code { white-space: normal !important; overflow-wrap: anywhere; font-size: 9px; }
+    body.print-extop #oExtTop .pill { white-space: normal !important; font-size: 8.5px; padding: 1px 6px; line-height: 1.3; }
+    body.print-extop #oExtTop .ext-desc { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; max-width: none !important; }
+    body.print-extop #oExtTop th:nth-child(1) { width: 13%; } body.print-extop #oExtTop th:nth-child(2) { width: 9%; }
+    body.print-extop #oExtTop th:nth-child(3) { width: 18%; } body.print-extop #oExtTop th:nth-child(4) { width: 6%; }
+    body.print-extop #oExtTop th:nth-child(5) { width: 8%; } body.print-extop #oExtTop th:nth-child(6) { width: 12%; }
+    body.print-extop #oExtTop th:nth-child(7) { width: 13%; } body.print-extop #oExtTop th:nth-child(8) { width: 7%; }
+    body.print-extop #oExtTop th:nth-child(9) { width: 14%; }
     .screen-only { display: none !important; }
     body.print-scan #fScanCard .acts, body.print-scan #fScanCard [data-scanfix], body.print-scan #fScanCard summary { display: none !important; }
     body.print-audit #auditPrint { display: block !important; }
@@ -4921,16 +4936,18 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("oRagTime").innerHTML = svgStack(r.ts, r.rows, ["red", "amber", "green"], RAGC, RAGN, 180, "Assets");
     drawOverAccounts(A);
     const wins = A.flatMap((a) => a.top_rules.map((x) => ({...x, a}))).sort((p, q) => q.never * Math.max(1, q.enis) - p.never * Math.max(1, p.enis)).slice(0, 12);
-    $("oWins").innerHTML = wins.length ? `<table class="small"><thead><tr><th>Account</th><th>Group</th><th>Port</th><th>Allows</th><th class="num">Never seen</th><th class="num">Assets reached</th><th></th></tr></thead><tbody>${wins.map((x) => `<tr><td style="white-space:nowrap">${acctLink(x.a)}</td><td>${esc(x.group)} <span class="muted">${esc(x.region)}</span></td><td>${esc(x.ports)}</td><td><code>${esc(x.source)}</code></td><td class="num"><b>${big(x.never)}</b></td><td class="num">${x.enis}</td><td>${x.status === "unused" ? '<span class="pill" style="--p:var(--warn)">remove: nothing used it</span>' : '<span class="pill" style="--p:var(--high)">tighten</span>'}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">Nothing to tighten.</p>';
+    $("oWins").innerHTML = wins.length ? `<table class="small"><thead><tr><th>Account</th><th>Group</th><th>Port</th><th>Allows</th><th class="num">Never seen</th><th class="num">Assets reached</th><th></th></tr></thead><tbody>${wins.map((x) => `<tr><td style="white-space:nowrap">${acctLink(x.a)}${ownerCell(x.a)}</td><td>${esc(x.group)} <span class="muted">${esc(x.region)}</span></td><td>${esc(x.ports)}</td><td><code>${esc(x.source)}</code></td><td class="num"><b>${big(x.never)}</b></td><td class="num">${x.enis}</td><td>${x.status === "unused" ? '<span class="pill" style="--p:var(--warn)">remove: nothing used it</span>' : '<span class="pill" style="--p:var(--high)">tighten</span>'}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">Nothing to tighten.</p>';
     drawAssets(A);
   }
+  // The account owner's name under the account: the owner tag picked on Risk overview, else the most junior named
+  const ownerCell = (a) => { const o = ownerName(a.account) || a.owner; return o ? `<div class="small">Owner: <b>${esc(o)}</b></div>` : a.owner == null ? '<div class="small muted">Owner not looked up yet</div>' : ""; };
   function drawOverAccounts(A) {
     const op = page("overAcc", A.length, () => drawOverAccounts(A));
     $("oAccounts").innerHTML = `<table class="small"><thead><tr><th>Rating</th><th>Account</th><th>Assets: red, amber, green</th><th>Right-sized</th><th class="num">Over-provisioned</th><th>Change in window</th><th>Trend</th><th class="num">Average per asset</th><th>Worst asset</th><th></th></tr></thead><tbody>${A.slice(op.a, op.b).map((a) => {
       const n = a.assets_total, w = a.assets[0];
       const stack = n ? `<div class="stack" style="min-width:120px">${["red", "amber", "green"].filter((k) => a.asset_rag[k]).map((k) => `<span style="width:${(a.asset_rag[k] / n) * 100}%;background:${RAGC[k]}" title="${RAGN[k]}: ${a.asset_rag[k]}"></span>`).join("")}</div><div class="muted">${a.asset_rag.red} / ${a.asset_rag.amber} / ${a.asset_rag.green}${a.assets_unlogged ? ` · ${a.assets_unlogged} not logged` : ""}</div>` : '<span class="muted">no logged assets</span>';
       const g = pct(a.asset_rag.green, n);
-      return `<tr><td>${ragPill(a.rag)}</td><td style="white-space:nowrap">${acctLink(a)}</td><td>${stack}</td>
+      return `<tr><td>${ragPill(a.rag)}</td><td style="white-space:nowrap">${acctLink(a)}${ownerCell(a)}</td><td>${stack}</td>
         <td style="min-width:90px"><b>${g}%</b><div class="bar-track target" style="--t:${TARGET * 100}%"><div class="bar-fill" style="width:${g}%;background:${g >= TARGET * 100 ? RAGC.green : RAGC.amber}"></div></div></td>
         <td class="num"><b>${big(a.over_now)}</b></td><td>${delta(a.over_now, a.over_start)}</td><td>${spark(a.over_total_series)}</td>
         <td class="num">${big(a.asset_over_avg)}</td><td>${w ? `${esc(w.name || w.eni)} <span class="muted">${big(w.over)}</span>` : ""}</td>
@@ -5007,7 +5024,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const shown = all.filter((x) => on.has(x.rag) && (!q || [x.name, x.eni, x.kind, x.region, x.instance, ...x.groups, ...x.open_risky].join(" ").toLowerCase().includes(q)))
       .sort((p, q2) => RANK[p.rag] - RANK[q2.rag] || q2.over - p.over);
     $("oN").textContent = `${shown.length.toLocaleString()} of ${all.length.toLocaleString()} assets`;
-    $("oAssets").innerHTML = shown.length ? `<table class="small"><thead><tr><th>Rating</th><th>Account</th><th>Asset</th><th>Groups</th><th class="num">Over-exposure</th><th>Change in window</th><th>Open to the internet</th></tr></thead><tbody>${shown.slice(0, 500).map((x) => `<tr><td>${ragPill(x.rag)}</td><td style="white-space:nowrap">${acctLink(x.a)}</td>
+    $("oAssets").innerHTML = shown.length ? `<table class="small"><thead><tr><th>Rating</th><th>Account</th><th>Asset</th><th>Groups</th><th class="num">Over-exposure</th><th>Change in window</th><th>Open to the internet</th></tr></thead><tbody>${shown.slice(0, 500).map((x) => `<tr><td>${ragPill(x.rag)}</td><td style="white-space:nowrap">${acctLink(x.a)}${ownerCell(x.a)}</td>
       <td><b>${esc(x.name || x.eni)}</b>${x.public ? ' <span class="pill" style="--p:var(--warn)">public IP</span>' : ""}<div class="muted">${esc(x.kind)} · <code>${esc(x.eni)}</code> · ${esc(x.region)}</div></td>
       <td>${x.groups.map(esc).join(", ")}</td><td class="num"><b>${big(x.over)}</b></td><td>${delta(x.over, x.start)}</td>
       <td>${x.open_risky.length ? x.open_risky.map((p) => `<span class="pill" style="--p:var(--bad)">${esc(p)}</span>`).join(" ") : x.open ? `<span class="muted">${x.open} rule${x.open === 1 ? "" : "s"}, not risky ports</span>` : '<span class="muted">no</span>'}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">No asset matches.</p>';
