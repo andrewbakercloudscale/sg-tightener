@@ -1238,8 +1238,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const b = p && p.batch, out = [];
     if (b && ["running", "pricing", "confirm"].includes(b.status)) {
       const n = b.status === "pricing" ? (b.accounts || 0) : (b.to_read || 0), d = b.status === "pricing" ? 0 : (b.read || 0);
-      out.push({text: b.status === "pricing" ? `Pricing a read of ${n} accounts` : b.status === "confirm" ? "A read waits for your yes (Overview)" : `Reading flow logs: ${d} of ${n} accounts`,
-        eta: b.eta, f: n ? d / n : 0, stop: "read"});
+      const ask = b.status === "confirm";
+      out.push({text: b.status === "pricing" ? `Pricing a read of ${n} accounts` : ask ? `A read of ${n} accounts${b.cost != null ? `, about US$${Number(b.cost).toFixed(2)}` : ""}, waits for your yes` : `Reading flow logs: ${d} of ${n} accounts`,
+        eta: b.eta, f: ask ? null : n ? d / n : 0, stop: "read", ask});
     }
     const groups = new Map();  // builds started together move together: one line for each
     for (const x of (p && p.builds) || []) {
@@ -1264,7 +1265,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const lines = busyLines(PROG), paused = Object.keys((PROG && PROG.paused) || {});
     if (lines.length) {
       if (slow.length) h += '<h4 style="margin-top:8px">The console is also busy with</h4>';
-      h += lines.map((x, i) => `<div class="bp-row"><span>${esc(x.text)}</span>${x.stop === "stopping" ? '<span class="muted">stopping…</span>' : x.stop ? `<button class="btn sm" type="button" data-bgstop="${i}">Stop</button>` : ""}</div>`
+      h += lines.map((x, i) => `<div class="bp-row"><span>${esc(x.text)}</span><span class="acts" style="margin:0">${x.ask ? '<button class="btn sm primary" type="button" data-bgask title="Overview: the read\'s cost and the button to start it">Review and start…</button>' : ""}${x.stop === "stopping" ? '<span class="muted">stopping…</span>' : x.stop ? `<button class="btn sm" type="button" data-bgstop="${i}">${x.ask ? "Not now" : "Stop"}</button>` : ""}</span></div>`
         + (x.f == null ? "" : `<div class="bp-bar"><i style="width:${Math.round(x.f * 100)}%"></i></div>`)
         + `<div class="small muted" style="margin:-2px 0 6px">${x.wait ? "Waiting for the build before it: one runs at a time" : x.eta ? `About ${dur(x.eta)} left, at the pace so far` : x.f == null ? "" : "Working out how long it will take…"}</div>`).join("");
     } else if (PROG) h += `<p class="muted small" style="margin:6px 0 0">${slow.length ? "Nothing else is running: the answer is being worked out." : "Nothing is running."}</p>`;
@@ -1273,6 +1274,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     box.hidden = false;
     $("bgClose")?.addEventListener("click", () => { bgOpen = false; $("bgBtn").setAttribute("aria-expanded", "false"); drawWaiting(); });
     $("bgResume")?.addEventListener("click", (e) => act(e.target, async () => { await api("/api/builds/stop", {resume: true}, true); progAt = 0; drawWaiting(); }));
+    box.querySelector("[data-bgask]")?.addEventListener("click", () => { bgOpen = false; $("bgBtn").setAttribute("aria-expanded", "false"); drawWaiting(); show("overview"); later(() => { const el = $("batch"); if (el) { el.scrollIntoView({block: "center"}); el.closest(".card")?.animate([{outline: "3px solid var(--accent)"}, {outline: "3px solid transparent"}], {duration: 1800}); } }, 150); });
     for (const btn of box.querySelectorAll("[data-bgstop]")) btn.addEventListener("click", (e) => act(e.target, async () => {
       const x = lines[+btn.dataset.bgstop];
       if (x.stop === "read") await api("/api/read/all/stop", {}, true);
