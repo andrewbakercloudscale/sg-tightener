@@ -7,6 +7,8 @@ addopts = "-q"
 target-version = "py39"
 
 [tool.ruff.lint]
-# Only the checks py_compile misses that have bitten us: a dictionary key written twice (F601) and an
-# undefined name (F821). Add more codes here as the code is cleaned up for them.
-select = ["F601", "F821"]
+# ruff's default rule set: pyflakes (F) and the pycodestyle checks that need no formatting changes
+# (E4, E7, E9). E731 (a lambda assigned to a name) is the code's own style, so it stays off. Add more
+# families here as the code is cleaned up for them.
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E731"]

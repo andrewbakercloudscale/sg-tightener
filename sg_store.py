@@ -691,7 +691,7 @@ def server_status() -> dict:
 
 def metrics(d: "Db") -> dict:
     """The database's size, its tables (rows and storage), connections, cache hits and how long it has run."""
-    one = lambda q: d.execute(q).fetchone()  # noqa: E731
+    one = lambda q: d.execute(q).fetchone()
     tables = []
     for name, est, live, total, idx in d.execute(
             "SELECT c.relname, GREATEST(c.reltuples, 0)::bigint, COALESCE(s.n_live_tup, 0), pg_total_relation_size(c.oid),"

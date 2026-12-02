@@ -376,7 +376,7 @@ class Console:
             perms = {(p["account"], p["region"]): p for p in st.permissions()}
             accounts: dict[str, dict] = {}
             modes = st.modes()
-            mode = lambda a: modes.get(a) or modes.get(sg_db.ANY_ACCOUNT) or sg_db.SURVEILLANCE  # noqa: E731
+            mode = lambda a: modes.get(a) or modes.get(sg_db.ANY_ACCOUNT) or sg_db.SURVEILLANCE
             # every figure in one query per table: one query per region and group took seconds across an OU
             q = st.db.execute
             groups: dict = {}
@@ -1205,7 +1205,7 @@ class Console:
         of them now, and its storage."""
         import sg_store
 
-        gb = lambda n: f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"  # noqa: E731
+        gb = lambda n: f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
         bits, value = [], "answering"
         try:
             st = self.store()

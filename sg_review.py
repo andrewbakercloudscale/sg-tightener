@@ -43,7 +43,6 @@ from __future__ import annotations
 import argparse
 import bisect
 import functools
-import gzip
 import html
 import ipaddress
 import json

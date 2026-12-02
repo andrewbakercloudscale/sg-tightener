@@ -232,9 +232,9 @@ def detail_sql(cfg: dict, account: str, region: str, log_format: str | None, vpc
     dst = ("COALESCE(NULLIF(pkt_dstaddr, '-'), NULLIF(dstaddr, '-'))" if pkt or "pkt_dstaddr" in fields
            else "NULLIF(dstaddr, '-')")  # fmt: skip
     if cfg["layout"] != "hive":  # text columns are strings: numbers are read as numbers
-        num = lambda c: f"TRY_CAST(NULLIF({c}, '-') AS BIGINT)"  # noqa: E731
+        num = lambda c: f"TRY_CAST(NULLIF({c}, '-') AS BIGINT)"
     else:
-        num = lambda c: f"CAST({c} AS BIGINT)"  # noqa: E731
+        num = lambda c: f"CAST({c} AS BIGINT)"
     dport, sport = num("dstport"), num("srcport")
     flags = f"COALESCE({num('tcp_flags')}, 0)" if "tcp_flags" in fields else "0"
     E = sg_review.EPHEMERAL
