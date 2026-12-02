@@ -180,6 +180,7 @@ table.heat th.h { text-align: center; text-transform: none; letter-spacing: 0; f
 .two > * { min-width: 0; }
 #mHeat, #mExposure, #mLetIn, #mTop, #mBlind, #oAccounts, #oAssets, #oWins, #oExt, #oExtTop { overflow-x: auto; max-width: 100%; }
 .rag { display: inline-block; min-width: 54px; text-align: center; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; color: #fff; }
+#oLb td { vertical-align: top; } #oLb td code { word-break: break-all; }
 .rag.red { background: #c62828; } .rag.amber { background: #e8a317; color: #241a00; } .rag.green { background: #2e7d32; }
 .chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .chips button { font: inherit; font-size: 12.5px; font-weight: 600; border: 1px solid var(--control-line); background: var(--surface); color: var(--ink-2); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
@@ -1020,6 +1021,14 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div id="oExtTopPart"><div class="card-head" style="margin-top:16px"><h3 style="margin:0">The 20 biggest external risks</h3><span class="acts" style="margin:0"><button class="btn sm screen-only" type="button" id="oExtPdf">Export PDF</button></span></div>
       <p class="muted small">The individual rules, across every account, that expose the most to the internet, worst first: open to everyone on a risky port, then open to everyone, then by the never-seen public IP addresses they let in times the assets they reach. Each says how it is open (IGW, load balancer, TGW, NGW), who owns the account, and what to do. <b>Export PDF</b> prints just this list: choose "Save as PDF".</p>
       <div id="oExtTop"></div></div></div>
+    <div class="card" id="oLbCard"><div class="card-head"><h3 style="margin:0">Idle load balancers</h3><span class="acts" style="margin:0"><span class="muted small" id="oLbNote"></span><button class="btn sm primary" type="button" id="oLbCap">Capture now</button><button class="btn sm" type="button" id="oLbWhy" aria-expanded="false">Explain</button></span></div>
+      <p class="muted small" style="margin:0 0 6px">Application and network load balancers that carried no traffic at all in the last 14 days (CloudWatch's own count), in every account read: what each is connected to (listeners, target groups, the targets behind them and whether they are healthy), who owns the account, and how risky it is to leave it there. Look first at the <b>high</b> ones: they face the internet and still lead to running servers. Each costs from about US$16 a month even when idle.</p>
+      <div class="small" id="oLbHelp" hidden style="margin:0 0 8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px">
+        <p style="margin:0 0 4px"><b>Capture now</b> asks AWS, account by account, for every ALB and NLB in the regions where the flow-log read saw one: its listeners, target groups and target health (Describe calls), and its daily traffic for the last 90 days (CloudWatch GetMetricData: RequestCount for an ALB, NewFlowCount for an NLB, and bytes). Read only; it costs a few cents of CloudWatch calls. It runs in the background (see <b>Background</b>) and is kept, so the list is there next time without capturing again.</p>
+        <p style="margin:0 0 4px"><b>Idle</b>: no requests, flows or bytes on any of the last 14 days. <b>Last traffic</b> is the last day in the 90 with any. A load balancer created in the last 14 days is marked <b>new</b>: it may just not be in use yet.</p>
+        <p style="margin:0"><b>Risk</b>: <span class="pill" style="--p:var(--bad)">high</span> internet-facing and still leads to healthy targets, or listens to the internet on a port other than 80/443: an unwatched public door into running servers. <span class="pill" style="--p:var(--warn)">medium</span> internet-facing with nothing healthy behind it (one target registration from live), or internal with healthy targets. <span class="pill" style="--p:var(--good)">low</span> internal with nothing healthy behind it: only the cost. <b>What to do</b>: confirm with the owner, then delete it (and its target groups); keep it only if it is a standby that is meant to be quiet.</p></div>
+      <div class="tools"><span class="chips" id="oLbRisk"><button data-r="high" aria-pressed="true">High</button><button data-r="medium" aria-pressed="true">Medium</button><button data-r="low" aria-pressed="true">Low</button></span><input id="oLbQ" type="search" placeholder="Filter: account, owner, load balancer, target…" aria-label="Filter idle load balancers"><span class="muted small" id="oLbN"></span></div>
+      <div id="oLbSum"></div><div id="oLb"></div></div>
     <div class="card"><h3 style="margin-top:0">Assets by rating over time, every account</h3><p class="muted small">Each bar counts the assets in each rating at the end of that period. Red shrinking and green growing is the goal; a red step up is a rule widened or a new asset.</p><div id="oRagTime"></div></div>
     <div class="card"><h3 style="margin-top:0">By account</h3><p class="muted small">Worst first. An account is red if any asset is red. <b>Right-sized</b> is the share of its assets rated green; the line marks the target.</p><div id="oAccounts"></div></div>
     <div class="card"><h3 style="margin-top:0">Biggest wins: the rules that would fix the most</h3><p class="muted small">Ranked by never-seen IP addresses times the assets the rule reaches. Tighten these first.</p><div id="oWins"></div></div>
@@ -1239,6 +1248,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     }
     for (const g of groups.values()) out.push({text: `Building reports (${g.names.slice(0, 3).join(", ")}${g.names.length > 3 ? ` +${g.names.length - 3}` : ""}): ${g.done} of ${g.todo} accounts${g.failed ? `, ${g.failed} failed` : ""}`,
       eta: g.eta, wait: !g.done, f: g.todo ? g.done / g.todo : 0, stop: g.stopping ? "stopping" : "builds", keys: g.keys});
+    const lc = p && p.lbcap;
+    if (lc && lc.running) out.push({text: `Capturing load balancers: ${lc.done} of ${lc.todo} accounts${lc.failed ? `, ${lc.failed} failed` : ""}`, eta: lc.eta, f: lc.todo ? lc.done / lc.todo : 0, stop: lc.stopping ? "stopping" : "lbcap"});
     if (p && p.reading_n && !(b && b.status === "running")) out.push({text: `Reading ${p.reading_n} account${p.reading_n === 1 ? "" : "s"}: ${p.reading.slice(0, 3).join(", ")}`, f: null});
     return out;
   }
@@ -1265,6 +1276,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     for (const btn of box.querySelectorAll("[data-bgstop]")) btn.addEventListener("click", (e) => act(e.target, async () => {
       const x = lines[+btn.dataset.bgstop];
       if (x.stop === "read") await api("/api/read/all/stop", {}, true);
+      else if (x.stop === "lbcap") await api("/api/lb-idle/stop", {}, true);
       else for (const [kind, range] of x.keys) await api("/api/builds/stop", {kind, range}, true);
       flash(x.stop === "read" ? "The read is stopping: what is read is kept." : "Report builds stopped: what is built is kept, the rest waits 30 minutes or Resume.");
       progAt = 0; drawWaiting();
@@ -4761,10 +4773,63 @@ section.nodata .card:not(.empty-state) { display: none; }
     const col = xs[xs.length - 1] < xs[0] ? "var(--good)" : xs[xs.length - 1] > xs[0] ? "var(--bad)" : "var(--muted)";
     return `<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}" fill="none" style="stroke:${col}" stroke-width="2"/></svg>`;
   }
+  // ---- Idle load balancers: captured from AWS (Capture now), kept; worst risk first
+  let LB = null, lbAgain = null;
+  const LBRISK = {high: "var(--bad)", medium: "var(--warn)", low: "var(--good)"};
+  async function loadLbIdle() {
+    LB = await api("/api/lb-idle", undefined, true).catch(() => null);
+    drawLbIdle();
+    clearTimeout(lbAgain);
+    if (LB && LB.capture && LB.capture.running) lbAgain = later(() => { if (!$("tab-over").hidden) loadLbIdle(); }, 5000);
+  }
+  function lbTargets(x) {
+    const ls = (x.listeners || []).map((l) => `<code>${esc(l.protocol)}:${l.port}</code>${l.actions.length ? ` <span class="muted">${esc(l.actions.join("; "))}</span>` : ""}`).join("<br>");
+    const tg = (x.target_groups || []).map((g) => {
+      const t = g.targets || [], ok = t.filter((y) => y.health === "healthy").length;
+      const list = t.slice(0, 4).map((y) => `<div class="muted">${y.health === "healthy" ? "●" : "○"} ${esc(y.name || y.id)}${y.name && y.name !== y.id ? ` <code>${esc(y.id)}</code>` : ""}${y.port ? `:${y.port}` : ""} <span title="${esc(y.reason || "")}">${esc(y.health)}</span> · ${esc(y.what)}</div>`).join("");
+      return `<div><b>${esc(g.name)}</b> <span class="muted">${esc(g.protocol || "")}${g.port ? `:${g.port}` : ""} · ${t.length ? `${ok} of ${t.length} healthy` : "no targets"}</span>${list}${t.length > 4 ? `<div class="muted">and ${t.length - 4} more</div>` : ""}</div>`;
+    }).join("");
+    return `${ls ? `<div><span class="muted">Listeners:</span><br>${ls}</div>` : '<div class="muted">No listeners</div>'}${tg ? `<div style="margin-top:4px"><span class="muted">Target groups:</span>${tg}</div>` : '<div class="muted" style="margin-top:4px">No target groups</div>'}`;
+  }
+  function drawLbIdle() {
+    const c = LB && LB.capture, run = c && c.running;
+    $("oLbCap").disabled = !!run;
+    $("oLbCap").textContent = run ? "Capturing…" : LB && LB.at ? "Capture again" : "Capture now";
+    $("oLbNote").innerHTML = run ? loading(`${c.done} of ${c.todo} accounts${c.eta ? `, about ${dur(c.eta)} left` : ""}`) : LB && LB.at ? `captured ${esc(when(LB.at))} · ${LB.accounts} accounts` : "";
+    if (!LB || !LB.at) { $("oLbSum").innerHTML = ""; $("oLb").innerHTML = run ? "" : '<p class="muted">Not captured yet: press <b>Capture now</b>. It takes a few minutes for every account and runs in the background.</p>'; $("oLbN").textContent = ""; return; }
+    const on = new Set([...$("oLbRisk").querySelectorAll("button[aria-pressed=true]")].map((b) => b.dataset.r));
+    const q = $("oLbQ").value.trim().toLowerCase();
+    const all = LB.idle, rows = all.filter((x) => on.has(x.risk) && (!q || [x.account, x.account_name, x.owner, x.name, x.region, x.scheme, x.vpc, ...(x.target_groups || []).flatMap((g) => [g.name, ...g.targets.flatMap((t) => [t.id, t.name])])].join(" ").toLowerCase().includes(q)));
+    const n = (r) => all.filter((x) => x.risk === r).length;
+    const cost = all.reduce((t, x) => t + (x.cost_month || 0), 0);
+    const owners = new Set(all.map((x) => x.owner || x.account)).size;
+    $("oLbSum").innerHTML = `<div class="trend-now"><b>${all.length}</b> idle of ${LB.lbs_total.toLocaleString()} load balancers · <span class="pill" style="--p:var(--bad)">${n("high")} high</span> <span class="pill" style="--p:var(--warn)">${n("medium")} medium</span> <span class="pill" style="--p:var(--good)">${n("low")} low</span> · about <b>${money2(cost)}</b> a month for nothing · ${owners} owner(s)</div>${LB.errors.length ? `<p class="small muted">${LB.errors.length} account(s) or region(s) could not be fully read, e.g. ${esc(LB.errors[0].account)}: ${esc(LB.errors[0].error)}</p>` : ""}`;
+    $("oLbN").textContent = `${rows.length} shown`;
+    if (!rows.length) { $("oLb").innerHTML = '<p class="muted">No idle load balancer matches.</p>'; pagerAfter($("oLb"), ""); return; }
+    const op = page("lbIdle", rows.length, drawLbIdle);
+    const days = (t) => t ? Math.round((Date.now() / 1000 - t) / 86400) : null;
+    $("oLb").innerHTML = `<div class="scroll"><table class="small"><thead><tr><th>Risk</th><th>Account and owner</th><th>Load balancer</th><th>Connected to</th><th>Security groups</th><th>Last traffic</th><th class="num">Cost a month</th><th>Why</th></tr></thead><tbody>${rows.slice(op.a, op.b).map((x) => {
+      const age = days(x.created), last = days(x.last_traffic);
+      return `<tr><td><span class="pill" style="--p:${LBRISK[x.risk]}">${esc(x.risk)}</span></td>
+        <td style="white-space:nowrap"><a href="/review?account=${encodeURIComponent(x.account)}" target="_blank" rel="noopener">${esc(x.account_name || x.account)}</a> <code class="small">${esc(x.account)}</code><div class="small">Owner: <b>${esc(x.owner || "not known")}</b></div></td>
+        <td><b>${esc(x.name)}</b><div class="muted">${x.type === "application" ? "ALB" : "NLB"} · ${x.scheme === "internet-facing" ? '<b style="color:var(--bad)">internet-facing</b>' : "internal"} · ${esc(x.region)}</div><div class="muted">${esc(x.vpc)}${age != null ? ` · created ${age === 1 ? "1 day" : `${age} days`} ago` : ""}${x.new ? ' <span class="pill" style="--p:var(--accent)">new</span>' : ""}</div></td>
+        <td style="min-width:260px">${lbTargets(x)}</td>
+        <td>${(x.groups || []).length ? x.groups.map((g) => `<div><code>${esc(g)}</code>${x.group_names[g] ? ` <span class="muted">${esc(x.group_names[g])}</span>` : ""}</div>`).join("") : '<span class="muted">none</span>'}${(x.open_ports || []).length ? `<div style="color:var(--bad)">open to everyone: ${esc(x.open_ports.join(", "))}</div>` : ""}</td>
+        <td>${last != null ? `${last === 1 ? "1 day" : `${last} days`} ago` : `<b>none in 90 days</b>`}</td>
+        <td class="num">${money2(x.cost_month)}</td>
+        <td class="small">${esc((x.why || []).join("; "))}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+    pagerAfter($("oLb").querySelector("table"), op.bar);
+  }
+  $("oLbRisk").addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b) return; b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")); drawLbIdle(); });
+  $("oLbQ").addEventListener("input", drawLbIdle);
+  $("oLbWhy").addEventListener("click", () => { const h = $("oLbHelp"); h.hidden = !h.hidden; $("oLbWhy").setAttribute("aria-expanded", String(!h.hidden)); });
+  $("oLbCap").addEventListener("click", (e) => act(e.target, async () => { await api("/api/lb-idle/capture", {}); progAt = 0; await loadLbIdle(); }));
   async function loadOver() {
     if (!S) await loadState().catch(() => {});
     if (!O) $("oNote").innerHTML = loading("Reading…");
     const range = $("oRange").value;
+    if (!LB) loadLbIdle();
     O = await api(`/api/macro?range=${encodeURIComponent(range)}`);
     const fa = $("oAcct"), keep = fa.value;
     fa.innerHTML = '<option value="">Every account</option>' + O.accounts.map((a) => `<option value="${esc(a.account)}">${esc(a.name || a.account)}</option>`).join("");

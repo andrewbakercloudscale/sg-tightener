@@ -6,6 +6,7 @@
       "Effect": "Allow",
       "Action": [
         "cloudtrail:LookupEvents",
+        "cloudwatch:GetMetricData",
         "ec2:DescribeFlowLogs",
         "ec2:DescribeInstances",
         "ec2:DescribeNetworkAcls",
@@ -23,6 +24,9 @@
         "ec2:DescribeVpnConnections",
         "ec2:GetManagedPrefixListEntries",
         "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeTargetHealth",
         "iam:ListAccountAliases",
         "logs:DescribeLogGroups",
         "logs:GetQueryResults",

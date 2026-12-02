@@ -2545,6 +2545,7 @@ class Console:
         paused = {k: u for k, u in self._build_pause.items() if u > now}
         reading = [j["account"] for j in list(self.jobs.values()) if j["status"] in ("starting", "running")]
         return {"now": now, "builds": builds, "paused": paused, "reading": reading[:10], "reading_n": len(reading),
+                "lbcap": self.lb_idle_status(),
                 "batch": {k: b.get(k) for k in ("id", "status", "read", "to_read", "eta", "count", "cost", "accounts")} if b else None}
 
     def batch_status(self) -> dict | None:
@@ -3179,6 +3180,121 @@ class Console:
             self._lbm = {}
         self._lbm[key] = (time.time(), res)
         return res
+
+    # ---- idle load balancers: captured from AWS for every account read, kept in the database
+    def _lb_idle_path(self):
+        import sg_ipintel
+        import sg_store
+
+        return sg_store.File(sg_ipintel.DATA_DIR / "lb_idle.json")
+
+    def _lb_idle_saved(self) -> dict:
+        try:
+            return json.loads(self._lb_idle_path().read_text())
+        except (OSError, ValueError):
+            return {"accounts": {}}
+
+    def lb_idle_capture(self, body: dict | None = None) -> dict:
+        """Capture every ALB and NLB in every account read (or ``accounts``): listeners, target groups, targets and
+        their health, and CloudWatch's daily traffic. Runs in the background; each account is kept as it finishes."""
+        import sg_review
+
+        cap = getattr(self, "_lbcap", None)
+        if cap and cap.get("finished") is None:
+            return self.lb_idle_status()
+        only = [a for a in (body or {}).get("accounts") or [] if a]
+        accounts = only or sorted(sg_review.stamps())
+        self.targets(fresh=True)  # no AWS identity: said now, not account by account
+        cap = {"done": 0, "todo": len(accounts), "failed": 0, "started": time.time(), "finished": None,
+               "stop": threading.Event(), "lbs": 0, "idle": 0}  # fmt: skip
+        self._lbcap = cap
+        threading.Thread(target=self._lb_idle_run, args=(cap, accounts), daemon=True).start()
+        self._rec("read", f"capturing load balancers in {len(accounts)} account(s)", "info")
+        return self.lb_idle_status()
+
+    def _lb_idle_run(self, cap: dict, accounts: list[str]) -> None:
+        import sg_lbidle
+        import sg_review
+        from concurrent.futures import ThreadPoolExecutor
+
+        sess_lock, save_lock = threading.Lock(), threading.Lock()
+
+        def one(account: str) -> None:
+            if cap["stop"].is_set():
+                return
+            try:
+                regions = sg_lbidle.lb_regions(sg_review.load(account, rows=False))
+                if regions:
+                    with sess_lock:
+                        sess = self.targets().session(account)
+                    got = sg_lbidle.account_lbs(sess, account, regions, stop=cap["stop"])
+                else:
+                    got = {"lbs": [], "errors": [], "at": time.time()}
+            except Exception as exc:  # noqa: BLE001 - one account out of reach leaves the rest
+                LOG.warning("load balancers of %s: %s", account, exc)
+                got, cap["failed"] = {"lbs": [], "errors": [plain_error(exc)[:240]], "at": time.time(), "failed": True}, cap["failed"] + 1
+            with save_lock:
+                saved = self._lb_idle_saved()
+                saved.setdefault("accounts", {})[account] = got
+                saved["at"] = time.time()
+                self._lb_idle_path().write_text(json.dumps(saved))
+                cap["done"] += 1
+                cap["lbs"] += len(got["lbs"])
+                cap["idle"] += sum(1 for x in got["lbs"] if x["idle"])
+
+        try:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(one, accounts))
+        finally:
+            cap["finished"] = time.time()
+            LOG.info("load balancers captured: %d of %d account(s), %d load balancer(s), %d idle, %d failed in %.0f s",
+                     cap["done"], cap["todo"], cap["lbs"], cap["idle"], cap["failed"], cap["finished"] - cap["started"])  # fmt: skip
+
+    def lb_idle_stop(self, body: dict | None = None) -> dict:
+        cap = getattr(self, "_lbcap", None)
+        if cap and cap.get("finished") is None:
+            cap["stop"].set()
+        return self.lb_idle_status()
+
+    def lb_idle_status(self) -> dict | None:
+        cap = getattr(self, "_lbcap", None)
+        if not cap:
+            return None
+        now, done, todo = time.time(), cap["done"], cap["todo"]
+        running = cap.get("finished") is None
+        eta = round((now - cap["started"]) / done * (todo - done)) if running and done >= 3 and todo > done else None
+        return {"running": running, "done": done, "todo": todo, "failed": cap["failed"], "lbs": cap["lbs"],
+                "idle": cap["idle"], "started": cap["started"], "finished": cap.get("finished"), "eta": eta,
+                "stopping": running and cap["stop"].is_set()}  # fmt: skip
+
+    def lb_idle(self) -> dict:
+        """The idle load balancers last captured, every account, with its name and owner; worst risk first."""
+        import sg_lbidle
+
+        saved = self._lb_idle_saved()
+        accts = saved.get("accounts") or {}
+        try:
+            st = self.store()
+            try:
+                names = st.account_names()
+            finally:
+                st.close()
+        except Exception:  # noqa: BLE001 - shown by number instead
+            names = {}
+        owners = self._owner_names(set(accts))
+        order = {"high": 0, "medium": 1, "low": 2}
+        idle, total, errors = [], 0, []
+        for a, got in accts.items():
+            total += len(got.get("lbs") or [])
+            errors += [{"account": a, "error": e} for e in got.get("errors") or []]
+            for lb in got.get("lbs") or []:
+                if lb.get("idle"):
+                    idle.append({**lb, "account": a, "account_name": names.get(a, ""), "owner": owners.get(a, ""),
+                                 "captured": got.get("at")})  # fmt: skip
+        idle.sort(key=lambda x: (order.get(x["risk"], 3), bool(x.get("new")), x["scheme"] != "internet-facing", -x["targets_healthy"],
+                                 x.get("last_traffic") or 0))  # fmt: skip
+        return {"at": saved.get("at"), "accounts": len(accts), "lbs_total": total, "idle": idle,
+                "errors": errors[:200], "idle_days": sg_lbidle.IDLE_DAYS, "capture": self.lb_idle_status()}  # fmt: skip
 
     def merge_apply(self, body: dict) -> dict:
         try:
@@ -3857,6 +3973,8 @@ def make_handler(console: Console, token: str, port: int):
                     if self.headers.get("If-None-Match") == f'"{tag}"':
                         return self._send(304, b"", "application/json", {"ETag": f'"{tag}"'})
                     return self._send(200, body, "application/json", {"ETag": f'"{tag}"'})
+                if url.path == "/api/lb-idle":
+                    return self._json(200, console.lb_idle())
                 if url.path == "/api/lb-metrics":
                     return self._json(200, console.lb_metrics(_need(q, "account"), int(q.get("days") or 7)))
                 if url.path == "/api/ip":
@@ -3927,7 +4045,7 @@ def make_handler(console: Console, token: str, port: int):
                      "/api/read/confirm": console.read_confirm, "/api/read/stop": console.read_stop,
                      "/api/read/all": console.read_all, "/api/read/all/confirm": console.read_all_confirm, "/api/schedule": console.set_schedule,
                      "/api/reports/retry": console.reports_retry, "/api/tighten/prefs": console.set_tighten_prefs,
-                     "/api/settings": console.set_settings, "/api/scanners": console.set_scanner, "/api/builds/stop": console.builds_stop, "/api/backup": console.backup_now, "/api/dsn-test": console.test_dsn,
+                     "/api/settings": console.set_settings, "/api/scanners": console.set_scanner, "/api/builds/stop": console.builds_stop, "/api/lb-idle/capture": console.lb_idle_capture, "/api/lb-idle/stop": console.lb_idle_stop, "/api/backup": console.backup_now, "/api/dsn-test": console.test_dsn,
                      "/api/read/all/stop": console.read_all_stop, "/api/keys/use": console.keys_use,
                      "/api/stop_all": console.stop_all,
                      "/api/autostart": console.autostart, "/api/athena": console.set_athena,
@@ -3984,7 +4102,7 @@ ACTION_NAMES = {
     "/api/read": "read one account", "/api/read/confirm": "confirmed a read", "/api/read/stop": "stopped a read",
     "/api/read/all": "read many accounts", "/api/read/all/confirm": "confirmed reading many accounts",
     "/api/read/all/stop": "stopped reading many accounts", "/api/stop_all": "stopped everything", "/api/schedule": "changed the scheduled read",
-    "/api/reports/retry": "retried reports", "/api/settings": "changed settings", "/api/scanners": "changed the approved scanners", "/api/builds/stop": "stopped or resumed report builds", "/api/backup": "backed up the database",
+    "/api/reports/retry": "retried reports", "/api/settings": "changed settings", "/api/scanners": "changed the approved scanners", "/api/builds/stop": "stopped or resumed report builds", "/api/lb-idle/capture": "captured load balancers", "/api/lb-idle/stop": "stopped capturing load balancers", "/api/backup": "backed up the database",
     "/api/dsn-test": "tested a database connection", "/api/keys/use": "signed in with keys on this computer",
     "/api/autostart": "switched Always running", "/api/athena": "changed flow logs in S3 (Athena)", "/api/database/start": "started the database",
 }  # fmt: skip
