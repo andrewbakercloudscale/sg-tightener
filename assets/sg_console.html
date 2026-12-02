@@ -696,7 +696,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     <div class="card" id="covCard">
       <div class="card-head"><h3 style="margin:0">Flow log coverage</h3><button class="btn sm" type="button" id="covWhy" aria-expanded="false">Explain</button></div>
       <p class="muted small" style="margin:6px 0">How much of each day's flow logs has been read, account by account, so gaps are seen before they are trusted. Accounts with the most hours missing come first: look at red and amber squares first, then press <b>Read all</b> above to fill them (a read only reads hours not read yet).</p>
-      <p class="small" id="covHelp" hidden style="margin:6px 0">Each square is one day (midnight to midnight on this computer; today up to the newest quarter hour flow logs can be read). It shows the share of that day read, over every region of the account ever read: <b style="color:var(--good)">green</b> all of it, <b style="color:var(--warn)">amber</b> most of it, <b style="color:var(--bad)">red</b> under half, grey nothing. A <b>!</b> marks hours a read tried and failed (an expired AWS sign-in, the network dropping) that nothing has read since: reading again fills them. Hours never read at all are usually days before the account was first read, or further back than <b>How far back</b>. A region whose flow logs were turned off shows as a gap from then on. Hover a square for the numbers.</p>
+      <p class="small" id="covHelp" hidden style="margin:6px 0">Each square is one day (midnight to midnight on this computer; today up to the newest quarter hour flow logs can be read). It shows the share of that day read, over every region of the account ever read: <b style="color:var(--good)">green</b> all of it, <b style="color:var(--warn)">amber</b> most of it, <b style="color:var(--bad)">red</b> under half, grey nothing. A <b>!</b> marks hours a read tried and failed (an expired AWS sign-in, the network dropping) that nothing has read since: reading again fills them. Hours never read at all are usually days before the account was first read, or further back than <b>How far back</b>. A region whose flow logs were turned off shows as a gap from then on. Hover a square for the numbers. 50 accounts to a page: <b>Previous</b> and <b>Next</b> under the table.</p>
       <div class="tools"><label class="small">Days <select id="covDays"><option value="7">7</option><option value="14" selected>14</option><option value="30">30</option><option value="90">90</option></select></label>
         <label class="small"><input type="checkbox" id="covGaps" checked> Only accounts with gaps</label>
         <input id="covFilter" type="search" placeholder="Filter accounts…" aria-label="Filter the coverage accounts">
@@ -2476,12 +2476,14 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (!rows.length) { $("covOut").innerHTML = `<p class="muted small">${COV.accounts.length ? "No gaps: every account's flow logs are read for every day shown." : "No flow logs read yet."}</p>`; return; }
     const cls = (p) => p === null ? "none" : p >= 99.95 ? "full" : p >= 50 ? "most" : p > 0 ? "" : "none";
     const head = COV.days.map((d) => `<th class="d">${esc(d)}</th>`).join("");
-    const body = rows.slice(0, 400).map((a) => `<tr><td><b>${esc(a.name || a.account)}</b><br><span class="muted small">${esc(a.account)} · ${a.regions.length} region(s)</span></td><td class="num">${a.gap_hours.toLocaleString()} h</td>${a.cells.map((p, i) => {
+    const cp = page("cov", rows.length, drawCoverage);
+    const body = rows.slice(cp.a, cp.b).map((a) => `<tr><td><b>${esc(a.name || a.account)}</b><br><span class="muted small">${esc(a.account)} · ${a.regions.length} region(s)</span></td><td class="num">${a.gap_hours.toLocaleString()} h</td>${a.cells.map((p, i) => {
       const fh = a.failed[i];
       const tip = p === null ? "not yet" : `${COV.days[i]}: ${p}% read over ${a.regions.join(", ")}${fh ? `; ${fh} h failed and not read since` : ""}`;
       return `<td class="c"><span class="sq ${cls(p)}" title="${esc(tip)}">${p === null ? "" : p >= 99.95 ? "100" : Math.floor(p)}${fh ? "!" : ""}</span></td>`;
     }).join("")}</tr>`).join("");
-    $("covOut").innerHTML = `<table class="cov"><thead><tr><th>Account</th><th class="num" title="Hours of flow logs not read, over all its regions, in the days shown">Missing</th>${head}</tr></thead><tbody>${body}</tbody></table>${rows.length > 400 ? `<p class="muted small">The first 400 of ${rows.length}: filter to see the rest.</p>` : ""}`;
+    $("covOut").innerHTML = `<table class="cov"><thead><tr><th>Account</th><th class="num" title="Hours of flow logs not read, over all its regions, in the days shown">Missing</th>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    pagerAfter($("covOut").querySelector("table"), cp.bar);
   }
   $("covWhy").addEventListener("click", () => { const h = $("covHelp"); h.hidden = !h.hidden; $("covWhy").setAttribute("aria-expanded", String(!h.hidden)); });
   $("covDays").addEventListener("change", loadCoverage);
