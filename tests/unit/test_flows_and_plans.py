@@ -550,18 +550,31 @@ class TestFlowLogCoverage:
         assert sorted(skip) == ["sg-none", "sg-part"]
 
     @staticmethod
-    def _plan(monkeypatch, resources, **kw):
+    def _plan(monkeypatch, resources, flows=None, **kw):
         monkeypatch.setattr(sg_tightener, "_list_security_groups",
                             lambda r: [_vpc_group("sg-in", "vpc-1"), _vpc_group("sg-out", "vpc-2")])
         monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda r: [])
         monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda r: ([], []))
         monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda r: [])
         approved = {"flow_log_check": {"resources": resources}, "ips": ["10.1.1.1"]}
+        if flows is not None:  # an approved/v2 file, planned per group
+            approved.update(schema=sg_tightener.APPROVED_SCHEMA_V2, flows=flows)
         return sg_tightener.plan_from_approved(approved, "eu-west-1", **kw)
 
-    def test_unknown_coverage_refuses_to_plan(self, monkeypatch):
+    def test_unknown_coverage_refuses_to_plan_before_listing_anything(self, monkeypatch):
+        def listed(r):
+            raise AssertionError("listed the region before refusing")
+        monkeypatch.setattr(sg_tightener, "_list_security_groups", listed)
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", listed)
         with pytest.raises(SystemExit, match="--no-coverage-check"):
-            self._plan(monkeypatch, None)
+            sg_tightener.plan_from_approved({"flow_log_check": {"resources": None}, "ips": []}, "eu-west-1")
+
+    @pytest.mark.parametrize("resources, kw, want", [(["vpc-1"], {}, True), (None, {"coverage_check": False}, False)])
+    def test_per_group_plan_records_coverage_checked(self, monkeypatch, resources, kw, want):
+        flows = [{"src": "10.1.1.1", "dst": "10.2.0.5", "dstport": 443, "protocol": "6", "interface": "eni-1"}]
+        plan = self._plan(monkeypatch, resources, flows, **kw)
+        assert "unattributed_destinations" in plan  # the per-group path, not the per-rule one
+        assert plan["coverage_checked"] is want
 
     def test_unknown_coverage_plans_every_group_when_asked_and_says_so(self, monkeypatch):
         plan = self._plan(monkeypatch, None, coverage_check=False)

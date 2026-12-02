@@ -2078,8 +2078,6 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     rules on groups no flow log saw, so it is refused unless ``coverage_check``
     is False. The plan records which in ``coverage_checked``.
     """
-    sgs = _list_security_groups(region)
-    interfaces = _list_network_interfaces(region)
     resources = (approved.get("flow_log_check") or {}).get("resources")
     if resources is None:
         if coverage_check:
@@ -2094,6 +2092,8 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
             "--no-coverage-check: approved.json does not record which VPCs, subnets or "
             "interfaces its flow logs cover, so groups those logs never saw are planned "
             "too. Review removed_without_evidence closely.")
+    sgs = _list_security_groups(region)
+    interfaces = _list_network_interfaces(region)
     skip = groups_outside_flow_log_coverage(sgs, interfaces, resources)
     skip.update(privatelink_provider_groups(interfaces, *_list_privatelink_services(region)))
     kw.setdefault("own_v6", _list_vpc_ipv6(region))

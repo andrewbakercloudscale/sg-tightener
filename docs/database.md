@@ -118,7 +118,9 @@ python sg_db.py apply --region eu-west-1      # request 12 is marked applied onc
   proposer can cancel (applying an approved group merge cancels it when a rule now names one of its groups). Each step is an audit entry (`request-proposed`, `request-approved`,
   `request-rejected`, `request-cancelled`, then `desired-changed` and `applied`).
 - `add`, `remove`, `exec` and `adopt` create requests. A plan from `sg_tightener plan` or
-  `sg_compact plan` becomes one request with `propose --plan plan.json --reason "…"`.
+  `sg_compact plan` becomes one request with `propose --plan plan.json --reason "…"`. When the plan
+  was made with `--no-coverage-check`, `propose` warns and the request's reason says so, so the
+  approver can see that groups no flow log saw were planned too.
 - While approval is on, `sg_tightener apply` and `sg_compact apply` refuse and say to propose the
   plan. `sg_extend` (break-glass) and `revert` go straight through and are recorded as such.
 - `approvals off --reason "…"` (audited) makes the proposer's request approved at once, for a single
