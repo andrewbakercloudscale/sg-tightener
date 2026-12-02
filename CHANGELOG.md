@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Read policies grant two calls `sg_review` makes**: `iam-policy-read.json` and `iam-policy.json` now allow `ec2:DescribeManagedPrefixLists` (prefix lists were shown by id with no name or owner, and each region's read recorded an AccessDenied) and `logs:DescribeQueries` (without it a running Logs Insights query was polled by downloading its partial results). Listed in `docs/permissions.md`; a test checks every EC2 and Logs call in `sg_review.py` against both policies and the doc.
+
 ## 5.68.0 - 2026-12-01
 
 - **Common network issues, found automatically** (from the live-prd "random resets" checklist): Valkey / ElastiCache Serverless reader port 6380 blocked, Kafka (MSK IAM) client churn, STS endpoint churn, idle pooled connections reset by RDS, Config Server fetching from GitHub, servers' late resets mistaken for scans, and the Instana agent repository as expected traffic. A card on Rejected traffic gives each one's size a day, the accounts and owners, the busiest sources, and what to check and fix (Explain); **Show rows** filters the table to it. Refused rows carry a *likely* pill and the Fix dialog a **Likely cause** box. Kafka, STS and RDS resets need flow logs read with tcp-flags.
