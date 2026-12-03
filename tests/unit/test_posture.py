@@ -303,3 +303,40 @@ def test_the_acl_is_checked_for_an_address_the_wide_rule_lets_in():
     # what the ACL lets in must be on the internet: private space is not, 11.0.0.0/8 is
     assert found("0.0.0.0/0", (10, True, "10.0.0.0/8"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
     assert found("0.0.0.0/0", (10, True, "10.0.0.0/7"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
+    # an ACL letting in an office's address, or anything short of a /16 of the internet, is not the internet
+    assert found("0.0.0.0/0", (10, True, "203.0.113.7/32"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("0.0.0.0/0", (10, True, "41.0.0.0/17"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("0.0.0.0/0", (10, True, "41.0.0.0/16"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
+
+
+def test_the_acl_reason_names_what_it_lets_in_or_every_rule_refusing():
+    def why(*entries):
+        acl = {"subnet-pub": {"id": "acl-1", "entries": [
+            {"n": n, "proto": "-1", "allow": allow, "cidr": c, "from": 0, "to": 65535} for n, allow, c in entries]}}
+        snap = doc({}, {}, nacls=acl)["regions"]["eu-west-1"]["snapshot"]
+        return internet_path(snap, eni([], public="198.51.100.9"), rule(cidrs=["0.0.0.0/0"]))
+    assert why((5, False, "0.0.0.0/1"), (6, False, "128.0.0.0/1")) == (
+        False, "network ACL acl-1 rules 5, 6 refuse the internet")
+    assert why((10, True, "203.0.113.7/32"), (100, False, "0.0.0.0/0")) == (
+        False, "network ACL acl-1 lets in only 1 public IP address(es) of 0.0.0.0/0")
+
+
+def test_the_acl_is_worked_out_once_for_every_interface_behind_it(monkeypatch):
+    calls = []
+    real = sg_review._acl_opening
+    monkeypatch.setattr(sg_review, "_acl_opening", lambda *a: calls.append(a) or real(*a))
+    acl = {"subnet-pub": {"id": "acl-1", "entries": [
+        {"n": 100, "proto": "-1", "allow": True, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    enis = {f"eni-{i}": eni(["sg-1"], public=f"198.51.100.{i}") for i in range(3)}
+    assert keys(posture_findings(doc(g, enis, nacls=acl))) == [("exposed", "critical")]
+    assert len(calls) == 1
+
+
+def test_the_internet_sources_counted_are_the_ones_in_the_rules_range():
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["41.0.0.0/8"])]}}
+    d = doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")})
+    (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4"}})
+    assert "No internet source connected" in it["reason"], "1.2.3.4 came in by another rule"
+    (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4", "41.1.1.1", "not-an-address"}})
+    assert "1 internet source(s) connected" in it["reason"]

@@ -3454,7 +3454,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const nAct = P.groups.filter((g) => g.changes).length;
     // Start here: the groups to do first, and why. Critical (open to the internet, unused from outside) first,
     // then open to the internet at all, then the most IPv4 addresses taken away
-    const inet = (g) => g.rules.filter((r) => ["0.0.0.0/0", "::/0"].includes(r.source) && ["tighten", "ports", "remove"].includes(r.action));
+    const inet = (g) => g.rules.filter((r) => r.open && ["tighten", "ports", "remove"].includes(r.action));
     const focus = P.groups.filter((g) => g.changes).map((g) => ({g, u: g.urgent || 0, i: inet(g).length, cut: g.addresses - g.new_addresses}))
       .sort((a, b) => b.u - a.u || b.i - a.i || b.cut - a.cut).slice(0, 3);
     const seen = (g) => g.rules.reduce((n, r) => n + (r.seen || 0), 0);

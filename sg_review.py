@@ -3619,7 +3619,6 @@ def privatelink_findings(doc: dict, rules: list[dict]) -> list[dict]:
 # internet, IPv6 rules (which IPv4-only reviews miss), outbound rules, and group hygiene. Each item has the same
 # shape as a "Needs attention" item (kind "posture", and an "area"), so the medium and worse ones join that list.
 WIDE_V6 = 32  # a global IPv6 range this wide or wider is an ISP-sized allocation
-SAMPLE_INTERNET = int(ipaddress.IPv4Address("8.8.8.8"))  # a typical internet address, for the network ACL check
 EGRESS_FIT_MAX = 15  # more fitted outbound rules than this and the fit is offered, not urged
 POSTURE_AREAS = {"exposure": "Internet exposure", "ipv6": "IPv6", "egress": "Outbound", "hygiene": "Group hygiene"}
 
@@ -3737,9 +3736,12 @@ def group_reach(snaps: dict, enis: dict, eni_ids, v6: bool = False) -> dict:
     return out
 
 
-def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str = "0.0.0.0/0") -> tuple[bool | None, str]:
+def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str = "0.0.0.0/0",
+                  memo: dict | None = None) -> tuple[bool | None, str]:
     """Whether the internet can reach `eni` on any of `rule`'s ports: a public address, a route to an internet
-    gateway, and a network ACL that lets it in from `src`, the rule's range. (None, why) when that cannot be told."""
+    gateway, and a network ACL that lets in a WIDE_V4-sized share of `src`, the rule's range: an ACL letting in
+    only an office's address is not the internet. (None, why) when that cannot be told. `memo` keeps each ACL's
+    answer for the next interface behind it."""
     if v6:
         if not eni.get("ipv6"):
             return False, "it has no IPv6 address"
@@ -3752,25 +3754,44 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str 
         return False, f"its subnet has no {'::/0' if v6 else '0.0.0.0/0'} route to an internet gateway"
     if not v6:
         nacl = (snap.get("nacls") or {}).get(eni.get("subnet", ""))
-        refused = [_nacl_refuses(nacl, a, str(rule["proto"]), rule["from"], rule["to"])
-                   for a in _public_probes(nacl, src)] if nacl else []
-        if refused and all(refused) and (v := refused[0]):
-            return False, f"network ACL {v['acl']} rule {v['rule']} refuses the internet"
+        if nacl:
+            key = (nacl.get("id"), src, str(rule["proto"]), rule["from"], rule["to"])
+            got = (memo or {}).get(key) or _acl_opening(nacl, src, str(rule["proto"]), rule["from"], rule["to"])
+            if memo is not None:
+                memo[key] = got
+            n, why = got
+            if n < 2 ** (32 - sg_tightener.WIDE_V4):
+                if n:
+                    return False, f"network ACL {nacl['id']} lets in only {n} public IP address(es) of {src}"
+                nums = sorted({v["rule"] for v in why})
+                return False, (f"network ACL {nacl['id']} rule{'s' if len(nums) > 1 else ''} "
+                               f"{', '.join(map(str, nums))} refuse{'' if len(nums) > 1 else 's'} the internet")
     addr = eni["ipv6"][0] if v6 else eni["public"]
     return True, f"{addr} is public and routed to an internet gateway"
 
 
-def _public_probes(nacl: dict, src: str) -> list[int]:
-    """Public addresses in `src` that between them meet every network ACL verdict: the verdict, and whether an
-    address is on the internet, change only at an entry's or a private block's edges, so the edges are enough."""
+def _acl_opening(nacl: dict, src: str, proto: str, lo: int, hi: int) -> tuple[int, list[dict]]:
+    """How many public addresses of `src` the network ACL lets in on [lo, hi], and the entries refusing the rest.
+    The verdict, and whether an address is on the internet, change only at an entry's or a private block's edges,
+    so the first address of each stretch between edges stands for the whole stretch."""
     net = ipaddress.ip_network(src, strict=False)
     a, b = int(net.network_address), int(net.broadcast_address)
-    edges = {a, SAMPLE_INTERNET}
+    edges = {a, b + 1}
     for c in [x.get("cidr") for x in nacl.get("entries") or []] + [str(n) for n in sg_tightener.NOT_INTERNET_V4]:
         if iv := sg_ipintel.cidr_iv(c):
             edges |= {iv[0], iv[1] + 1}
     blocks = [(int(n.network_address), int(n.broadcast_address)) for n in sg_tightener.NOT_INTERNET_V4]
-    return sorted(p for p in edges if a <= p <= b and not any(lo <= p <= hi for lo, hi in blocks))
+    cuts = sorted(e for e in edges if a <= e <= b + 1)
+    n, why = 0, []
+    for start, end in zip(cuts, cuts[1:]):
+        if any(x <= start <= y for x, y in blocks):
+            continue
+        v = _nacl_refuses(nacl, start, proto, lo, hi)
+        if v is None:
+            n += end - start
+        elif v not in why:
+            why.append(v)
+    return n, why
 
 
 def _wide_v6(c: str) -> ipaddress.IPv6Network | None:
@@ -3792,6 +3813,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
     inet_in = inet_in or {}
     out: list[dict] = []
     account = doc.get("account", "")
+    acl_memo: dict = {}
     for region, x in sorted(doc["regions"].items()):
         snap = x.get("snapshot") or {}
         groups = snap.get("groups") or {}
@@ -3811,11 +3833,11 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                 opens += [c for c in rule.get("cidrs6") or [] if c == "::/0"]
                 for c in opens:
                     v6 = ":" in c
-                    paths = [(eid, *internet_path(snap, enis[eid], rule, v6, c)) for eid in mine]
+                    paths = [(eid, *internet_path(snap, enis[eid], rule, v6, c, acl_memo)) for eid in mine]
                     live = [(eid, why) for eid, ok, why in paths if ok]
                     unknown = [eid for eid, ok, _ in paths if ok is None]
-                    used = sum(len(inet_in.get((eid, str(rule["proto"]), p), ()))
-                               for eid in mine for p in {rule["from"], rule["to"]})
+                    used = sum(_src_in(s, c) for eid in mine for p in {rule["from"], rule["to"]}
+                               for s in inet_in.get((eid, str(rule["proto"]), p), ()))
                     kinds = sorted({enis[eid]["kind"] for eid, _ in live})
                     if live:
                         if pc["cls"] == "web" and kinds == ["load balancer"]:
@@ -4417,6 +4439,14 @@ def reach(model: dict, address: str) -> dict:
             "summary": {"groups": len({x["group"] for x in rows}), "interfaces": len(enis),
                         "risky": len({(x["group"], x["ports"]) for x in rows if x["risky"]}),
                         "open_to_all": sum(open_source(x["via"]) for x in rows)}}
+
+
+def _src_in(src: str, cidr: str) -> bool:
+    """Whether the address `src` (text) is in `cidr`; False for anything that is not an address."""
+    try:
+        return _in_cidr(ipaddress.ip_address(src), cidr)
+    except ValueError:
+        return False
 
 
 def _in_cidr(ip, cidr: str) -> bool:
@@ -5574,6 +5604,8 @@ def refused_rows(account: str, name: str, rep: dict, limit: int = ORG_REFUSED) -
 
 
 HIGH_RISK_TYPES = ("scanner", "anon", "threat")
+
+
 def open_source(source) -> bool:
     """A rule source open to the internet: ::/0, 0.0.0.0/0, or a public IPv4 range as wide (a /16 or wider)."""
     return source == "::/0" or sg_tightener.wide_public_v4(source)

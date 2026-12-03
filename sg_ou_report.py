@@ -100,6 +100,7 @@ RFC1918_BLOCKS = [
     ipaddress.ip_network("192.168.0.0/16"),
 ]
 
+
 def _open(net) -> bool:
     """0.0.0.0/0, ::/0, or a public IPv4 range of a /16 or wider."""
     return net in PUBLIC_NETS or wide_public_v4(net)
