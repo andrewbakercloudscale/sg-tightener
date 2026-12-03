@@ -45,6 +45,15 @@ def _drop_test_schemas(dsn: str) -> None:
             con.execute(f'DROP SCHEMA "{name}" CASCADE')
 
 
+def drop_connection(db) -> None:
+    """End a sg_store.Db's connection from the server's side, as a restart or a failover does. Needs PostgreSQL
+    14 or later (the wait for the backend to be gone); CI and ``sg_store.py setup`` run 17."""
+    import psycopg
+
+    with psycopg.connect(db.conninfo, autocommit=True) as other:  # waits up to 5 s for the backend to be gone
+        assert other.execute("SELECT pg_terminate_backend(%s, 5000)", (db.conn.info.backend_pid,)).fetchone()[0]
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _own_database():
     dsn = _test_dsn()
