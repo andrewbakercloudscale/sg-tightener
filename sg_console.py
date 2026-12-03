@@ -3973,7 +3973,7 @@ def make_handler(console: Console, token: str, port: int):
                 page = page.replace("<script>", f'<script nonce="{nonce}">').replace("connect-src 'none'", "connect-src 'self'", 1)
             csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; "
                    "img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")  # fmt: skip
-            self._send(200, page.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": csp})
+            self._send(200, page.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": csp, "Cache-Control": "no-store"})
 
         # ---- routes
         def do_GET(self):
