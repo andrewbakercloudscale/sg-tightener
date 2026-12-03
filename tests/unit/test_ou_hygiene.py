@@ -59,7 +59,7 @@ def test_a_public_ipv4_range_of_a_16_or_wider_is_rated_like_0_0_0_0_0():
     for c in ("0.0.0.0/1", "128.0.0.0/1", "41.0.0.0/8", "41.0.0.0/16"):
         assert (classify_sg_rule(c, 22, 22), classify_sg_rule(c, 443, 443)) == ("CRITICAL", "HIGH"), c
         assert sg_ou_report.classify_nacl_rule(c, None) == "HIGH", c
-    for c in ("41.0.0.0/17", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4"):
+    for c in ("41.0.0.0/17", "100.64.0.0/10", "169.254.0.0/16", "198.18.0.0/15", "224.0.0.0/4"):
         assert classify_sg_rule(c, 22, 22) is None and sg_ou_report.classify_nacl_rule(c, None) is None, c
     half = Finding("111", "a", "eu-west-1", "SG", "sg-2", "128.0.0.0/1", "22", "CRITICAL")
     enis = [{"Groups": [{"GroupId": "sg-2"}], "SubnetId": "subnet-1", "VpcId": "vpc-1",

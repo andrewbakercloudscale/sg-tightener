@@ -201,6 +201,20 @@ RFC1918_BLOCKS = [
     # (custom networking), so treating it as public kept every pod a /32: hundreds of rules on one group
     ipaddress.ip_network("100.64.0.0/10"),
 ]
+# never on the internet: the blocks above, this network, loopback, link-local, benchmarking, multicast and reserved
+NOT_INTERNET_V4 = RFC1918_BLOCKS + [ipaddress.ip_network(c) for c in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+                                                                     "198.18.0.0/15", "224.0.0.0/3")]
+WIDE_V4 = 16  # a public IPv4 range this wide or wider is as open as 0.0.0.0/0 (0.0.0.0/1 + 128.0.0.0/1 is all of it)
+
+
+def wide_public_v4(cidr) -> bool:
+    """0.0.0.0/0, or a public IPv4 range of WIDE_V4 or wider: open to the internet, for the exposure checks."""
+    try:
+        net = ipaddress.ip_network(cidr, strict=False)
+    except (TypeError, ValueError):
+        return False
+    return net.version == 4 and net.prefixlen <= WIDE_V4 and not any(net.subnet_of(b) for b in NOT_INTERNET_V4)
+
 
 DEFAULT_PREFIX_THRESHOLD = 24
 # IPv6: a client is kept as its /64, the size of one subnet. Its own address changes within that /64 every

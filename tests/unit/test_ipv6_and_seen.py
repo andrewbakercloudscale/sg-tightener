@@ -247,7 +247,8 @@ def test_a_new_address_verdict_says_when_the_source_is_not_new():
 
 def test_a_vpn_default_route_makes_only_private_space_a_data_centre():
     snap = {"vpcs": [], "enis": {},
-            "vpns": [{"name": "DC", "routes": ["0.0.0.0/0", "::/0", "172.20.0.0/16"]},
+            "vpns": [{"name": "DC", "routes": ["0.0.0.0/0", "::/0", "172.20.0.0/16", "203.0.113.0/24",
+                                               "2001:db8:abcd::/48"]},
                      {"name": "Half", "routes": ["0.0.0.0/1"]}]}
     lab = sg_review.Labeller(_doc(snap))
     assert lab("8.8.8.8")["cat"] != "datacentre" and lab("41.0.0.5")["cat"] != "datacentre"
@@ -255,4 +256,6 @@ def test_a_vpn_default_route_makes_only_private_space_a_data_centre():
     assert lab("10.200.4.30")["cat"] == "datacentre" and lab("10.200.4.30")["name"].startswith("Behind VPN")
     assert lab("192.168.1.1")["name"] == "Behind VPN DC" and lab("172.20.1.1")["name"] == "Behind VPN DC"
     assert lab("fd12::1")["name"] == "Behind VPN DC"
+    # a public block on premises, routed down the tunnel, keeps its name: only internet-wide routes are cut
+    assert lab("203.0.113.5")["name"] == "Behind VPN DC" and lab("2001:db8:abcd::5")["name"] == "Behind VPN DC"
     assert ipintel.size(lab.cat_iv["internet"]) + ipintel.size(lab.cat_iv["aws"]) > 2 ** 31

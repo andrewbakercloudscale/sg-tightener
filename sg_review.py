@@ -903,7 +903,7 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                 risky = pc["risky"] or pc["cls"] == "all"
                 if net.prefixlen == 0:
                     sev = "critical" if risky else "medium" if pc["cls"] == "web" else "high"
-                elif _wide_v4(cidr) if net.version == 4 else (not net.is_private and net.num_addresses >= 2 ** 96):
+                elif sg_tightener.wide_public_v4(cidr) if net.version == 4 else (not net.is_private and net.num_addresses >= 2 ** 96):
                     sev = "high" if risky else "medium"
                 elif net.is_private and net.version == 4 and net.prefixlen <= 8 and risky:
                     sev = "medium"
@@ -1717,7 +1717,7 @@ class Labeller:
             self.nets.append((*iv, "datacentre", name, str(net), {}))
         for snap in (x.get("snapshot") or {} for x in doc["regions"].values()):
             for v in snap.get("vpns") or []:
-                for net in (n for c in v.get("routes") or [] for n in _private_parts(c)):
+                for net in (n for c in v.get("routes") or [] for n in _behind_vpn(c)):
                     if net.version == 6:
                         self.nets6.append((net, "datacentre", f"Behind VPN {v['name']}", {}))
                         continue
@@ -1902,13 +1902,16 @@ def _addr6(s) -> ipaddress.IPv6Address | None:
     return _ADDR6[s]
 
 
-def _private_parts(c: str) -> list:
-    """The parts of a VPN route inside the private ranges: only those are a data centre. A static 0.0.0.0/0 (all
-    traffic down the tunnel) must not make the whole internet one; a public range on premises goes in --onprem."""
+def _behind_vpn(c: str) -> list:
+    """What a VPN route makes a data centre: the route, or only its private parts when it is internet-wide (a
+    public IPv4 /16 or wider, an IPv6 /32 or wider). A static 0.0.0.0/0, all traffic down the tunnel, must not
+    make the whole internet a data centre; a public block on premises (a /24) keeps its name."""
     try:
         net = ipaddress.ip_network(c, strict=False)
     except ValueError:
         return []
+    if not (sg_tightener.wide_public_v4(net) if net.version == 4 else _wide_v6(c)):
+        return [net]
     out = []
     for p in map(ipaddress.ip_network, PRIVATE_V4 if net.version == 4 else PRIVATE_V6):
         if net.subnet_of(p):
@@ -2550,7 +2553,7 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
         share["fit"] = fit_model(share["rules"], lab)
         memo: dict = {}
         for r in share["rules"]:  # how the internet reaches each open rule's interfaces (IGW, TGW, NAT...)
-            if r.get("source") in OPEN_SOURCES:
+            if open_source(r.get("source")):
                 k = (r.get("group"), bool(r.get("v6")))
                 if k not in memo:
                     memo[k] = group_reach(snaps, enis, (groups.get(k[0]) or {}).get("enis") or [], k[1])
@@ -3623,9 +3626,6 @@ def privatelink_findings(doc: dict, rules: list[dict]) -> list[dict]:
 # shape as a "Needs attention" item (kind "posture", and an "area"), so the medium and worse ones join that list.
 WIDE_V6 = 32  # a global IPv6 range this wide or wider is an ISP-sized allocation
 SAMPLE_INTERNET = int(ipaddress.IPv4Address("8.8.8.8"))  # a typical internet address, for the network ACL check
-WIDE_V4 = 16  # a public IPv4 range this wide or wider is open to the internet (0.0.0.0/1 + 128.0.0.0/1 is all of it)
-# never on the internet: private, this network, loopback, link-local, multicast and reserved
-NOT_INTERNET_V4 = PRIVATE_V4 + ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")
 EGRESS_FIT_MAX = 15  # more fitted outbound rules than this and the fit is offered, not urged
 POSTURE_AREAS = {"exposure": "Internet exposure", "ipv6": "IPv6", "egress": "Outbound", "hygiene": "Group hygiene"}
 
@@ -3743,9 +3743,9 @@ def group_reach(snaps: dict, enis: dict, eni_ids, v6: bool = False) -> dict:
     return out
 
 
-def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[bool | None, str]:
+def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str = "0.0.0.0/0") -> tuple[bool | None, str]:
     """Whether the internet can reach `eni` on any of `rule`'s ports: a public address, a route to an internet
-    gateway, and a network ACL that lets it in. (None, why) when that cannot be told."""
+    gateway, and a network ACL that lets it in from `src`, the rule's range. (None, why) when that cannot be told."""
     if v6:
         if not eni.get("ipv6"):
             return False, "it has no IPv6 address"
@@ -3758,20 +3758,14 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[
         return False, f"its subnet has no {'::/0' if v6 else '0.0.0.0/0'} route to an internet gateway"
     if not v6:
         nacl = (snap.get("nacls") or {}).get(eni.get("subnet", ""))
-        if nacl and (v := _nacl_refuses(nacl, SAMPLE_INTERNET, str(rule["proto"]), rule["from"], rule["to"])):
+        net = ipaddress.ip_network(src, strict=False)
+        # one address the rule lets in: 8.8.8.8, or the range's first when it does not hold that one (128.0.0.0/1)
+        probe = SAMPLE_INTERNET if int(net.network_address) <= SAMPLE_INTERNET <= int(net.broadcast_address) \
+            else int(net.network_address)
+        if nacl and (v := _nacl_refuses(nacl, probe, str(rule["proto"]), rule["from"], rule["to"])):
             return False, f"network ACL {v['acl']} rule {v['rule']} refuses the internet"
     addr = eni["ipv6"][0] if v6 else eni["public"]
     return True, f"{addr} is public and routed to an internet gateway"
-
-
-def _wide_v4(c: str) -> bool:
-    """A public IPv4 range of WIDE_V4 or wider, 0.0.0.0/0 included: as good as open to the internet."""
-    try:
-        net = ipaddress.ip_network(c, strict=False)
-    except ValueError:
-        return False
-    return (net.version == 4 and net.prefixlen <= WIDE_V4
-            and not any(net.subnet_of(ipaddress.ip_network(p)) for p in NOT_INTERNET_V4))
 
 
 def _wide_v6(c: str) -> ipaddress.IPv6Network | None:
@@ -3808,11 +3802,11 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
             for rule in g.get("rules") or []:
                 pc = rule_port_class(rule)
                 ports = ports_label(rule)
-                opens = [c for c in rule.get("cidrs") or [] if _wide_v4(c)]
+                opens = [c for c in rule.get("cidrs") or [] if sg_tightener.wide_public_v4(c)]
                 opens += [c for c in rule.get("cidrs6") or [] if c == "::/0"]
                 for c in opens:
                     v6 = ":" in c
-                    paths = [(eid, *internet_path(snap, enis[eid], rule, v6)) for eid in mine]
+                    paths = [(eid, *internet_path(snap, enis[eid], rule, v6, c)) for eid in mine]
                     live = [(eid, why) for eid, ok, why in paths if ok]
                     unknown = [eid for eid, ok, _ in paths if ok is None]
                     used = sum(len(inet_in.get((eid, str(rule["proto"]), p), ()))
@@ -3906,7 +3900,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                     group=gid, extra={"interfaces": mine[:20]}))
             # unused but open
             if not mine and gname != "default":
-                risky = [r for r in g.get("rules") or [] if (any(map(_wide_v4, r.get("cidrs") or []))
+                risky = [r for r in g.get("rules") or [] if (any(map(sg_tightener.wide_public_v4, r.get("cidrs") or []))
                          or "::/0" in (r.get("cidrs6") or [])) and (rule_port_class(r)["risky"])]
                 if risky:
                     out.append(_pt_item(
@@ -4358,7 +4352,7 @@ def fit_model(rules: list[dict], lab) -> dict:
         base = {k: r[k] for k in ("region", "group", "gname", "proto", "from", "to", "ports", "source", "desc",
                                   "allowed", "never", "status")}  # fmt: skip
         net = r["source"].split("/")[0]
-        base["kind"] = "open" if r["source"] == "0.0.0.0/0" else lab(net)["cat"]
+        base["kind"] = "open" if sg_tightener.wide_public_v4(r["source"]) else lab(net)["cat"]
         if len(keep) > FIT_CAP:
             out.append({**base, "too_many": len(keep), "srcs": []})
             continue
@@ -4416,7 +4410,7 @@ def reach(model: dict, address: str) -> dict:
     return {"address": str(ip), "groups_in": sorted(own), "rows": rows,
             "summary": {"groups": len({x["group"] for x in rows}), "interfaces": len(enis),
                         "risky": len({(x["group"], x["ports"]) for x in rows if x["risky"]}),
-                        "open_to_all": sum(x["via"] in ("0.0.0.0/0", "::/0") for x in rows)}}
+                        "open_to_all": sum(open_source(x["via"]) for x in rows)}}
 
 
 def _in_cidr(ip, cidr: str) -> bool:
@@ -5574,7 +5568,9 @@ def refused_rows(account: str, name: str, rep: dict, limit: int = ORG_REFUSED) -
 
 
 HIGH_RISK_TYPES = ("scanner", "anon", "threat")
-OPEN_SOURCES = ("0.0.0.0/0", "::/0")
+def open_source(source) -> bool:
+    """A rule source open to the internet: ::/0, 0.0.0.0/0, or a public IPv4 range as wide (a /16 or wider)."""
+    return source == "::/0" or sg_tightener.wide_public_v4(source)
 
 
 def _high_risk(r: dict) -> bool:
@@ -5597,7 +5593,7 @@ def _asset_rows(asset_enis, asset_over, enis, groups, snaps, rules, logged_ids) 
     """One row per interface with groups: what it is, its over-exposure now and per period, internet-open rules."""
     open_by_group: dict[str, list] = {}
     for r in rules:
-        if r.get("source") in OPEN_SOURCES:
+        if open_source(r.get("source")):
             open_by_group.setdefault(r["group"], []).append(r)
     out = []
     for e in asset_enis:
@@ -6238,7 +6234,7 @@ def macro_row(account: str, name: str, rep: dict, mode: str = "") -> dict:
     rules = rep.get("rules") or []
     refused, active = rep.get("refused") or [], rep.get("active") or []
     v4 = [r for r in rules if ":" not in str(r.get("source", ""))]
-    open_rules = [r for r in rules if r.get("source") in OPEN_SOURCES]
+    open_rules = [r for r in rules if open_source(r.get("source"))]
     open_risky = [r for r in open_rules if (r.get("pc") or {}).get("risky")]
     posture = rep.get("posture") or []
     hi_ref = [r for r in refused if _high_risk(r)]
@@ -6329,14 +6325,14 @@ def _external_rules(rules: list, n: int = 5) -> list[dict]:
     """The rules that let the most of the public internet in: open to everyone on a risky port first, then open
     to everyone, then by never-seen public IP addresses times the assets the rule reaches."""
     def weight(r):
-        is_open = r.get("source") in OPEN_SOURCES
+        is_open = open_source(r.get("source"))
         risky = bool((r.get("pc") or {}).get("risky"))
         return (not (is_open and risky), not is_open, -(r.get("never_ext") or 0) * max(1, r.get("enis", 0)))
 
-    pick = [r for r in rules if r.get("source") in OPEN_SOURCES or r.get("never_ext")]
+    pick = [r for r in rules if open_source(r.get("source")) or r.get("never_ext")]
     return [{"group": r.get("gname") or r.get("group"), "gid": r.get("group"), "region": r.get("region"),
              "ports": r.get("ports"), "source": r.get("source"), "desc": r.get("desc", ""),
-             "open": r.get("source") in OPEN_SOURCES, "risky": bool((r.get("pc") or {}).get("risky")),
+             "open": open_source(r.get("source")), "risky": bool((r.get("pc") or {}).get("risky")),
              "service": (r.get("pc") or {}).get("svc", ""), "never_ext": r.get("never_ext") or 0,
              "never_ext_by": r.get("never_ext_by") or {}, "allowed": r.get("allowed", 0), "here": r.get("here", 0),
              "enis": r.get("enis", 0), "status": r.get("status"), "suggest": (r.get("suggest") or [])[:6],

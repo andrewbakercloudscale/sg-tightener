@@ -240,7 +240,7 @@ Every source address is attributed, on the computer that writes the page, from t
 | Kind | How it is recognised | What the page shows |
 |---|---|---|
 | **Internal** | The account's own VPC ranges, and the ranges given with `--internal` | The VPC or your name for the range, and the range |
-| **Data centre** | The ranges given with `--onprem`, the private parts of the account's VPN routes (a `0.0.0.0/0` route does not make the internet a data centre; give a public range on premises with `--onprem`), and any other private address | Your name for the range (for example "Johannesburg DC" or "Behind VPN …"), and the range |
+| **Data centre** | The ranges given with `--onprem`, the routes of the account's VPN connections (of an internet-wide route, such as `0.0.0.0/0` or a public `/16` or wider, only the private parts), and any other private address | Your name for the range (for example "Johannesburg DC" or "Behind VPN …"), and the range |
 | **AWS** | AWS's published `ip-ranges.json` | The AWS service and region (for example "Route 53 health checks, eu-west-1"), the published prefix, and the AS number |
 | **SaaS** | Providers' published ranges (GitHub, Cloudflare, Google, Atlassian, Okta, Datadog, Fastly and others), then well-known provider AS numbers | The provider, the published prefix, and the AS number |
 | **Other networks** | Everything else | The **AS number and owner**, the country, and the block that network announces |
@@ -589,8 +589,8 @@ port shows the same, and **Find** matches service names too (`postgres`, `smb`, 
 This is the
 low-level view of what each kind of network sends:
 
-- **On-premises**: named from the private parts of the VPN connections' static routes ("Behind VPN
-  Johannesburg DC"), `--onprem` and your names file.
+- **On-premises**: named from the VPN connections' static routes ("Behind VPN Johannesburg DC"; of
+  an internet-wide route such as `0.0.0.0/0`, only the private parts), `--onprem` and your names file.
 - **Your other AWS accounts**: every account `read` has seen is remembered in
   `~/.sg-tightener/review/vpcs.json` (beside the reads), so traffic from another account's VPC is
   named "payments-prod (111122223333), main" with no flags. Any range you name (`--internal`,

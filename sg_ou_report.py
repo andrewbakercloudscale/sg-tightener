@@ -37,7 +37,7 @@ import sys
 import threading
 from typing import Sequence
 
-from sg_tightener import add_profile_arg, friendly_login_errors, use_profile
+from sg_tightener import add_profile_arg, friendly_login_errors, use_profile, wide_public_v4
 
 try:
     import boto3
@@ -100,16 +100,9 @@ RFC1918_BLOCKS = [
     ipaddress.ip_network("192.168.0.0/16"),
 ]
 
-# never on the internet: RFC 1918, shared (carrier-grade NAT), this network, loopback, link-local, multicast, reserved
-NOT_INTERNET_V4 = [ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
-                                                     "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")]
-WIDE_V4 = 16  # a public IPv4 range this wide or wider counts as 0.0.0.0/0 (0.0.0.0/1 + 128.0.0.0/1 is all of it)
-
-
 def _open(net) -> bool:
-    """0.0.0.0/0, ::/0, or a public IPv4 range of WIDE_V4 or wider."""
-    return net in PUBLIC_NETS or (net.version == 4 and net.prefixlen <= WIDE_V4
-                                  and not any(net.subnet_of(b) for b in NOT_INTERNET_V4))
+    """0.0.0.0/0, ::/0, or a public IPv4 range of a /16 or wider."""
+    return net in PUBLIC_NETS or wide_public_v4(net)
 
 
 CRITICAL_PUBLIC_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 9300, 11211}

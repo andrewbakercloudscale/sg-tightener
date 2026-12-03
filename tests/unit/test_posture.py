@@ -215,12 +215,14 @@ def test_the_worst_external_rules_come_first():
         return {"gname": src, "group": "sg-1", "region": "eu-west-1", "ports": "tcp 22", "source": src,
                 "never_ext": never_ext, "enis": enis, "pc": {"risky": risky, "svc": "SSH" if risky else ""}}
 
-    rules = [rule("100.0.0.0/8", 12_582_912, enis=6), rule("0.0.0.0/0", 0), rule("10.0.0.0/8", 0),
-             rule("0.0.0.0/0", 0, risky=True), rule("13.0.0.0/8", 16_777_216, enis=2)]
+    rules = [rule("100.0.0.0/17", 12_582, enis=6), rule("0.0.0.0/0", 0), rule("10.0.0.0/8", 0),
+             rule("0.0.0.0/0", 0, risky=True), rule("13.0.0.0/17", 16_777, enis=2)]
     got = sg_review._external_rules(rules)
     assert [(x["source"], x["risky"]) for x in got] == [("0.0.0.0/0", True), ("0.0.0.0/0", False),
-                                                        ("100.0.0.0/8", False), ("13.0.0.0/8", False)]
-    assert got[0]["open"] and got[0]["service"] == "SSH"
+                                                        ("100.0.0.0/17", False), ("13.0.0.0/17", False)]
+    assert got[0]["open"] and got[0]["service"] == "SSH" and not got[2]["open"]
+    (wide,) = sg_review._external_rules([rule("41.0.0.0/8", 0)])
+    assert wide["open"], "a public /16 or wider is as open as 0.0.0.0/0"
 
 
 def _posture_doc(perm, entries):
@@ -278,7 +280,20 @@ def test_a_public_ipv4_range_of_a_16_or_wider_is_as_open_as_0_0_0_0_0():
     assert found(["41.0.0.0/8"]) == found(["41.0.0.0/16"]) == [("exposed", "critical")]
     assert found(["41.0.0.0/8"], public="") == [("latent-open", "low")]
     # narrower than a /16, or never on the internet: no exposure
-    for c in ("41.0.0.0/17", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4"):
+    for c in ("41.0.0.0/17", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "198.18.0.0/15", "224.0.0.0/4"):
         assert found([c]) == [], c
     assert found(["0.0.0.0/1"], members=False) == [("latent-open", "low"), ("unused-open", "low")]
     assert found(["100.64.0.0/10"], members=False) == []
+
+
+def test_the_acl_is_checked_for_an_address_the_wide_rule_lets_in():
+    def found(cidr, *entries):
+        acl = {"subnet-pub": {"id": "acl-1", "entries": [
+            {"n": n, "proto": "-1", "allow": allow, "cidr": c, "from": 0, "to": 65535} for n, allow, c in entries]}}
+        g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=[cidr])]}}
+        return keys(posture_findings(doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")}, nacls=acl)))
+
+    # 8.8.8.8 is outside both ranges: the ACL is asked about an address the rule lets in
+    assert found("41.0.0.0/8", (10, True, "41.0.0.0/8"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
+    assert found("41.0.0.0/8", (10, False, "41.0.0.0/8"), (100, True, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("128.0.0.0/1", (10, False, "0.0.0.0/1"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]

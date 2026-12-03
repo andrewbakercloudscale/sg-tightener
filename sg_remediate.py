@@ -130,11 +130,11 @@ def plan_rule(r: dict) -> dict:
 
 
 def urgent(r: dict, action: str) -> bool:
-    """Critical: a rule open to the whole internet (0.0.0.0/0 or ::/0) through which no internet address was seen
+    """Critical: a rule open to the whole internet (0.0.0.0/0, ::/0 or a public IPv4 /16 or wider) through which no internet address was seen
     in the flow logs read. Everything it lets in from outside is exposure nothing uses, so narrowing or removing
     it comes first. Also on evidence cut at the row limit (the busiest connections were read): acting on what was
     seen is the user's call, and Rejected traffic opens a rule again if something outside was missed."""
-    return r.get("source") in ("0.0.0.0/0", "::/0") and action in ("tighten", "ports", "remove") and r.get("ext") == 0
+    return sg_review.open_source(r.get("source")) and action in ("tighten", "ports", "remove") and r.get("ext") == 0
 
 
 def _tup(direction: str, proto, frm, to, source: str) -> tuple:
