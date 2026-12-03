@@ -655,7 +655,9 @@ the IP addresses that connected through this rule, out of those it lets in. The 
 still shows a sliver.
 
 A reason that applies to two or more of the rules shown is written once above the table with a
-letter, and those rows say **Reason A**. A reason on a single rule stays in its row.
+letter, and those rows say **Reason A**. A reason on a single rule stays in its row. The letters
+belong to the rows shown: change the filter and they are given out again, so quote the reason, not
+its letter.
 
 Each rule gets one of these statuses:
 

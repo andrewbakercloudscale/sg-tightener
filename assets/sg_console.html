@@ -1892,7 +1892,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   document.addEventListener("change", e => { if (e.target.id !== "cbDays") return; $("rdDays").value = e.target.value; $("rdDays").dispatchEvent(new Event("change")); });
   $("rdDays").addEventListener("change", () => { const b = S && S.batch; if (S && (!b || ["done", "stopped"].includes(b.status))) drawBatch(); });
   const bytesTxt = (n) => n >= 1e12 ? `${(n / 1e12).toFixed(1)} TB` : n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB` : `${Math.round(n / 1e6)} MB`;
-  const money2 = (n) => `US$${Number(n).toLocaleString(undefined, {maximumFractionDigits: n >= 100 ? 0 : 2, minimumFractionDigits: n >= 100 ? 0 : 2})}`;
+  const money2 = (n) => `US$${Number(n).toLocaleString(LOC, {maximumFractionDigits: n >= 100 ? 0 : 2, minimumFractionDigits: n >= 100 ? 0 : 2})}`;
   async function loadEstimate() {
     try { EST = await api("/api/read/estimate", undefined, true); } catch (e) { EST = null; }
     if (EST && EST.building) setTimeout(loadEstimate, 8000);  // worked out in the background: the cost fills in
@@ -5148,6 +5148,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     const tag = ownerTag(M.accounts), o = (tag && (a.tags || {})[tag]) || a.owner;
     return o ? `<div class="small" title="${esc(tag || "Owner")}">Owner: <b>${esc(o)}</b></div>` : "";
   }
+  // ownerOf's two stand-ins for "nobody is named": an owner pack must not count them as owners or address a page to them.
+  const noOwner = (label) => label === "Owner not looked up yet" || /^No .* tag$/.test(label);
   function ownerOf(a, tag) {
     if (a.owner == null && !Object.keys(a.tags || {}).length) return "Owner not looked up yet";
     return (tag && (a.tags || {})[tag]) || a.owner || `No ${tag || "owner"} tag`;
@@ -5172,19 +5174,21 @@ section.nodata .card:not(.empty-state) { display: none; }
   const critFigure = (d, a) => d[0] === "Needs attention" ? `${a.attention.critical} critical` : typeof d[1] === "function" ? String(d[1](a)) : "";
   // The owner pack: a summary page, then a page for each owner with their own accounts, worst first.
   // packSummary is the first page's sentence; it counts owners, never names a judgement the figures do not carry.
-  const packSummary = (owners, accounts, critOwners, critAccounts) => `${owners} owner${owners === 1 ? "" : "s"} for ${accounts} account${accounts === 1 ? "" : "s"}. ${critAccounts ? `${critAccounts} account${critAccounts === 1 ? " has" : "s have"} at least one critical problem, under ${critOwners} owner${critOwners === 1 ? "" : "s"}.` : "No account has a critical problem."}`;
-  let PACK_A = null;
+  const packSummary = (owners, accounts, critOwners, critAccounts, unowned = 0) => `${owners} owner${owners === 1 ? "" : "s"} for ${accounts - unowned} account${accounts - unowned === 1 ? "" : "s"}${unowned ? `, and ${unowned} account${unowned === 1 ? "" : "s"} with no owner named` : ""}. ${critAccounts ? `${critAccounts} account${critAccounts === 1 ? " has" : "s have"} at least one critical problem${critOwners ? `, under ${critOwners} owner${critOwners === 1 ? "" : "s"}` : ""}.` : "No account has a critical problem."}`;
+  let PACK_A = null, PACK_RANGE = "";
   function ownerPack() {
-    if (!PACK_A) return;
+    if (M && M.owners_pending) { flash("Owner tags are still being looked up. Try the owner pack again when the note beside Owner tag has gone.", true); return; }
+    if (!PACK_A) { flash("Nothing to export yet: no account has been read for this time window.", true); return; }
     CUR = OWN;
     const {spendKnown, items} = focusItems(PACK_A), owners = [...items].sort((p, q) => q.y - p.y || q.x - p.x), fx = (v) => spendKnown ? money(v) : big(v);
     const isCrit = (a) => fworst(a) === 3, whyOf = (a) => fdims().filter((d) => d[2](a) === 3).map((d) => `${esc(d[0])}${((f) => f ? ` <span class="muted">(${f})</span>` : "")(critFigure(d, a))}`).join(", ") || '<span class="muted">nothing critical</span>';
-    const scope = `${esc(LENSES[OWN.lens].name)} risk · owner tag <b>${esc(OWN.tag || "owner")}</b> · ${esc($("mRange").selectedOptions[0].textContent)}`;
-    const first = `${pdfHead("owner pack", "Risk by owner", scope)}<p class="say">${esc(packSummary(owners.length, PACK_A.length, owners.filter((o) => o.accounts.some(isCrit)).length, PACK_A.filter(isCrit).length))}</p>
+    const scope = `${esc(LENSES[OWN.lens].name)} risk · owner tag <b>${esc(OWN.tag || "owner")}</b> · ${esc(PACK_RANGE)}`;
+    const named = owners.filter((o) => !noOwner(o.label));
+    const first = `${pdfHead("owner pack", "Risk by owner", scope)}<p class="say">${esc(packSummary(named.length, PACK_A.length, named.filter((o) => o.accounts.some(isCrit)).length, PACK_A.filter(isCrit).length, PACK_A.length - named.reduce((t, o) => t + o.accounts.length, 0)))}</p>
       <table class="small"><thead><tr><th>Owner</th><th>Accounts</th><th>With a critical problem</th><th>Risk points</th><th>${spendKnown ? "Spend a month" : "Interfaces"}</th></tr></thead><tbody>${owners.map((o) => `<tr><td>${lvlPill(o.lvl)} ${esc(o.label)}</td><td>${o.accounts.length}</td><td>${o.accounts.filter(isCrit).length}</td><td><b>${o.y.toLocaleString(LOC)}</b></td><td>${fx(o.x)}</td></tr>`).join("")}</tbody></table>
       <p class="muted small">Risk points: 100 for each critical problem, 10 for each high, 1 for each medium, added across an owner's accounts. One page for each owner follows.</p>`;
     const pages = owners.map((o) => { const accs = [...o.accounts].sort((p, q) => fpoints(q) - fpoints(p)), nc = accs.filter(isCrit).length; return `<div class="pack-page">${pdfHead("owner pack", esc(o.label), scope)}
-      <p class="say">${esc(`${accs.length} account${accs.length === 1 ? "" : "s"} name this owner. ${nc ? `${nc} ${nc === 1 ? "has" : "have"} at least one critical problem.` : "None has a critical problem."}`)}</p>
+      <p class="say">${esc(`${accs.length} account${accs.length === 1 ? "" : "s"} ${noOwner(o.label) ? `${accs.length === 1 ? "has" : "have"} no owner named` : `name${accs.length === 1 ? "s" : ""} this owner`}. ${nc ? `${nc} ${nc === 1 ? "has" : "have"} at least one critical problem.` : "None has a critical problem."}`)}</p>
       <table class="small"><thead><tr><th>Account</th><th>Risk points</th><th>Why it is critical</th></tr></thead><tbody>${accs.map((a) => `<tr><td>${lvlPill(fworst(a))} ${esc(a.name || a.account)} <span class="muted">${esc(a.account)}</span></td><td><b>${fpoints(a).toLocaleString(LOC)}</b></td><td>${whyOf(a)}</td></tr>`).join("")}</tbody></table>
       <p class="small"><b>What to do:</b> for each account marked critical, open its review in the console, check the tighter rules it proposes against what the service needs, and propose them as a change. A different person approves each change before it is applied. Nothing in this document has been changed in AWS.</p></div>`; }).join("");
     let box = $("cardPrint");
@@ -5200,7 +5204,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   $("mOwnPack").addEventListener("click", ownerPack);
   function drawFocus(A, F = FOCUS) {
     CUR = F;
-    if (F === OWN) PACK_A = A;
+    if (F === OWN) { PACK_A = A; PACK_RANGE = $("mRange").selectedOptions[0].textContent; }
     const {spendKnown, items} = focusItems(A);
     for (const b of $(F.id + "Lens").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.lens === F.lens));
     const what = spendKnown ? "monthly spend" : "network interfaces (spend not known)";
@@ -5332,6 +5336,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const A = [...M.accounts].sort((a, b) => score(b) - score(a) || b.over_now - a.over_now);
     $("mNote").textContent = A.length ? `${A.length} account${A.length === 1 ? "" : "s"} read` : "";
     if (!A.length) {
+      PACK_A = null;
       for (const id of ["mFocus", "mFocusList", "mOwn", "mOwnList", "mOwnerRisk", "mTiles", "mHeat", "mOwner", "mOverTime", "mHighTime", "mExposure", "mLetIn", "mTop", "mBlind"]) $(id).innerHTML = "";
       $("mTiles").innerHTML = noFlowLogs(M.no_flow_logs_read || 0);
       $("tab-macro").classList.add("nodata");
