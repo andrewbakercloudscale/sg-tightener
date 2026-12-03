@@ -855,8 +855,8 @@ hygiene) to AWS Security Hub in the region it is in, in the AWS Security Finding
 account's own default product. Each finding has a stable id, so sending again updates it rather than
 adding a copy, and a finding sent before that is no longer found is archived (`RESOLVED`). What was
 sent is kept in `~/.sg-tightener/review/<account>.securityhub.json` (`--securityhub-state` for
-`sg_ou_report`). When a send fails or Security Hub refuses findings, what was sent before is kept
-for them, so an archive that did not get through is sent again next time. Security Hub must be enabled
+`sg_ou_report`). Findings that a failed send did not deliver, or that Security Hub refused, keep what was
+sent before, so an archive that did not get through is sent again next time. Security Hub must be enabled
 in that region, and the caller needs `securityhub:BatchImportFindings`. From there, Security Hub's own
 rules, EventBridge and integrations route them to tickets or a SIEM.
 

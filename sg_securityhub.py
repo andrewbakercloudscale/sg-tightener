@@ -150,17 +150,17 @@ def plan(findings: list[dict], state: dict, scope: str, now: str | None = None) 
     return list(current.values()) + gone
 
 
-def keep_unsent(state: dict, scope: str, before: dict, refused=None) -> None:
-    """After a send that raised (`refused` None) or had findings refused (their Ids): keep what `scope` held for
-    them before `plan`, so a finding that may still be ACTIVE in Security Hub is archived on a later run. Sending
-    one again that did arrive is harmless: its Id is stable. A raise puts back `before` as it was, so a region
-    that fails on every run neither grows its state nor later archives findings it never sent; a new finding in
-    a batch that did arrive, and is gone by the next good run, stays ACTIVE."""
-    if refused is None:
-        state["securityhub"][scope] = dict(before)
-        return
-    keep = {fid: before[fid] for fid in refused if fid in before}
-    state["securityhub"][scope] = {**keep, **state["securityhub"].get(scope, {})}
+def keep_unsent(state: dict, scope: str, before: dict, unsent) -> None:
+    """After a send, for the Ids that did not arrive (refused, or never sent): put back what `scope` held for each
+    before `plan`, or nothing if it held none. So a finding that may still be ACTIVE in Security Hub is archived on
+    a later run, one that never arrived is never archived, and what did arrive keeps its new state. When nothing
+    arrived, `scope` is just as it was before."""
+    sent = state["securityhub"].setdefault(scope, {})
+    for fid in unsent:
+        if fid in before:
+            sent[fid] = before[fid]
+        else:
+            sent.pop(fid, None)
 
 
 def _slim(f: dict) -> dict:
@@ -171,19 +171,27 @@ def _slim(f: dict) -> dict:
 
 
 def send(session, region: str, findings: list[dict]) -> dict:
-    """BatchImportFindings in batches of 100: {"sent", "failed", "errors", "refused"} (every refused Id)."""
-    out = {"sent": 0, "failed": 0, "errors": [], "refused": []}
+    """BatchImportFindings in batches of 100: {"sent", "failed", "errors", "unsent"} (every Id refused, or not sent
+    because a batch raised: it and the batches after it are not sent, the ones before it did arrive)."""
+    out = {"sent": 0, "failed": 0, "errors": [], "unsent": []}
     if not findings:
         return out
     hub = session.client("securityhub", region_name=region)
     for i in range(0, len(findings), BATCH):
         part = findings[i: i + BATCH]
-        res = hub.batch_import_findings(Findings=part)
+        try:
+            res = hub.batch_import_findings(Findings=part)
+        except Exception as exc:  # noqa: BLE001 - keep what the batches before it sent
+            rest = findings[i:]
+            out["failed"] += len(rest)
+            out["errors"].append(f"{region}: {len(rest)} not sent: {exc}")
+            out["unsent"] += [f["Id"] for f in rest]
+            return out
         out["sent"] += int(res.get("SuccessCount", 0))
         out["failed"] += int(res.get("FailedCount", 0))
         out["errors"] += [f"{x.get('Id', '')}: {x.get('ErrorCode', '')} {x.get('ErrorMessage', '')}".strip()
                           for x in res.get("FailedFindings") or []][:10]
-        out["refused"] += [x.get("Id", "") for x in res.get("FailedFindings") or []]
+        out["unsent"] += [x.get("Id", "") for x in res.get("FailedFindings") or []]
     return out
 
 

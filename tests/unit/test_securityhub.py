@@ -81,12 +81,16 @@ HUB_ACCT, HUB_REGION = "111122223333", "eu-west-1"
 
 class _Hub:
     """batch_import_findings answering from a script, one entry per call: "ok", "raise", "refuse" (every finding
-    in FailedFindings) or "refuse-active" (only the ACTIVE ones). Records what each call was sent."""
+    in FailedFindings) or "refuse-active" (only the ACTIVE ones); "no-client" makes the next client() raise.
+    Records what each call was sent."""
 
     def __init__(self, script):
         self.script, self.calls = list(script), []
 
     def client(self, name, region_name=None):
+        if self.script and self.script[0] == "no-client":
+            self.script.pop(0)
+            raise RuntimeError("could not connect")
         return self
 
     def batch_import_findings(self, Findings):
@@ -115,7 +119,7 @@ def _ou_send(rows, script, path):
     return h, res
 
 
-@pytest.mark.parametrize("failure", ["raise", "refuse"])
+@pytest.mark.parametrize("failure", ["raise", "refuse", "no-client"])
 def test_ou_report_archives_later_what_a_failed_send_did_not(failure, tmp_path):
     path = str(tmp_path / "s.json")
     _ou_send([_ou_row(22)], ["ok"], path)
@@ -130,9 +134,10 @@ def test_ou_report_keeps_an_archive_in_a_batch_that_failed_after_one_that_arrive
     path = str(tmp_path / "s.json")
     first, _ = _ou_send([_ou_row(80)], ["ok"], path)
     (port80,) = [fid for fid, _ in _sent(first)]
-    _ou_send([_ou_row(22)], ["ok", "raise"], path)  # port 22 arrives, then port 80's archive fails
-    again, _ = _ou_send([_ou_row(22)], [], path)
-    assert (port80, "ARCHIVED") in _sent(again)
+    second, _ = _ou_send([_ou_row(22)], ["ok", "raise"], path)  # port 22 arrives, then port 80's archive fails
+    (port22,) = [fid for fid, _ in _sent(second)]
+    again, _ = _ou_send([], [], path)  # port 22 is gone too
+    assert _sent(again) == sorted([(port22, "ARCHIVED"), (port80, "ARCHIVED")])
 
 
 def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
@@ -154,6 +159,13 @@ def test_a_region_that_fails_every_run_does_not_archive_what_it_never_sent(tmp_p
     assert later.calls == [], "nothing arrived, so there is nothing to archive"
 
 
+def test_a_new_finding_that_was_refused_is_not_archived_later(tmp_path):
+    path = str(tmp_path / "s.json")
+    _ou_send([_ou_row(22)], ["refuse"], path)
+    later, _ = _ou_send([], ["ok"], path)
+    assert later.calls == [], "it never arrived, so there is nothing to archive"
+
+
 def test_push_hub_archives_later_what_security_hub_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(sg_review, "_dir", lambda: tmp_path)
     a = hub.to_asff(HUB_ACCT, HUB_REGION, "a", "high", "A", "a", generator="g", now=NOW)
@@ -165,14 +177,15 @@ def test_push_hub_archives_later_what_security_hub_refused(tmp_path, monkeypatch
     assert again.calls == [[(a["Id"], "ARCHIVED")]]
 
 
-def test_push_hub_keeps_what_other_regions_sent_when_one_raises(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["raise", "no-client"])
+def test_push_hub_keeps_what_other_regions_sent_when_one_raises(failure, tmp_path, monkeypatch):
     monkeypatch.setattr(sg_review, "_dir", lambda: tmp_path)
     a = hub.to_asff(HUB_ACCT, "eu-west-1", "a", "high", "A", "a", generator="g", now=NOW)
     c = hub.to_asff(HUB_ACCT, "us-east-1", "c", "high", "C", "c", generator="g", now=NOW)
     sg_review.push_hub(_Hub(["ok", "ok"]), HUB_ACCT, [a, c])
     b = hub.to_asff(HUB_ACCT, "eu-west-1", "b", "high", "B", "b", generator="g", now=NOW)
     # a is gone and b is new in eu-west-1 (sent first); c is gone, and us-east-1 raises
-    res = sg_review.push_hub(_Hub(["ok", "raise"]), HUB_ACCT, [b])
+    res = sg_review.push_hub(_Hub(["ok", failure]), HUB_ACCT, [b])
     assert res["sent"] == 2 and res["failed"] == 1 and "us-east-1" in res["errors"][0]
     again = _Hub([])
     sg_review.push_hub(again, HUB_ACCT, [])  # b gone too
