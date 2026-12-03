@@ -532,9 +532,12 @@ def _rule(perm: dict) -> dict:
     proto = str(perm.get("IpProtocol", "-1"))
     proto = {"tcp": "6", "udp": "17", "icmp": "1", "icmpv6": "58"}.get(proto, proto)
     lo, hi = perm.get("FromPort"), perm.get("ToPort")
+    # AWS's own type and code: "from" and "to" below hold 0-65535 both for all ICMP and for type 0 with any code
+    icmp = {"icmp": [int(-1 if v is None else v) for v in (lo, hi)]} if proto in ("1", "58") else {}
     if proto == "-1" or lo in (None, -1):
         lo, hi = 0, 65535
     return {
+        **icmp,
         "proto": proto,
         "from": int(lo),
         "to": int(hi if hi not in (None, -1) else 65535),
@@ -789,6 +792,20 @@ def _perm_entries(perms) -> list[list]:
     return out
 
 
+def _perm_icmp(perms) -> dict:
+    """{"proto|from|to|range": [[type, code], ...]} for the ICMP entries in CloudTrail's ipPermissions, one pair
+    an entry: the type and code as the call gave them. The entries themselves hold 0-65535 both for all ICMP
+    and for type 0 with any code, and one call can open both to one range."""
+    out = {}
+    for p in _items(perms):
+        r = _rule({"IpProtocol": p.get("ipProtocol"), "FromPort": p.get("fromPort"), "ToPort": p.get("toPort")})
+        if "icmp" in r:
+            for x in [*_items(p.get("ipRanges")), *_items(p.get("ipv6Ranges"))]:
+                if x.get("cidrIp") or x.get("cidrIpv6"):
+                    out.setdefault(f"{r['proto']}|{r['from']}|{r['to']}|{x.get('cidrIp') or x.get('cidrIpv6')}", []).append(r["icmp"])
+    return out
+
+
 def _perm_entries6(perms) -> list[list]:
     """[proto, from, to, range] for each IPv6 range in CloudTrail's ipPermissions (kept apart from the IPv4
     entries the rule history works back through)."""
@@ -850,6 +867,9 @@ def parse_event(ev: dict) -> dict | None:
         out["unknown"] = True  # revoked by rule id: which range it was is not in the event
     out["added" if name == "AuthorizeSecurityGroupIngress" else "removed"] = entries
     out["added6" if name == "AuthorizeSecurityGroupIngress" else "removed6"] = _perm_entries6(req.get("ipPermissions"))
+    icmp = _perm_icmp(req.get("ipPermissions"))
+    if icmp and name == "AuthorizeSecurityGroupIngress":  # read back only for what a call opened
+        out["icmp"] = icmp
     return out if out["group"] else None
 
 
@@ -869,6 +889,7 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                 continue
             entries = [(*e, "") for e in ev.get("added") or []] + [(*e, "") for e in ev.get("added6") or []]
             entries += [tuple(e) for e in ev.get("set") or []]
+            icmp = {k: list(v) for k, v in (ev.get("icmp") or {}).items()}  # each entry takes the next of its own
             for proto, lo, hi, cidr, rule_id in entries:
                 if str(cidr).startswith("pl-"):
                     continue
@@ -876,7 +897,8 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                     net = ipaddress.ip_network(cidr, strict=False)
                 except ValueError:
                     continue
-                rule = {"proto": str(proto), "from": lo, "to": hi}
+                rule = {"proto": str(proto), "from": lo, "to": hi,
+                        "icmp": (icmp.get(f"{proto}|{lo}|{hi}|{cidr}") or [None]).pop(0)}  # as the call that opened it gave them
                 pc = rule_port_class(rule)
                 risky = pc["risky"] or pc["cls"] == "all"
                 if net.prefixlen == 0:
@@ -890,11 +912,10 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                 gid = ev["group"]
                 gname = (groups.get(gid) or {}).get("name") or gid
                 ports = ports_label(rule)
-                cli = db_exec(f"aws ec2 revoke-security-group-ingress --region {region} --group-id {gid} "
-                              f"--security-group-rule-ids {rule_id}" if rule_id else
-                              f"aws ec2 revoke-security-group-ingress --region {region} --group-id {gid} "
-                              f"--ip-permissions '{_perm_arg(str(proto), lo, hi, cidr)}'",
-                              f"sg_review: {ports} opened to {cidr} by {ev.get('who') or 'unknown'}")  # fmt: skip
+                why = f"sg_review: {ports} opened to {cidr} by {ev.get('who') or 'unknown'}"
+                cli = (db_exec(f"aws ec2 revoke-security-group-ingress --region {region} --group-id {gid} "
+                               f"--security-group-rule-ids {rule_id}", why) if rule_id else
+                       _revoke_cli(region, gid, rule, cidr, reason=why))  # fmt: skip
                 still = any(cidr in (r.get("cidrs") or []) + (r.get("cidrs6") or []) and r["from"] <= lo <= r["to"]
                             for r in (groups.get(gid) or {}).get("rules") or [])  # fmt: skip
                 if not still:
@@ -3589,9 +3610,26 @@ def _pt_item(area, key, sev, label, title, reason, action, region, name, cli="",
             "kind": "posture", "area": area}  # fmt: skip
 
 
-def _perm_arg(proto: str, lo: int, hi: int, cidr: str = "", ref: str = "") -> str:
+def _icmp_type_code(rule: dict) -> tuple:
+    """AWS's own type and code for an ICMP rule (-1 is any): a revoke that names another pair removes nothing."""
+    if rule.get("icmp"):
+        return tuple(rule["icmp"])
+    lo, hi = rule["from"], rule["to"]
+    # shortcut: a rule without "icmp" from a read or a rule history saved by an older version holds 0-65535 both
+    # for all ICMP and for type 0 with any code, and is taken as all ICMP: reading the account again gives it the
+    # key. A stale reference has no key either, but holds AWS's own values, -1 and all, so it is exact here.
+    if lo in (None, -1) or (lo, hi) == (0, 65535):
+        return -1, -1
+    return lo, -1 if hi in (None, 65535) else hi
+
+
+def _perm_arg(proto: str, lo: int, hi: int, cidr: str = "", ref: str = "", icmp: tuple = (-1, -1)) -> str:
+    """``icmp`` is the type and code of an existing ICMP rule; a rule fitted to flow logs, which do not record
+    them, is left at all ICMP."""
     p = {"6": "tcp", "17": "udp", "1": "icmp", "58": "icmpv6"}.get(str(proto), str(proto))
-    ports = "" if p == "-1" else f",FromPort={lo if p in ('tcp', 'udp') else -1},ToPort={hi if p in ('tcp', 'udp') else -1}"
+    if p not in ("tcp", "udp"):
+        lo, hi = icmp if p in ("icmp", "icmpv6") else (-1, -1)
+    ports = "" if p == "-1" else f",FromPort={lo},ToPort={hi}"
     if ref:
         src = f",UserIdGroupPairs=[{{GroupId={ref}}}]"
     elif ":" in cidr:
@@ -3613,7 +3651,7 @@ def _revoke_cli(region: str, gid: str, rule: dict, cidr: str = "", ref: str = ""
     verb = "revoke-security-group-egress" if egress else "revoke-security-group-ingress"
     src = cidr or ref or "?"
     return db_exec(f"aws ec2 {verb} --region {region} --group-id {gid} "
-                   f"--ip-permissions '{_perm_arg(rule['proto'], rule['from'], rule['to'], cidr, ref)}'",
+                   f"--ip-permissions '{_perm_arg(rule['proto'], rule['from'], rule['to'], cidr, ref, _icmp_type_code(rule))}'",
                    reason or f"sg_review: remove {ports_label(rule)} {'to' if egress else 'from'} {src}")  # fmt: skip
 
 
@@ -5862,7 +5900,7 @@ def egress_summary(doc: dict, names: list | None = None, top: int | None = EGRES
                        "datacentre": "medium" if wide else "low", "account": "low"}[cls]  # fmt: skip
                 allow_all = str(r["proto"]) == "-1" and dest in ("0.0.0.0/0", "::/0")  # the rule AWS puts on every new group
                 rows.append({"region": region, "group": gid, "gname": g.get("name") or gid, "vpc": g.get("vpc", ""), "allow_all": allow_all,
-                             "proto": str(r["proto"]), "from": r.get("from"), "to": r.get("to"), "ports": ports_label(r), "dest": dest, "cls": cls, "name": name,
+                             "proto": str(r["proto"]), "from": r.get("from"), "to": r.get("to"), "icmp": r.get("icmp"), "ports": ports_label(r), "dest": dest, "cls": cls, "name": name,
                              "addrs": addrs, "nports": ports, "accounts": list(accts)[:6], "wide": wide, "sev": sev,
                              "enis": len(used), "kinds": kinds, "note": note,
                              "db": any(e.get("kind") == "RDS database" for e in used)})  # fmt: skip
@@ -5995,7 +6033,7 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
         ref = r["dest"] if r["dest"].startswith("sg-") else ""
         cidr = r["dest"] if "/" in r["dest"] else ""
         revoke = (_revoke_cli(r["region"], r["group"], {"proto": r["proto"], "from": lo if lo is not None else -1,
-                                                        "to": hi if hi is not None else -1}, cidr, ref, egress=True,
+                                                        "to": hi if hi is not None else -1, "icmp": r.get("icmp")}, cidr, ref, egress=True,
                               reason="sg_review: outbound narrowed to what is used")
                   if (cidr or ref) else "")  # fmt: skip
         add = [db_exec(f"aws ec2 authorize-security-group-egress --region {r['region']} --group-id {r['group']} "

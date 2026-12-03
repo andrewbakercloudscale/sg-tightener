@@ -512,7 +512,10 @@ def _free_rule_number(entries: list) -> int | None:
 def apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     """Carry out an approved block: each subnet's network ACL gets an inbound deny for the source, numbered
     ahead of its allows. An ACL that already denies it is left alone; one shared by several subnets is changed
-    once. The ACL entries can be deleted in AWS to undo it (each one is in the audit trail)."""
+    once. The ACL entries can be deleted in AWS to undo it (each one is in the audit trail, recorded as it is
+    added: a later ACL's create may fail, and the earlier entries are in AWS by then). An entry whose record
+    could not be written is noted by the next apply that reaches its ACL; until one does, the entry stays in
+    AWS with only the request itself on record."""
     r = store._request(rid)
     if r.get("kind") != "block":
         raise RemediateError(f"request #{rid} is not a block")
@@ -525,26 +528,40 @@ def apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> 
         raise RemediateError(f"no network ACL found for {', '.join(b['subnets'])}: the subnets may be gone")
     v6 = ":" in b["cidr"]
     done, skipped = [], []
+
+    def record(action: str, aid: str, n: int, subs: list) -> None:
+        # "undo" only for an entry this request is known to have added: one that was found may be someone else's
+        with store:
+            store.audit(actor, "apply", action, account, region, aid,
+                        {"request": rid, "cidr": b["cidr"], "rule": n, "subnets": subs,
+                         "undo" if action == "nacl-deny-added" else "remove":
+                             f"aws ec2 delete-network-acl-entry --network-acl-id {aid} --rule-number {n} --ingress --region {region}"},
+                        f"request #{rid}: {r['reason']}", r["ticket"])  # fmt: skip
+
     for acl in acls:
         aid, entries = acl["NetworkAclId"], acl.get("Entries") or []
-        if any(not e.get("Egress") and e.get("RuleAction") == "deny" and (e.get("Ipv6CidrBlock") if v6 else e.get("CidrBlock")) == b["cidr"]
-               for e in entries):  # fmt: skip
+        subs = sorted(a["SubnetId"] for a in acl.get("Associations") or [] if a.get("SubnetId") in b["subnets"])
+        held = next((e for e in entries if not e.get("Egress") and e.get("RuleAction") == "deny"
+                     and (e.get("Ipv6CidrBlock") if v6 else e.get("CidrBlock")) == b["cidr"]), None)  # fmt: skip
+        if held:
             skipped.append(f"{aid}: already denies {b['cidr']}")
+            # Not on record for this request: an earlier apply added it and failed before it could say so, or
+            # the deny was there before. Noted, so the trail has its rule number and the command to remove it.
+            if not any(e["action"] in ("nacl-deny-added", "nacl-deny-found") and e["detail"].get("request") == rid
+                       for e in store.log(account=account, region=region, group_id=aid)):  # fmt: skip
+                record("nacl-deny-found", aid, held["RuleNumber"], subs)
             continue
         n = _free_rule_number(entries)
         if n is None:
             skipped.append(f"{aid}: no free rule number ahead of its allows; renumber its entries first")
             continue
+        # The create comes first, outside any transaction: the write lock is not held across an AWS call, and a
+        # connection lost during one cannot lose the record with it.
         ec2.create_network_acl_entry(NetworkAclId=aid, RuleNumber=n, Protocol="-1", RuleAction="deny", Egress=False,
                                      **({"Ipv6CidrBlock": b["cidr"]} if v6 else {"CidrBlock": b["cidr"]}))  # fmt: skip
-        subs = sorted(a["SubnetId"] for a in acl.get("Associations") or [] if a.get("SubnetId") in b["subnets"])
+        record("nacl-deny-added", aid, n, subs)
         done.append({"acl": aid, "rule": n, "subnets": subs})
     with store:
-        for d in done:
-            store.audit(actor, "apply", "nacl-deny-added", account, region, d["acl"],
-                        {"request": rid, "cidr": b["cidr"], "rule": d["rule"], "subnets": d["subnets"],
-                         "undo": f"aws ec2 delete-network-acl-entry --network-acl-id {d['acl']} --rule-number {d['rule']} --ingress --region {region}"},
-                        f"request #{rid}: {r['reason']}", r["ticket"])  # fmt: skip
         if done or not skipped or all("already denies" in s for s in skipped):
             store.db.execute("UPDATE requests SET status = 'applied', applied_at = ? WHERE id = ?", (sg_db._now(), rid))
     return {"cidr": b["cidr"], "added": done, "skipped": skipped}

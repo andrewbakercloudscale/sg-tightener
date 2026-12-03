@@ -1388,6 +1388,60 @@ def test_how_the_internet_reaches_an_interface_igw_tgw_or_nat():
     assert sg_flows._route_via({"GatewayId": "igw-1"}) == "igw"
 
 
+# ------------------------------------------------------------------------- revoke commands for ICMP rules
+def _held_and_revoked(perm: dict, egress: bool = False, via_snapshot=lambda r: r) -> tuple:
+    """(the rule AWS holds, the rule the printed revoke command names), both as sg_db reads them."""
+    import shlex
+
+    import sg_db
+
+    perm = {**perm, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    line = sg_review._revoke_cli("eu-west-1", "sg-1", via_snapshot(sg_review._rule(perm)), "0.0.0.0/0", egress=egress)
+    argv = shlex.split(line)
+    cmd = sg_db.parse_command(argv[argv.index("--") + 1:])
+    assert cmd["verb"] == "revoke" and cmd["direction"] == ("out" if egress else "in")
+    return list(sg_db.rules_from_permissions([perm], cmd["direction"])), list(sg_db.rules_from_permissions(cmd["perms"], cmd["direction"]))
+
+
+ICMP_RULES = [("icmp", 8, -1), ("icmp", 3, 4), ("icmp", 8, 0), ("icmp", -1, -1), ("icmp", 0, -1), ("icmp", 0, 0),
+              ("1", 8, -1), ("icmpv6", 128, -1), ("58", 128, 0), ("icmpv6", -1, -1)]  # fmt: skip
+
+
+@pytest.mark.parametrize("egress", [False, True], ids=["ingress", "egress"])
+@pytest.mark.parametrize("proto,kind,code", ICMP_RULES, ids=[f"{p}-{t}-{c}" for p, t, c in ICMP_RULES])
+def test_the_revoke_command_for_an_icmp_rule_names_the_rule_aws_holds(proto, kind, code, egress):
+    held, revoked = _held_and_revoked({"IpProtocol": proto, "FromPort": kind, "ToPort": code}, egress)
+    assert revoked == held, "a revoke that names another type or code removes nothing"
+
+
+@pytest.mark.parametrize("perm", [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22}, {"IpProtocol": "udp", "FromPort": 0, "ToPort": 65535},
+                                  {"IpProtocol": "47"}, {"IpProtocol": "-1"}], ids=["tcp", "udp-all", "gre", "all"])  # fmt: skip
+def test_the_revoke_command_for_other_protocols_names_the_rule_aws_holds(perm):
+    held, revoked = _held_and_revoked(perm)
+    assert revoked == held
+
+
+@pytest.mark.parametrize("proto,kind,code", [("icmp", 8, -1), ("icmp", 3, 4), ("icmp", -1, -1), ("icmpv6", 128, 0)])
+def test_a_read_saved_before_rules_kept_the_icmp_type_still_gets_a_revoke_that_matches(proto, kind, code):
+    old = lambda r: {k: v for k, v in r.items() if k != "icmp"}  # noqa: E731 - a rule as an older version saved it
+    held, revoked = _held_and_revoked({"IpProtocol": proto, "FromPort": kind, "ToPort": code}, via_snapshot=old)
+    assert revoked == held
+
+
+def test_a_read_saved_before_cannot_tell_type_0_with_any_code_from_all_icmp_and_names_all_icmp():
+    # the known limit: such a rule is saved as 0-65535 either way. All ICMP is the common one, and through
+    # sg_db.py exec a revoke that names a rule the group does not hold removes nothing
+    old = lambda r: {k: v for k, v in r.items() if k != "icmp"}  # noqa: E731
+    held, revoked = _held_and_revoked({"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1}, via_snapshot=old)
+    assert held == [("in", "icmp", 0, -1, "0.0.0.0/0")] and revoked == [("in", "icmp", -1, -1, "0.0.0.0/0")]
+
+
+def test_an_authorize_built_from_flow_logs_keeps_all_icmp():
+    # flow logs carry no ICMP type: the port they give is not one, so the fitted rule stays all ICMP
+    assert sg_review._perm_arg("1", 0, 0, "198.51.100.0/24") == "IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=198.51.100.0/24}]"
+    assert sg_review._perm_arg("6", 443, 443, "198.51.100.0/24") == "IpProtocol=tcp,FromPort=443,ToPort=443,IpRanges=[{CidrIp=198.51.100.0/24}]"
+
+
 def test_common_issues_are_recognised_from_who_and_where():
     enis = {"eni-c": {"desc": "ElastiCache s-afs1-x-prd-cache-001"}, "eni-v": {"svc": "com.amazonaws.elasticache.serverless.af-south-1.vpce-svc-1"}}
     assert sg_flows.refused_hint("10.1.1.2", {"targets": {("eni-v", "6", 6380, "10.0.0.6"): 9}}, enis, {"cat": "internal"}) == "valkey-6380"

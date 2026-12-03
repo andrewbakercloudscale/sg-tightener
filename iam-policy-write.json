@@ -5,6 +5,7 @@
       "Sid": "DescribeBeforeWrite",
       "Effect": "Allow",
       "Action": [
+        "ec2:DescribeNetworkAcls",
         "ec2:DescribeSecurityGroupRules",
         "ec2:DescribeSecurityGroups",
         "sts:GetCallerIdentity"
@@ -60,6 +61,19 @@
         "arn:aws:ec2:REGION:ACCOUNT_ID:network-interface/*",
         "arn:aws:ec2:REGION:ACCOUNT_ID:security-group/*"
       ],
+      "Condition": {
+        "ArnEquals": {
+          "ec2:Vpc": "arn:aws:ec2:REGION:ACCOUNT_ID:vpc/VPC_ID"
+        }
+      }
+    },
+    {
+      "Sid": "BlockAtNetworkAclsInOneVpc",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateNetworkAclEntry"
+      ],
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:network-acl/*",
       "Condition": {
         "ArnEquals": {
           "ec2:Vpc": "arn:aws:ec2:REGION:ACCOUNT_ID:vpc/VPC_ID"

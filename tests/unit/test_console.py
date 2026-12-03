@@ -156,6 +156,26 @@ def test_propose_then_a_different_person_approves_through_the_api(console):
     assert acts.index("request-approved") < acts.index("request-proposed"), "newest first"
 
 
+@pytest.mark.parametrize("rid", [0, "0"])  # the page sends a number; a string id is read the same way
+def test_request_zero_is_refused_by_every_endpoint_that_takes_a_request(console, rid):
+    p, t = console["port"], console["targets"]
+    change = {"group": GID, "op": "add", "rule": {"direction": "in", "proto": "tcp", "from": 8443, "to": 8443,
+                                                  "source": "10.1.0.0/24", "description": "admin"}}
+    real = _req(p, "POST", "/api/propose", {"account": ACCOUNT, "region": REGION, "reason": "admin port",
+                                            "changes": [change]})[1]["id"]  # fmt: skip
+    before = len(_req(p, "GET", "/api/audit")[1])
+    calls = [("/api/decide", {"action": "cancel"})]  # as alice, who proposed it
+    calls += [("/api/decide", {"action": "approve"}), ("/api/decide", {"action": "reject", "note": "no"}),
+              ("/api/block-apply", {}), ("/api/merge-apply", {}), ("/api/asset-apply", {})]  # fmt: skip
+    for path, body in calls:
+        status, err, _ = _req(p, "POST", path, {"id": rid, **body})
+        assert status == 409 and "no change request #0" in err["error"], (path, body, status, err)
+        t.actor = "arn:aws:sts::111122223333:assumed-role/Admin/bob"  # everything after the cancel as someone else
+    assert [(r["id"], r["status"]) for r in _req(p, "GET", "/api/requests")[1]] == [(real, "pending")]
+    assert _req(p, "GET", f"/api/drift?account={ACCOUNT}&region={REGION}")[1] == []
+    assert len(_req(p, "GET", "/api/audit")[1]) == before
+
+
 def test_bad_input_is_a_400_not_a_traceback(console):
     p = console["port"]
     assert _req(p, "POST", "/api/propose", {"account": ACCOUNT, "region": REGION, "reason": "x",
