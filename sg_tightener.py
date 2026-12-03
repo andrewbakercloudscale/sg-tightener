@@ -32,7 +32,8 @@ the CloudToRepo project: https://cloudtorepo.com
 
 Usage:
   sg_tightener.py analyse  --region <r> [--days 90] [--out approved.json]
-                           [--log-group <name> | --s3-bucket <b> --s3-prefix <p>]
+                           [--log-group <name> | --s3-bucket <b> --s3-prefix <p>
+                            [--allow-unreadable <n>]]
   sg_tightener.py plan     --region <r> --approved approved.json
                            [--max-rules 60] [--tolerance 0.30]
                            [--prefix-threshold 24] [--out plan.json]
@@ -884,6 +885,8 @@ class AnalyseConfig:
     # When set, the window is this many hours and ``days`` is ignored.
     hours: int | None = None
     traffic: str | None = None  # "ACCEPT" | "REJECT" | "ALL"; default from accepted_only
+    allow_unreadable: int = 0  # S3 objects the read may go on without; their keys land in unread_objects
+    unread_objects: list[str] = dataclasses.field(default_factory=list)
 
     def window(self, now: dt.datetime | None = None) -> tuple[dt.datetime, dt.datetime]:
         end = now or dt.datetime.now(dt.timezone.utc)
@@ -1223,6 +1226,8 @@ def iter_s3_flow_log_lines(
     prefix: str | None,
     start: dt.datetime,
     end: dt.datetime,
+    allow_unreadable: int = 0,
+    unread: list[str] | None = None,
 ) -> Iterator[tuple[dict, list[str]]]:
     """Yield (object summary, lines) for every flow-log object in the window.
 
@@ -1233,11 +1238,15 @@ def iter_s3_flow_log_lines(
     raised after the last one, naming how many and the first, so nobody acts on
     a partial view. A Parquet object raises RuntimeError at once: its flows are
     not read here at all.
+
+    ``allow_unreadable`` is the caller's explicit say-so to go on with up to
+    that many objects unread (never a Parquet one). Their keys are then added
+    to ``unread``, for the caller to record beside whatever it writes.
     """
     prefix = (prefix or "").rstrip("/")
     total = 0
-    failed = 0
-    first = why = ""
+    failed: list[str] = []
+    why = ""
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
@@ -1254,9 +1263,9 @@ def iter_s3_flow_log_lines(
                     raise ValueError("it holds NUL bytes, so it is not flow-log text")
                 lines = [] if parquet else body.decode("utf-8").splitlines()  # strict: binary is an error, not lines to skip
             except Exception as exc:  # noqa: BLE001 — broad on purpose, see docstring
-                failed += 1
-                if not first:
-                    first, why = obj["Key"], str(exc) or type(exc).__name__
+                if not failed:
+                    why = str(exc) or type(exc).__name__
+                failed.append(obj["Key"])
                 LOG.warning("failed to read s3://%s/%s: %s", bucket, obj["Key"], exc)
                 continue
             if parquet:  # read as text it gave junk lines and no flows, which looked like no traffic
@@ -1265,14 +1274,20 @@ def iter_s3_flow_log_lines(
                     f"A Parquet flow log {PARQUET_READ_BY}. An --s3-prefix that leaves it out leaves out the traffic it logged."
                 )
             yield obj, lines
-    if failed:
+    if len(failed) > allow_unreadable:
         raise RuntimeError(
-            f"{failed} of {total} S3 flow-log objects could not be read, the first "
-            f"s3://{bucket}/{first} ({why}): refusing to act on a partial view. Check IAM, "
+            f"{len(failed)} of {total} S3 flow-log objects could not be read, the first "
+            f"s3://{bucket}/{failed[0]} ({why}): refusing to act on a partial view. Check IAM, "
             "KMS and bucket policies, and replace any damaged object: removing a flow-log object "
             "removes the traffic it logged from the evidence. If it is not a flow log at all, give "
             "an --s3-prefix that leaves it out and no flow log with it."
+            + (f" (--allow-unreadable {allow_unreadable} allows fewer.)" if allow_unreadable else "")
         )
+    if failed:
+        LOG.warning("going on without %d of %d S3 flow-log objects (--allow-unreadable %d): a source seen only "
+                    "in them will look unused", len(failed), total, allow_unreadable)
+        if unread is not None:
+            unread.extend(failed)
 
 
 def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
@@ -1281,7 +1296,8 @@ def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
     s3 = _client("s3", cfg.region)
     start, end = cfg.window()
     ips: set[str] = set()
-    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end):
+    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
+                                              cfg.allow_unreadable, cfg.unread_objects):
         ips |= ips_from_flow_log_lines(lines, fields, cfg.accepted_only)
     return sorted(ips)
 
@@ -1296,7 +1312,8 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
     start, end = cfg.window()
     wanted_action = "ACCEPT" if cfg.accepted_only else "REJECT"
     flows = []
-    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end):
+    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
+                                              cfg.allow_unreadable, cfg.unread_objects):
         for r in flow_records(lines, fields):
             if r["action"] != wanted_action or r["direction"] == "egress":
                 continue
@@ -1396,6 +1413,8 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     }
     if flows is not None:
         payload["flows"] = flows
+    if cfg.unread_objects:  # read with --allow-unreadable: plan and apply say so
+        payload["unread_objects"] = sorted(cfg.unread_objects)
     with open(cfg.out_path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, indent=2)
     LOG.info("wrote %d observed IPs (%d flows) to %s", len(payload["ips"]),
@@ -1674,6 +1693,16 @@ def _attribute_flows(
         "sender_side_records_ignored": sender_side,
     }
     return by_group, everywhere, report
+
+
+def warn_unread(doc: dict, what: str) -> list[str]:
+    """The S3 flow-log objects ``doc`` (an approved.json or a plan) was built without, said out loud."""
+    unread = doc.get("unread_objects") or []
+    if unread:
+        LOG.warning("%s was built without %d S3 flow-log object(s) that could not be read (analyse "
+                    "--allow-unreadable): a source seen only in them looks unused here, and its rule may be "
+                    "narrowed away. The first: %s. See unread_objects.", what, len(unread), unread[0])
+    return unread
 
 
 def groups_outside_flow_log_coverage(
@@ -2126,9 +2155,12 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
             "rule, not per group). Re-run analyse with this version for a "
             "per-group plan.", approved.get("schema", "no schema"),
         )
-        return build_plan(sgs, approved["ips"], region=region, skip=skip, **kw)
+        plan = build_plan(sgs, approved["ips"], region=region, skip=skip, **kw)
+        plan["unread_objects"] = warn_unread(approved, "approved.json")
+        return plan
     plan = build_plan(sgs, approved["ips"], flows=flows,
                       interfaces=interfaces, region=region, skip=skip, **kw)
+    plan["unread_objects"] = warn_unread(approved, "approved.json")
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "
@@ -2432,6 +2464,12 @@ def revert_from_manifest(manifest_path: str, *, allow_modified: bool = False, to
 # CLI
 # --------------------------------------------------------------------------- #
 
+def _count(text: str) -> int:
+    if not text.isdecimal():  # no sign, no fraction
+        raise argparse.ArgumentTypeError("must be a whole number, 0 or more")
+    return int(text)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sg_tightener.py", description=__doc__.splitlines()[0])
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -2443,6 +2481,9 @@ def _build_parser() -> argparse.ArgumentParser:
     a.add_argument("--log-group", help="CloudWatch Logs group containing VPC flow logs")
     a.add_argument("--s3-bucket", help="S3 bucket containing VPC flow logs")
     a.add_argument("--s3-prefix", help="S3 prefix under --s3-bucket")
+    a.add_argument("--allow-unreadable", type=_count, default=0, metavar="N",
+                   help="with --s3-bucket: go on when up to N objects cannot be read, and record their keys. A "
+                        "rule used only by traffic in them can then be removed (default 0: stop)")
     a.add_argument("--out", default="approved.json")
 
     pl = sub.add_parser("plan", help="emit a plan.json")
@@ -2484,6 +2525,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     use_profile(args.profile)
 
     if args.mode == "analyse":
+        if args.allow_unreadable and (args.log_group or not args.s3_bucket):  # a log group is read first
+            LOG.error("--allow-unreadable is for --s3-bucket: a log group has no objects to go on without")
+            return 2
         cfg = AnalyseConfig(
             region=args.region,
             days=args.days,
@@ -2491,6 +2535,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             s3_bucket=args.s3_bucket,
             s3_prefix=args.s3_prefix,
             out_path=args.out,
+            allow_unreadable=args.allow_unreadable,
         )
         run_analyse(cfg)
         return 0
@@ -2517,6 +2562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             plan = json.load(fh)
         check_integrity(plan, "plan", args.plan, allow_modified=args.allow_modified)
         region = resolve_apply_region(plan, args.region)
+        warn_unread(plan, "this plan")
         if not args.yes:
             _confirm(f"apply this plan in {region}")
         ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")

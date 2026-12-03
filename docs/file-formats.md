@@ -35,6 +35,7 @@ Written by `analyse`, extended by `sg_diagnose`, read by `plan`.
 | Field | Meaning |
 |---|---|
 | `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. A flow log that delivers Parquet is left out, and `[]` when only such flow logs were found: every group is held back. `null` when the flow logs could not be found (for example delivered from another account): then nothing is held back, and `plan` warns |
+| `unread_objects` | Only when `analyse` ran with `--allow-unreadable` and went on without some S3 objects: their keys. The evidence in them is missing from `ips` and `flows` |
 | `ips` | Every observed source address, IPv4 then IPv6 (the `src` values of `flows`, plus anything added by hand or by `sg_diagnose`) |
 | `flows` | One entry per distinct accepted ingress (source, destination address, destination port, protocol, logging interface). `dst` prefers `pkt-dstaddr`; `protocol` is the IANA number (`"6"` TCP, `"17"` UDP); `interface` is the `interface-id` that logged it, which ties the flow to one interface even where VPCs reuse addresses. Any of `dst`, `dstport`, `protocol`, `interface` is `null` when the record had none |
 
@@ -114,6 +115,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `attribution` | `per-group` (built from `flows`) or `per-rule` (an `approved.json` without them) |
 | `unattributed_destinations` | Per-group plans only: destinations that matched no network interface, or whose logging interface is not in the region now (deleted, or another account's); their sources were kept per rule |
 | `logged_by_missing_interface` | Per-group plans only: the `unattributed_destinations` that an interface in the region holds now, while their flows were logged by one that is not there (deleted, or another account's). The traffic may have gone to an earlier holder of the address. An asset plan (`sg_db.py asset-plan`) has the same key, for the asset's own addresses |
+| `unread_objects` | The `unread_objects` of the `approved.json` the plan was built from, `[]` when it had none (an `sg_compact` plan has no such key). `plan` and `apply` warn when it is not empty: a source seen only in those objects looks unused. An asset plan (`sg_db.py asset-plan`) and the request made from it have the same key; a request made from a plan (`sg_db.py propose`) has their number in its reason |
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |

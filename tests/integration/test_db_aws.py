@@ -196,6 +196,23 @@ def test_reject_needs_a_note_and_write_tools_refuse_while_approvals_are_on(estat
     sg_db.track(ec2, REGION, "sg_extend", strict=False)  # break-glass is never held for approval
 
 
+def test_a_request_from_a_plan_built_without_some_s3_objects_says_so_in_its_reason(estate, monkeypatch, tmp_path, caplog):
+    """A request is a list of changes with nowhere to keep the plan's unread_objects: whoever approves it reads the reason."""
+    _Who(monkeypatch)
+    plan = {"schema": "sg-tightener.plan/v1", "region": REGION, "unread_objects": ["p/bad.log.gz", "p/worse.log.gz"],
+            "groups": [{"group_id": estate.groups["api"], "authorise": [], "revoke": [
+                {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}]}  # fmt: skip
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    with caplog.at_level("WARNING"):
+        assert sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", "90 days of flow logs"]) == 0
+    (req,) = _db().requests()
+    assert req["reason"] == "90 days of flow logs [built without 2 S3 flow-log object(s) that could not be read]"
+    assert "this plan was built without 2 S3 flow-log object(s)" in caplog.text
+    with pytest.raises(SystemExit, match="a reason is required"):  # the note is not a reason
+        sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", " "])
+    assert len(_db().requests()) == 1
+
+
 def test_a_plan_becomes_one_change_request(estate, monkeypatch, tmp_path):
     ec2, api = estate.ec2, estate.groups["api"]
     _Who(monkeypatch)
@@ -208,6 +225,7 @@ def test_a_plan_becomes_one_change_request(estate, monkeypatch, tmp_path):
     assert sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", "90 days of flow logs"]) == 0
     (req,) = _db().requests()
     assert req["status"] == "approved"  # approvals are off in this test
+    assert req["reason"] == "90 days of flow logs"
     assert {(c["op"], c["rule"]["source"]) for c in req["changes"]} == {("remove", "10.0.0.0/8"), ("add", "10.4.0.0/24")}
     sg_db.main(["apply", "--region", REGION, "--yes"])
     assert ("tcp", 443, "10.4.0.0/24") in _ingress(ec2, api) and ("tcp", 443, "10.0.0.0/8") not in _ingress(ec2, api)
