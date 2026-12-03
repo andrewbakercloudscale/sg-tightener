@@ -2392,7 +2392,7 @@ def apply_plan(plan: dict, region: str, *, manifest_path: str, tool: str = "sg_t
                     manifest["groups"].append(manifest_grp)
                 _write_json(manifest_path, manifest, by)
                 ec2.authorize_security_group_ingress(GroupId=gid, IpPermissions=_clean_permissions(grp["authorise"]))
-        except Exception as exc:  # noqa: BLE001 - AWS, or what follows a call (the database): the way back is said
+        except Exception as exc:  # AWS, or what follows a call (the database): the way back is said
             raise SystemExit(
                 f"apply HALTED on {gid}: {type(exc).__name__}: {exc}\n"
                 f"Partial manifest written to {manifest_path}\n"

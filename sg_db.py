@@ -394,7 +394,7 @@ class Store:
         prev, n = GENESIS, 0
         cols = ("seq", "at", "actor", "origin", "action", "account", "region", "group_id", "detail", "reason",
                 "ticket", "prev", "hash")  # fmt: skip
-        for row in self.db.execute(f"SELECT {', '.join(cols)} FROM audit ORDER BY seq"):
+        for row in self.db.execute(f"SELECT {', '.join(cols)} FROM audit ORDER BY seq"):  # noqa: S608 - column names are fixed
             e = dict(zip(cols, row))
             n += 1
             if e["prev"] != prev:
@@ -428,7 +428,7 @@ class Store:
                                (account, region)).fetchone() is not None  # fmt: skip
 
     def regions(self, account: str = "") -> list[tuple[str, str]]:
-        q = "SELECT account, region FROM regions" + (" WHERE account = ?" if account else "") + " ORDER BY 1, 2"
+        q = "SELECT account, region FROM regions" + (" WHERE account = ?" if account else "") + " ORDER BY 1, 2"  # noqa: S608 - literal SQL only
         return list(self.db.execute(q, (account,) if account else ()))
 
     def groups(self, account: str, region: str) -> dict[str, dict]:

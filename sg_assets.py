@@ -124,7 +124,7 @@ def observe_assets(store: sg_db.Store, account: str, region: str, assets: list[d
 def list_assets(store: sg_db.Store, account: str, region: str) -> list[dict]:
     cols = ("eni", "instance", "asg", "kind", "vpc_id", "ips", "groups", "description", "observed_at")
     return [{**dict(zip(cols, r)), "ips": json.loads(r[5]), "groups": json.loads(r[6])} for r in store.db.execute(
-        f"SELECT {', '.join(cols)} FROM assets WHERE account = ? AND region = ? ORDER BY instance, eni", (account, region))]
+        f"SELECT {', '.join(cols)} FROM assets WHERE account = ? AND region = ? ORDER BY instance, eni", (account, region))]  # noqa: S608 - column names are fixed
 
 
 def read_assets(store: sg_db.Store, ec2, account: str, region: str, actor: str) -> list[dict]:
@@ -142,7 +142,7 @@ def asset_history(store: sg_db.Store, eni: str = "", instance: str = "") -> list
         return []
     cols = ("seq", "at", "actor", "origin", "action", "account", "region", "group_id", "detail", "reason", "ticket")
     out = []
-    for row in store.db.execute(f"SELECT {', '.join(cols)} FROM audit WHERE (action LIKE 'asset%' OR action LIKE "
+    for row in store.db.execute(f"SELECT {', '.join(cols)} FROM audit WHERE (action LIKE 'asset%' OR action LIKE "  # noqa: S608 - column names are fixed
                                 f"'request-%') AND detail LIKE ? ORDER BY seq", (f"%{needle}%",)):  # fmt: skip
         e = {**dict(zip(cols, row)), "detail": json.loads(row[8])}
         d = e["detail"]
