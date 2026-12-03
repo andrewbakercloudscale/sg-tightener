@@ -212,3 +212,11 @@ def test_counts_print_in_one_locale_and_a_risk_level_has_one_pill():
     got = _js(["lvlPill"], ["lvlPill(3)", "lvlPill(0)"], before='const LCOL = ["var(--sev-low)", "m", "h", "var(--sev-critical)"], LNAME = ["low", "medium", "high", "critical"];')
     assert got == ['<span class="pill" style="--p:var(--sev-critical)">critical</span>', '<span class="pill" style="--p:var(--sev-low)">low</span>']
     assert ":root { --sev-low: var(--good); --sev-medium: var(--warn); --sev-high: var(--high); --sev-critical: var(--bad); }" in PAGE
+
+
+def test_the_first_eight_bubbles_are_numbered_the_same_on_the_chart_the_list_and_the_key():
+    got = _js(["bubbleNumbers"], ['bubbleNumbers(["a", "b", "c"])', 'bubbleNumbers(["a","b","c","d","e","f","g","h","i","j"])', "bubbleNumbers([])"])
+    assert got == [{"a": 1, "b": 2, "c": 3}, {k: n + 1 for n, k in enumerate("abcdefgh")}, {}]
+    draw = PAGE[PAGE.index("  function drawFocus(A, F = FOCUS) {"):PAGE.index("  let focusTimer = null;")]
+    assert "numOf = bubbleNumbers(lead.map((i) => i.key));" in draw and "const list = pick ? [pick] : lead.slice(0, 5);" in draw,         "the list and the numbers must come from the same order, or row 2 is not bubble 2"
+    assert draw.count("numOf[i.key]") >= 5, "the number is missing from the chart, the key or the list"

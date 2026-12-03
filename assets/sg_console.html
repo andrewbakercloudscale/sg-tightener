@@ -76,6 +76,9 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
 .card.has-pdf > .card-pdf { position: absolute; top: 12px; right: 14px; }
 .card-pdf { padding: 2px 10px !important; font-size: 12px !important; }
 .req-what { margin: 6px 0 0; font-size: 13.5px; } .req-what.wide { padding: 4px 8px; border-left: 3px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--surface)); }
+svg.focus .fnum { font: 700 11px system-ui, sans-serif; fill: #fff; paint-order: stroke; stroke: rgba(0,0,0,.55); stroke-width: 2.5px; pointer-events: none; }
+.focus-key { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 4px 0 0; color: var(--ink-2); } .focus-key span { white-space: nowrap; }
+.fnum-b { display: inline-block; min-width: 18px; text-align: center; border-radius: 9px; background: var(--ink); color: var(--surface); font-size: 11px; padding: 0 4px; }
 .fewbars { display: grid; gap: 6px; margin: 10px 0; }
 .fewbar { display: grid; grid-template-columns: minmax(120px, 22ch) 1fr max-content; gap: 10px; align-items: center; font: inherit; color: inherit; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; cursor: pointer; }
 .fewbar:hover, .fewbar[aria-pressed="true"] { border-color: var(--border); background: var(--surface-2); }
@@ -5163,6 +5166,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   // Under six bubbles a scatter is mostly empty space and overlapping labels: rank them as bars instead.
   const FEW = 6, fewBars = (n) => n > 0 && n < FEW;
+  const bubbleNumbers = (keys) => Object.fromEntries(keys.slice(0, 8).map((k, n) => [k, n + 1]));
   // The figure behind one critical kind of risk on one account, as HTML. The External, SaaS and Internal lenses have kinds with no figure: "" then.
   const critFigure = (d, a) => d[0] === "Needs attention" ? `${a.attention.critical} critical` : typeof d[1] === "function" ? String(d[1](a)) : "";
   function drawFocus(A, F = FOCUS) {
@@ -5204,6 +5208,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const rank = (i) => i.y * Math.max(i.x, 1);
     const top = items.filter(hot).sort((p, q) => rank(q) - rank(p));
     const labelled = new Set(top.slice(0, 8).map((i) => i.key));
+    // The rows to start with carry a number, printed on their bubble, in the list and in the key under the chart,
+    // so a bubble whose name does not fit, or that sits under another, can still be found.
+    const lead = top.length ? top : [...items].sort((p, q) => rank(q) - rank(p)), numOf = bubbleNumbers(lead.map((i) => i.key));
     const fmtX = (v) => spendKnown ? money(v) : big(v);
     let g = `<rect x="${px(mid)}" y="${T}" width="${W - R - px(mid)}" height="${py(100) - T}" fill="var(--bad)" opacity=".07"/><text x="${W - R - 6}" y="${T + 14}" text-anchor="end" class="fl">Start here</text>`;
     for (const v of ticks(x0, x1)) g += `<line x1="${px(v)}" x2="${px(v)}" y1="${T}" y2="${H - B}" class="fg"/><text x="${px(v)}" y="${H - B + 18}" text-anchor="middle" class="fl">${fmtX(v)}</text>`;
@@ -5213,8 +5220,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     g += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle" class="fl">Importance: ${what}</text><text transform="translate(14 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle" class="fl">${LENSES[F.lens].name} risk points</text>`;
     const order = [...items].sort((p, q) => q.size - p.size);
     g += order.map((i) => `<circle cx="${px(i.x)}" cy="${py(i.y)}" r="${rad(i.size)}" fill="${LCOL[i.lvl]}" fill-opacity="${F.pick === i.key ? 1 : 0.7}" stroke="${F.pick === i.key ? "var(--ink)" : "var(--surface)"}" stroke-width="${F.pick === i.key ? 2.5 : 1.5}" data-fkey="${esc(i.key)}" style="cursor:pointer"><title>${esc(i.label)}: ${i.y.toLocaleString(LOC)} risk points, ${fmtX(i.x)}${F.by === "owner" ? `, ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</title></circle>`).join("");
-    // labels for the top of the "Start here" corner, each placed where it overlaps no other label (or left out)
-    const boxes = [], clash = (b) => b.x0 < L || b.x1 > W - R || b.y0 < T || boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+    g += order.filter((i) => numOf[i.key]).map((i) => `<text x="${px(i.x)}" y="${py(i.y) + 4}" text-anchor="middle" class="fnum">${numOf[i.key]}</text>`).join("");
+    // labels for the top of the "Start here" corner, each placed where it overlaps no other label (or left out: its number is in the key)
+    const boxes = order.filter((i) => numOf[i.key]).map((i) => ({x0: px(i.x) - 8, x1: px(i.x) + 8, y0: py(i.y) - 9, y1: py(i.y) + 7})), clash = (b) => b.x0 < L || b.x1 > W - R || b.y0 < T || boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
     for (const i of top.filter((i) => labelled.has(i.key))) {
       const t = i.label.length > 26 ? i.label.slice(0, 25) + "…" : i.label, w = t.length * 7 + 6, cx = px(i.x), cy = py(i.y), r = rad(i.size);
       const spots = [[cx - w / 2, cy - r - 18], [cx - w / 2, cy + r + 2], [cx + r + 3, cy - 8], [cx - r - 3 - w, cy - 8], [cx - w / 2, cy - r - 34], [cx - w / 2, cy + r + 18]];
@@ -5225,10 +5233,10 @@ section.nodata .card:not(.empty-state) { display: none; }
     }
     const ymax = Math.max(1, ...items.map((i) => i.y));
     $(F.id).innerHTML = few ? `<div class="fewbars">${[...items].sort((p, q) => q.y - p.y || q.x - p.x).map((i) => `<button type="button" class="fewbar" data-fkey="${esc(i.key)}" aria-pressed="${F.pick === i.key}"><span class="fb-name">${esc(i.label)}</span><span class="fb-track"><i style="width:${Math.max(1, i.y / ymax * 100)}%;background:${LCOL[i.lvl]}"></i></span><span class="fb-val"><b>${i.y.toLocaleString(LOC)}</b> risk points · ${fmtX(i.x)}${own ? ` · ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</span></button>`).join("")}</div>`
-      : items.length ? `<svg viewBox="0 0 ${W} ${H}" class="focus" role="img" aria-label="Risk points against importance, ${F.by === "owner" ? "by owner" : "by account"}">${g}</svg>` : "";
+      : items.length ? `<svg viewBox="0 0 ${W} ${H}" class="focus" role="img" aria-label="Risk points against importance, ${F.by === "owner" ? "by owner" : "by account"}">${g}</svg><p class="focus-key small"><b>Numbered bubbles:</b> ${lead.filter((i) => numOf[i.key]).map((i) => `<span><b>${numOf[i.key]}</b> ${esc(i.label)}</span>`).join("")}</p>` : "";
     for (const c of $(F.id).querySelectorAll("[data-fkey]")) c.addEventListener("click", () => { const k = c.dataset.fkey; F.pick = F.pick === k ? null : k; drawFocus(A, F); [...$(F.id).querySelectorAll("button[data-fkey]")].find((b) => b.dataset.fkey === k)?.focus(); });
     const pick = items.find((i) => i.key === F.pick);
-    const list = pick ? [pick] : (top.length ? top : [...items].sort((p, q) => rank(q) - rank(p))).slice(0, 5);
+    const list = pick ? [pick] : lead.slice(0, 5);
     // why a row is critical: for one account the figure behind each critical kind, for several how many accounts have it
     const why = (accs) => fdims().map((d) => [d, accs.filter((a) => d[2](a) === 3)]).filter(([, hit]) => hit.length).map(([d, hit]) => `${esc(d[0])}${((f) => f ? ` <span class="muted">(${f})</span>` : "")(accs.length === 1 ? critFigure(d, hit[0]) : `${hit.length} account${hit.length === 1 ? "" : "s"}`)}`);
     const lrows = pick && F.by === "owner" ? pick.accounts.map((a) => ({label: a.name || a.account, x: spendKnown ? a.spend || 0 : a.assets_total, y: fpoints(a), lvl: fworst(a), accounts: [a]})).sort((p, q) => q.y - p.y) : list;
@@ -5236,7 +5244,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     $(F.id + "List").innerHTML = list.length ? `<h4 style="margin:12px 0 4px">${pick ? esc(pick.label) : top.length ? "Start here" : "Highest risk"}</h4>${lp.bar}<table class="small"><thead><tr><th>${F.by === "owner" && !pick ? "Owner" : "Account"}</th><th>Risk points</th><th>${spendKnown ? "Spend a month" : "Interfaces"}</th><th>Why it is critical</th><th></th></tr></thead><tbody>${
       lrows.slice(lp.a, lp.b).map((i) => {
         const one = i.accounts.length === 1 ? i.accounts[0] : null;
-        return `<tr><td>${lvlPill(i.lvl)} ${one && F.by === "owner" && !pick ? `${esc(i.label)} <span class="muted">${esc(one.name || one.account)}</span>` : esc(i.label)}${!one ? ` <span class="muted">${i.accounts.length} accounts</span>` : ""}</td><td><b>${i.y.toLocaleString(LOC)}</b></td><td>${fmtX(i.x)}</td><td>${why(i.accounts).join(", ") || '<span class="muted">nothing critical</span>'}</td><td>${one ? `<a class="btn primary" href="/review?account=${encodeURIComponent(one.account)}" target="_blank" rel="noopener">Review and tighten</a>` : `<button class="btn" data-fopen="${esc(i.key)}">Their accounts</button>`}</td></tr>`;
+        return `<tr><td>${!few && numOf[i.key] ? `<b class="fnum-b">${numOf[i.key]}</b> ` : ""}${lvlPill(i.lvl)} ${one && F.by === "owner" && !pick ? `${esc(i.label)} <span class="muted">${esc(one.name || one.account)}</span>` : esc(i.label)}${!one ? ` <span class="muted">${i.accounts.length} accounts</span>` : ""}</td><td><b>${i.y.toLocaleString(LOC)}</b></td><td>${fmtX(i.x)}</td><td>${why(i.accounts).join(", ") || '<span class="muted">nothing critical</span>'}</td><td>${one ? `<a class="btn primary" href="/review?account=${encodeURIComponent(one.account)}" target="_blank" rel="noopener">Review and tighten</a>` : `<button class="btn" data-fopen="${esc(i.key)}">Their accounts</button>`}</td></tr>`;
       }).join("")}</tbody></table>` : "";
     if (list.length) pagerAfter($(F.id + "List").querySelector("table"), lp.bar);
     if (F === OWN) drawOwnerRisk(A);
