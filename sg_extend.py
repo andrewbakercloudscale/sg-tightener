@@ -142,7 +142,7 @@ def load_aws_ip_ranges(
     if stale and fetch:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with urllib.request.urlopen(AWS_IP_RANGES_URL, timeout=15) as resp:
+            with urllib.request.urlopen(AWS_IP_RANGES_URL, timeout=15) as resp:  # noqa: S310 - a fixed https URL
                 body = resp.read()
             with open(path, "wb") as fh:
                 fh.write(body)

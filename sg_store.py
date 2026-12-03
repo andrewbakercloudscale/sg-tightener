@@ -251,7 +251,7 @@ def _ensure(conn, schema: str) -> None:
                 return
         digest = hashlib.sha256(DDL.encode()).hexdigest()
         try:
-            row = conn.execute(f'SELECT value FROM "{schema}".meta WHERE key = %s', ("ddl_version",)).fetchone()
+            row = conn.execute(f'SELECT value FROM "{schema}".meta WHERE key = %s', ("ddl_version",)).fetchone()  # noqa: S608 - schema checked against _SCHEMA_RE
             current = bool(row) and row[0] == json.dumps(digest)
         except Exception:  # noqa: BLE001 - no schema or no meta table yet
             current = False
@@ -261,7 +261,7 @@ def _ensure(conn, schema: str) -> None:
                 conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 conn.execute(f'SET LOCAL search_path TO "{schema}"')
                 conn.execute(DDL)
-                conn.execute(f'INSERT INTO "{schema}".meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE '
+                conn.execute(f'INSERT INTO "{schema}".meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE '  # noqa: S608 - schema checked against _SCHEMA_RE
                              "SET value = excluded.value", ("ddl_version", json.dumps(digest)))  # fmt: skip
         with _ready_lock:
             _ready.add(key)
@@ -492,7 +492,7 @@ def review_load(account: str, schema: str | None = None, doc_schema: int = 1, ro
         if rows and within:  # rows only for the slices wholly inside the window: the rest as they are without
             cols = f"CASE WHEN s >= ? AND e <= ? THEN data ELSE {light} END"
             args = (int(within[0]), int(within[1]), account, cutoff)
-        sql = f"SELECT id, {cols} FROM review_slices WHERE account = ? AND e >= ? ORDER BY id"
+        sql = f"SELECT id, {cols} FROM review_slices WHERE account = ? AND e >= ? ORDER BY id"  # noqa: S608 - cols is a fixed expression
         for k, data in _stream(d, sql, args) if rows else d.execute(sql, args):
             data["k"] = k
             if rows:
@@ -926,9 +926,9 @@ def migrate_sqlite(path: Path, schema: str) -> dict:
             d.executemany(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", rows)  # noqa: S608
             counts[table] = len(rows)
         for table, col in (("audit", "seq"), ("requests", "id")):
-            d.execute(f"SELECT setval(pg_get_serial_sequence('{table}', '{col}'), "
+            d.execute(f"SELECT setval(pg_get_serial_sequence('{table}', '{col}'), "  # noqa: S608 - table names are ours
                       f"GREATEST((SELECT COALESCE(MAX({col}), 0) FROM {table}), 1), "
-                      f"(SELECT COUNT(*) > 0 FROM {table}))")  # noqa: S608
+                      f"(SELECT COUNT(*) > 0 FROM {table}))")
     import sg_db
 
     st = sg_db.Store(schema=schema)

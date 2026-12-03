@@ -9,7 +9,7 @@ is correctness first.
 ./install.sh --dev
 source .venv/bin/activate
 python -m pytest
-python -m ruff check sg_*.py   # CI runs this too: ruff's default rules except E731 (pyproject.toml)
+python -m ruff check sg_*.py   # CI runs this too: the rules in pyproject.toml
 ```
 
 ## Rules for changes

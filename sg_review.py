@@ -5171,9 +5171,9 @@ def post_slack(url: str, text: str, timeout: float = 15) -> None:
 
     if not url.startswith("https://"):
         raise ValueError("the Slack webhook must be an https:// URL")
-    req = urllib.request.Request(url, data=json.dumps({"text": text}).encode(), method="POST",
+    req = urllib.request.Request(url, data=json.dumps({"text": text}).encode(), method="POST",  # noqa: S310 - checked to be https above
                                  headers={"Content-Type": "application/json"})  # fmt: skip
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - checked to be https above
         resp.read()
 
 
@@ -5692,7 +5692,7 @@ def report_row_safe(args: tuple) -> tuple:
     t = time.time()
     try:
         return report_row(*args), None, time.time() - t
-    except Exception as exc:  # noqa: BLE001 - reported per account by the console
+    except Exception as exc:  # reported per account by the console
         LOG.exception("report %s for %s failed", args[0], args[1])
         return None, f"{type(exc).__name__}: {exc}", time.time() - t
 

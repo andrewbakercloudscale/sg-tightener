@@ -415,10 +415,10 @@ class Console:
                 for g in json.loads(gs):
                     u[g] = u.get(g, 0) + 1
             key = "account, region, group_id, direction, proto, from_port, to_port, source"
-            diff = (f"(SELECT {key} FROM rules WHERE state = 'desired' EXCEPT SELECT {key} FROM rules WHERE state = 'synced') "
+            diff = (f"(SELECT {key} FROM rules WHERE state = 'desired' EXCEPT SELECT {key} FROM rules WHERE state = 'synced') "  # noqa: S608 - fixed column list
                     f"UNION ALL (SELECT {key} FROM rules WHERE state = 'synced' EXCEPT SELECT {key} FROM rules WHERE "
                     f"state = 'desired')")  # fmt: skip
-            pending = {(a, r): n for a, r, n in q(f"SELECT account, region, COUNT(*) FROM ({diff}) d GROUP BY account, region")}
+            pending = {(a, r): n for a, r, n in q(f"SELECT account, region, COUNT(*) FROM ({diff}) d GROUP BY account, region")}  # noqa: S608 - fixed column list
             for account, region, synced in q("SELECT account, region, synced_at FROM regions ORDER BY account, region"):
                 a = accounts.setdefault(account, {"account": account, "name": names.get(account, ""), "regions": [],
                                                   "mode": mode(account)})  # fmt: skip
@@ -1444,7 +1444,7 @@ class Console:
         role chosen for every account (Log Archive is often left out of a read, having nothing to tighten)."""
         try:
             return self.targets().session(account)
-        except Exception:  # noqa: BLE001 - not one of the accounts chosen
+        except Exception:  # not one of the accounts chosen
             a = self.auth()
             role = next((c["role"] for c in (a.chosen() if a is not None else []) if c.get("role")), "")
             if a is None or not role or not hasattr(a, "role_session"):
@@ -1644,7 +1644,7 @@ class Console:
         while not stop.is_set():
             try:
                 self.schedule_tick(now())
-            except Exception:  # noqa: BLE001 - tried again next minute
+            except Exception:  # tried again next minute
                 LOG.exception("scheduled read failed")
             stop.wait(SCHEDULE_POLL)
 
@@ -1724,7 +1724,7 @@ class Console:
                 return
             try:
                 self._warm_round(names)
-            except Exception:  # noqa: BLE001 - the page builds what is missing
+            except Exception:  # the page builds what is missing
                 LOG.exception("warming the reports failed")
             stop.wait(WARM_EVERY)
 
@@ -2130,11 +2130,11 @@ class Console:
                           (["killall", "-HUP", "mDNSResponder"], "DNS resolver restarted")):  # fmt: skip
             if not shutil.which(cmd[0]):
                 continue
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)  # noqa: S603 - fixed commands
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)  # fixed commands
             (done if r.returncode == 0 else failed).append(what if r.returncode == 0 else f"{what.split(' ')[0]} resolver not restarted (needs an administrator)")
         opened = False
         if sys.platform == "darwin" and shutil.which("open"):
-            r = subprocess.run(["open", "-a", "Google Chrome", "chrome://net-internals/#sockets"], capture_output=True, timeout=10)  # noqa: S603, S607
+            r = subprocess.run(["open", "-a", "Google Chrome", "chrome://net-internals/#sockets"], capture_output=True, timeout=10)
             opened = r.returncode == 0
         return {"done": done, "failed": failed, "chrome": opened, **self.net_check()}
 
@@ -2206,7 +2206,7 @@ class Console:
             return got if isinstance(got, dict) else {}
         except FileNotFoundError:
             return {}
-        except Exception:  # noqa: BLE001 - unreadable: nothing to carry on with
+        except Exception:  # unreadable: nothing to carry on with
             LOG.exception("reading the reads asked for")
             return {}
 
@@ -2217,7 +2217,7 @@ class Console:
                 got[job["account"]] = {"days": job["days"], "regions": job["regions"], "name": job.get("name", ""),
                                        "confirmed": confirmed, "at": time.time()}  # fmt: skip
                 self._reads_file().write_text(json.dumps(got))
-        except Exception:  # noqa: BLE001 - the read itself goes on
+        except Exception:  # the read itself goes on
             LOG.exception("writing down the read of %s", job["account"])
 
     def _read_settled(self, job: dict) -> None:
@@ -2226,7 +2226,7 @@ class Console:
                 got = self._reads()
                 if got.pop(job["account"], None) is not None:
                     self._reads_file().write_text(json.dumps(got))
-        except Exception:  # noqa: BLE001
+        except Exception:
             LOG.exception("settling the read of %s", job["account"])
 
     def resume_reads(self) -> list[dict]:
@@ -4469,7 +4469,7 @@ def _plan_kept(account: str, key: str) -> dict | None:
         got = json.loads(_plan_file(account).read_text())
     except (FileNotFoundError, ValueError, OSError):
         return None
-    except Exception:  # noqa: BLE001 - a cache: the plan is built again
+    except Exception:  # a cache: the plan is built again
         LOG.exception("reading the kept plan of %s", account)
         return None
     return got.get(key)
@@ -4486,7 +4486,7 @@ def _plan_keep(account: str, key: str, out: dict) -> None:
         while len(got) > 4:
             got.pop(next(iter(got)))
         _plan_file(account).write_text(json.dumps(got, default=str))
-    except Exception:  # noqa: BLE001 - a cache: nothing is lost but time
+    except Exception:  # a cache: nothing is lost but time
         LOG.exception("keeping the plan of %s", account)
 
 
@@ -4823,7 +4823,7 @@ def _get_running(port: int, path: str, timeout: float = 30) -> tuple[int, bytes]
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:  # noqa: S310 - loopback
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:  # loopback
             return r.status, r.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
@@ -4998,7 +4998,7 @@ def main(argv=None) -> int:
         LOG.info("acting as %s; database %s; two-person approval %s", st["me"], st["db"], "on" if st["approvals"] else "off")
         console.warm_reports()
         threading.Timer(5, console.resume_reads).start()  # after the page can answer
-    except Exception as exc:  # noqa: BLE001 - the page offers to start it
+    except Exception as exc:  # the page offers to start it
         if not _database_down(exc):
             raise
         LOG.warning("the database is not running (%s): the page offers to start it", exc)
