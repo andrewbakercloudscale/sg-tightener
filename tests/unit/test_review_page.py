@@ -20,7 +20,7 @@ def test_back_to_top_is_a_button_that_never_prints():
     assert "#toTop" in [s.strip() for s in _print_hidden().split(",")]
 
 
-def _js(name: str, calls: list[str]) -> list:
+def _js(name: str, calls: list[str], before: str = "") -> list:
     """Run one single-line `const name = ...;` helper from the page in node and return each call's result."""
     import json
     import shutil
@@ -31,7 +31,7 @@ def _js(name: str, calls: list[str]) -> list:
     if not node:
         pytest.skip("node is not installed")
     line = re.search(rf"^  const {name} = .*;$", PAGE, re.M).group(0)
-    js = f"{line}\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
+    js = f"{before}\n{line}\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
     r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
     return json.loads(r.stdout)
@@ -61,3 +61,27 @@ def test_the_answer_sits_above_the_description_and_is_redrawn_with_the_time_wind
     body = PAGE[PAGE.index("  function attention() {"):PAGE.index("  function privatelink() {")]
     assert "verdict(items, counts);" in body, "the answer is not redrawn when the time window changes"
     assert 'id="att${i}"' in body and 'data-att-go="${i}"' in PAGE
+
+
+def test_the_section_bar_counts_what_a_reader_would_act_on():
+    got = _js("secItems", [
+        'secItems({attention: {critical: 2, high: 3, medium: 1, low: 9}, refused: 140, active: 86}, [{status: "tighten"}, {status: "ok"}, {status: "unused"}, {status: "open"}]).map((x) => [x[0], x[2]])',
+        "secItems({refused: 0, active: 0}, []).map((x) => x[2])",
+    ])
+    assert got[0] == [["attentionWrap", 6], ["secRefused", 140], ["secOver", 3], ["secActive", 86], ["networksWrap", None], ["secPorts", None], ["secHow", None]]
+    assert got[1] == [0, 0, 0, 0, None, None, None]
+    for sid, _ in got[0]:
+        assert PAGE.count(f'id="{sid}"') == 1, f"the bar links to #{sid}, which is not one section of the page"
+
+
+def test_a_long_table_shows_fifty_rows_and_the_last_page_is_short():
+    got = _js("pageSpan", ["pageSpan(140, 0)", "pageSpan(140, 2)", "pageSpan(140, 9)", "pageSpan(100, 1)", "pageSpan(140, -1)"], before="const PER = 50;")
+    assert got == [[0, 50], [100, 140], [100, 140], [50, 100], [0, 50]]
+
+
+def test_paging_hides_rows_on_screen_only():
+    """A PDF or a printout carries every row, whatever page the reader was on."""
+    rule = "@media screen { tr.off { display: none; } }"
+    assert PAGE.count(rule) == 1 and PAGE.count("tr.off {") == 1
+    assert "@media print { .stickybar, .pager, .tools, .no-print, #toTop { display: none !important; }" in PAGE
+    assert 'paged("refused", true);\n    paged("active", true);\n    secbar();' in PAGE

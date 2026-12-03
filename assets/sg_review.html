@@ -79,7 +79,15 @@ table.data tr:last-child td { border-bottom: none; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .read p { margin: 10px 0 6px; }
 .read pre { margin: 6px 0 0; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; overflow-x: auto; font-size: 12.5px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 4px; position: sticky; top: 0; z-index: 3; background: var(--page); padding: 6px 0; }
+.stickybar { position: sticky; top: 0; z-index: 3; background: var(--page); margin: 6px 0 4px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.secbar { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; margin-bottom: 6px; }
+.secbar a { color: var(--ink-2); text-decoration: none; white-space: nowrap; }
+.secbar a:hover { text-decoration: underline; }
+.secbar b { font-variant-numeric: tabular-nums; }
+.section, [id^="att"] { scroll-margin-top: 96px; }
+.pager { display: flex; gap: 10px; align-items: center; margin: 8px 0; font-size: 13px; }
+@media screen { tr.off { display: none; } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { font: inherit; font-size: 12.5px; padding: 3px 10px 3px 8px; border-radius: 999px; cursor: pointer; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: var(--surface); color: var(--ink-2); display: inline-flex; gap: 6px; align-items: center; }
 .chip::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
 .chip[aria-pressed="false"] { opacity: .45; }
@@ -194,7 +202,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
 }
 #toTop { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 20px; box-shadow: var(--shadow); }
 #toTop[hidden] { display: none; }
-@media print { .chips, .tools, .no-print, #toTop { display: none !important; } body { background: #fff; } }
+@media print { .stickybar, .pager, .tools, .no-print, #toTop { display: none !important; } body { background: #fff; } }
 </style>
 </head>
 <body>
@@ -217,7 +225,10 @@ details.xr-fold > summary { margin: 0 0 10px; }
     </nav>
   </section>
 
-  <div class="chips" id="chips" role="group" aria-label="Kinds of source shown" data-tab-of="traffic"></div>
+  <div class="stickybar" data-tab-of="traffic">
+    <nav class="secbar" id="secbar" aria-label="Sections of this page"></nav>
+    <div class="chips" id="chips" role="group" aria-label="Kinds of source shown"></div>
+  </div>
 
   <section class="section" id="attentionWrap" data-tab-of="traffic">
     <h2><span class="num">!</span>Needs attention</h2>
@@ -226,7 +237,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div id="attention"></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secRefused" data-tab-of="traffic">
     <h2><span class="num">1</span>Refused sources</h2>
     <p class="muted section-lede">Distinct IP addresses turned away per period, by kind. A refused IP address needs a rule only if the traffic is wanted: internal and data centre sources usually are (a new service, a moved server), AWS and SaaS sometimes (health checks, webhooks, a partner's new egress), other networks rarely (scanners), so they are drawn in grey as the defences working, and in amber only in a period far above the usual level, which can mean a probe. Select a bar, or one colour in it, to list those sources; <strong>Extract rule</strong> then turns what is listed into the inbound rules that would let it in, with everything known about each source and port.</p>
     <figure class="card" style="margin:0 0 16px"><div class="chart-tools"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div><div class="field"><span>Colour by</span><div class="seg" id="refusedBy" role="group" aria-label="Colour the refused sources by"><button type="button" data-by="kind">Kind</button><button type="button" data-by="group">Source type</button><button type="button" data-by="net">Network (AS number)</button><button type="button" data-by="class">Port class</button></div></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="scope" id="extractScope"></span><button type="button" class="btn primary" id="btnExtract">Extract rule</button></div></div><p class="gap-note small" hidden></p><div class="rcount" id="refusedCount" role="group" aria-label="Refused IP addresses in this period"></div><div class="chart-box"><canvas id="chRefused" role="img" aria-label="Stacked bars of refused source IP addresses per period, by kind of source"></canvas></div><p id="refusedZoom" class="small"></p><p id="refusedJump" class="small jump" hidden></p><p id="refusedCause" class="small jump" hidden></p></figure>
@@ -240,7 +251,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div class="table-wrap"><table class="data" id="refused"></table></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secOver" data-tab-of="traffic">
     <h2><span class="num">2</span>Over-provisioned IP addresses</h2>
     <p class="muted section-lede">For each security group with flow logs on all its interfaces, the IP addresses its rules let in that were never seen, summed over the groups. <strong>Colour by</strong> shows who they belong to: by kind, by source type, or by network (your VPCs, another account's VPC, the routes behind a VPN, private space in no VPC or named range, an AWS service and region, a SaaS provider), so you can see which kind of over-provisioning to pull back first. An IP address seen anywhere in the account in the whole read, let in or refused, is never counted. The rules in force at each time are worked back from today's through CloudTrail's record of rule changes (triangles: select one for the change). Rules open to every IP address (0.0.0.0/0) are listed below, not counted. Each bar is every never-seen IP address allowed in at the time, stacked by who it belongs to; <strong>Scale</strong> switches to one line each on a log scale (each step down a tenfold cut), so small slices show. The grey line (bars on the log scale) is the sources refused in each period: a tightening that went too far shows as refusals starting right after a triangle. <strong>After</strong>, at the right, is what the Tighten panel below would leave.</p>
     <figure class="card" style="margin:0 0 16px"><div class="chart-tools"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div><div class="field"><span>Colour by</span><div class="seg" id="overBy" role="group" aria-label="Colour the over-provisioned IP addresses by"><button type="button" data-by="kind">Kind</button><button type="button" data-by="group">Source type</button><button type="button" data-by="net">Network</button></div></div><div class="field"><span>Scale</span><div class="seg" id="overScale" role="group" aria-label="Stacked bars or one line each on a log scale"><button type="button" data-scale="stack">Stacked</button><button type="button" data-scale="log">Log, one line each</button></div></div></div><p class="gap-note small" hidden></p><div class="chart-box"><canvas id="chOver" role="img" aria-label="Never-seen IP addresses allowed in over time, stacked by who they belong to, with rule changes marked, refused sources as a line, and what the Tighten panel would leave"></canvas></div></figure>
@@ -278,7 +289,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div class="table-wrap"><table class="data" id="rules"></table></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secActive" data-tab-of="traffic">
     <h2><span class="num">3</span>Active sources</h2>
     <p class="muted section-lede">Distinct IP addresses let in per period. Dark: also let in during the last 24 hours. Light: not seen in the last 24 hours, the sources a rule change would hurt without warning (DR tests, failovers, month-end batches). Replies to the account's own outbound connections are left out. Select a bar to list its sources.</p>
     <figure class="card" style="margin:0 0 16px"><div class="chart-tools"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div><div class="field"><span>Colour by</span><div class="seg" id="activeBy" role="group" aria-label="Colour the active sources by"><button type="button" data-by="recency">Last 24 hours</button><button type="button" data-by="kind">Kind</button><button type="button" data-by="group">Source type</button><button type="button" data-by="net">Network (AS number)</button><button type="button" data-by="class">Port class</button></div></div></div><p class="gap-note small" hidden></p><div class="chart-box"><canvas id="chActive" role="img" aria-label="Stacked bars of active source IP addresses per period, split into those also seen in the last 24 hours and those not"></canvas></div></figure>
@@ -294,7 +305,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div class="table-wrap"><table class="data" id="networks"></table></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secPorts" data-tab-of="traffic">
     <h2><span class="num">5</span>Ports</h2>
     <p class="muted section-lede">Distinct sources per destination port over the timeline, coloured by what the port is for. Remote admin, database, Windows and directory, and container ports (marked ⚠) give control of a host or its data when reached: a refused internet source there is the rule doing its job; one let in deserves a look. Ports from 32768 up are read as one.</p>
     <div class="tools section-window"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div></div><p class="gap-note small" hidden></p>
@@ -325,7 +336,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div id="posture"></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secHow" data-tab-of="traffic">
     <h2><span class="num">6</span>How it is read</h2>
     <div class="card" id="method"></div>
   </section>
@@ -1272,6 +1283,26 @@ details.xr-fold > summary { margin: 0 0 10px; }
     return state.rep.refused.filter((x) => state.cats.has(x.cat) && inPick(x, "refused") && seenOk(x, "refused")).sort((a, b) => order(a.cat) - order(b.cat) || b.flows - a.flows);
   }
 
+  // Sections of the Traffic view, with the count a reader would act on. A count of null shows no number.
+  const secItems = (s, rules) => [["attentionWrap", "Needs attention", (s.attention?.critical || 0) + (s.attention?.high || 0) + (s.attention?.medium || 0)], ["secRefused", "Refused", s.refused], ["secOver", "Rules to change", rules.filter((r) => ["tighten", "unused", "open"].includes(r.status)).length], ["secActive", "Active", s.active], ["networksWrap", "Where from", null], ["secPorts", "Ports", null], ["secHow", "How it is read", null]];
+  function secbar() {
+    $("#secbar").innerHTML = secItems(state.rep.summary, state.rep.rules).filter(([id]) => !document.getElementById(id).hidden).map(([id, name, n]) => `<a href="#${id}">${esc(name)}${n == null ? "" : ` <b>${num(n)}</b>`}</a>`).join("");
+  }
+  // Long tables show 50 rows at a time on screen. Every row stays in the page, so print, PDF and Show all lose nothing.
+  const PER = 50, pgAt = {};
+  const pageSpan = (n, at) => { const p = Math.max(0, Math.min(at || 0, Math.ceil(n / PER) - 1)); return [p * PER, Math.min(n, (p + 1) * PER)]; };
+  function paged(id, reset) {
+    const t = document.getElementById(id), rows = [...t.querySelectorAll(":scope > tbody > tr")], n = rows.length, wrap = t.closest(".table-wrap");
+    let bar = wrap.nextElementSibling;
+    if (!bar || !bar.classList.contains("pager")) { bar = document.createElement("div"); bar.className = "pager"; bar.dataset.pager = id; wrap.after(bar); }
+    if (reset && pgAt[id] !== "all") pgAt[id] = 0;
+    const all = pgAt[id] === "all" || n <= PER, [a, b] = all ? [0, n] : pageSpan(n, pgAt[id]);
+    if (!all) pgAt[id] = a / PER;
+    rows.forEach((r, i) => r.classList.toggle("off", i < a || i >= b));
+    bar.hidden = n <= PER;
+    bar.innerHTML = all ? `<span>All ${num(n)} rows</span><button type="button" class="btn mini" data-pg="pages">Show 50 at a time</button>`
+      : `<button type="button" class="btn mini" data-pg="-1"${a ? "" : " disabled"}>‹ Previous</button><span>${num(a + 1)} to ${num(b)} of ${num(n)}</span><button type="button" class="btn mini" data-pg="1"${b < n ? "" : " disabled"}>Next ›</button><button type="button" class="btn mini" data-pg="all">Show all</button>`;
+  }
   function tables() {
     const rep = state.rep;
     const sel = state.cats;
@@ -1306,6 +1337,9 @@ details.xr-fold > summary { margin: 0 0 10px; }
     $("#active").innerHTML = actv.length
       ? `<thead><tr><th>Source</th><th>Let in to</th><th class="num-cell">Flows</th><th class="num-cell">Days seen</th><th>First seen</th><th>Last seen</th></tr></thead><tbody>${actv.map((x) => `<tr><td>${srcCell(x)}${verdictBlock(x.verdict)}${x.today ? "" : ` <span class="pill new">not in the last 24 hours</span>`}${!x.today && x.days <= 3 ? `<div class="small dr">Seen on only ${plural(x.days, "day")}: a DR test, batch or failover? Keep it in any tightened rule.</div>` : ""}</td><td>${targetsInPick(x, "active").map((t) => `<div class="small">${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> on <code>${esc(t.eni)}</code>${t.groups.length ? ` <span class="muted">(${t.groups.map(esc).join(", ")})</span>` : ""}</div>`).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="num-cell">${num(x.days)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td></tr>`).join("")}</tbody>`
       : `<tbody><tr><td class="muted">No active source of the kinds shown${state.bin ? " in this period" : ""}.</td></tr></tbody>`;
+    paged("refused", true);
+    paged("active", true);
+    secbar();
   }
 
   function ruleRow(r) {
@@ -1699,6 +1733,8 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (one) { openExtract(one.dataset.extract); return; }
     if (e.target.closest("[data-clear]")) { e.preventDefault(); state.bin = null; state.only = null; tables(); return; }
     const ag = e.target.closest("[data-att-go]");
+    const pg = e.target.closest("[data-pg]");
+    if (pg) { const id = pg.closest("[data-pager]").dataset.pager, v = pg.dataset.pg; pgAt[id] = v === "all" ? "all" : v === "pages" ? 0 : (pgAt[id] || 0) + Number(v); paged(id); if (v !== "all") document.getElementById(id).closest(".section").scrollIntoView({ block: "start" }); return; }
     if (ag) { showTab("traffic"); document.getElementById(`att${ag.dataset.attGo}`)?.scrollIntoView({ block: "start" }); return; }
     const al = e.target.closest("[data-att-list]");
     if (al) { const it = state.rep.attention[+al.dataset.attList]; showOnly(it); return; }
