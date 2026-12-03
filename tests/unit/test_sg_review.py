@@ -1001,6 +1001,204 @@ def test_a_slice_out_of_reach_is_recorded_failed_and_the_rest_of_the_account_is_
     assert "ReadTimeoutError" in next(c["err"] for c in doc["chunks"] if c["r"] == "af-south-1")
 
 
+class _PartlyFailingLogs(_FakeLogs):
+    """Logs Insights where the queries of log group "bad", and the outbound query of log group ``bad_outbound``,
+    end with ``status``. Every other query also returns a refused internet source and a reset connection."""
+
+    def __init__(self, status="Failed", bad_outbound=None):
+        super().__init__()
+        self.status, self.bad_outbound, self.results = status, bad_outbound, 0
+
+    def get_query_results(self, queryId):
+        self.results += 1
+        kw = self.q[queryId]
+        outbound = kw["queryString"] == sg_review.egress_query(_OUT_FMT, [])
+        if self.status and (kw["logGroupNames"] == ["bad"] or (outbound and kw["logGroupNames"] == [self.bad_outbound])):
+            return {"status": self.status, "statistics": {"bytesScanned": 1000.0}, "results": []}
+        res = super().get_query_results(queryId)
+        cells = {"src": "198.51.100.7", "dst": "10.0.1.1", "eni": "eni-1", "proto": "6", "dport": "22", "port": "22",
+                 "action": "REJECT", "flows": "5", "resets": "0"}  # fmt: skip
+        reset = {**cells, "src": "10.0.0.9", "action": "ACCEPT", "resets": "2"}
+        res["results"] = res["results"] + [[{"field": k, "value": v} for k, v in r.items()] for r in (cells, reset)]
+        return res
+
+
+_HOUR0 = 1_790_000_000 // 3600 * 3600
+_GOOD_SET, _BAD_SET = {"format": None, "groups": ["g"]}, {"format": None, "groups": ["bad"]}
+# a format with the flow direction, which the outbound query needs
+_OUT_FMT = ("${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${action} ${flow-direction} "
+            "${tcp-flags}")
+_OUT_SET = {"format": _OUT_FMT, "groups": ["g"]}
+
+
+@pytest.mark.parametrize("status", ["Failed", "Timeout", "Unknown", "Cancelled"])
+def test_a_slice_with_one_failed_query_is_failed_and_keeps_no_rows(status):
+    """Two flow-log formats in a region: the second format's query fails, the first returned rows. Saved as read,
+    those hours were never asked for again and what the failed query would have returned looked like no traffic."""
+    logs = _PartlyFailingLogs(status)
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [_OUT_SET, _BAD_SET], [])
+    assert (c["st"], c["rows"], c["pub"], c["rst"], c["err"]) == ("failed", [], [], [], f"detail query {status}")
+    (ok,) = sg_review.read_chunk(_PartlyFailingLogs(""), "eu-west-1", _HOUR0, _HOUR0 + 3600, [_OUT_SET, _BAD_SET], [])
+    assert ok["st"] == "ok" and ok["rows"] and ok["pub"] and ok["rst"], "the same slice with every query working"
+    assert c["b"] == 1000 * logs.results, "what its queries scanned is still counted"
+
+
+def test_a_slice_whose_outbound_query_failed_is_failed_and_does_not_pass_as_read_with_no_outbound():
+    qsets = [_OUT_SET, {**_OUT_SET, "groups": ["g2"]}]  # the first set's outbound query works, the second's fails
+    logs = _PartlyFailingLogs(bad_outbound="g2")
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, qsets, [], egress=True)
+    assert (c["st"], c["rows"], c["egr"], c["err"]) == ("failed", [], [], "outbound query Failed")
+    ok = _PartlyFailingLogs(status="", bad_outbound="g2")
+    (c,) = sg_review.read_chunk(ok, "eu-west-1", _HOUR0, _HOUR0 + 3600, qsets, [], egress=True)
+    assert c["st"] == "ok" and c["rows"] and c["egr"], "the same slice with the outbound query working"
+
+
+def test_a_slice_too_busy_to_split_with_a_failed_query_is_failed_not_kept_as_its_busiest_rows():
+    logs = _PartlyFailingLogs()
+    logs.fits = 0  # every detail query fills the row limit
+    hint = {"_whole": {"eu-west-1"}}
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [_GOOD_SET, _BAD_SET], [], hint=hint)
+    assert c["st"] == "failed" and c["rows"] == [] and c["pc"] is False and "top" not in c
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [_GOOD_SET], [], hint=hint)
+    assert c["st"] == "cut" and c["top"] == 1, "without the failing set it is kept, cut"
+
+
+def test_after_a_failed_query_the_slices_other_queries_are_not_asked_for():
+    logs = _PartlyFailingLogs()
+    sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [_BAD_SET, _GOOD_SET], [], egress=True)
+    assert {kw["logGroupNames"][0] for kw in logs.q.values()} == {"bad"}, "the good set would be billed and thrown away"
+    logs = _PartlyFailingLogs(bad_outbound="g2")
+    sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [{**_OUT_SET, "groups": ["g2"]}, _OUT_SET], [],
+                         egress=True)  # fmt: skip
+    assert {kw["logGroupNames"][0] for kw in logs.q.values()} == {"g2"}
+
+
+def _run_read(logs, doc, qsets):
+    class Sess:
+        def client(self, *_a, **_k):
+            return logs
+
+    orig, slept = sg_review.save, sg_review.time.sleep
+    sg_review.save, sg_review.time.sleep = (lambda d: None), (lambda s: None)
+    try:
+        return sg_review.run_read(Sess(), doc, [("eu-west-1", _HOUR0, _HOUR0 + 3600, qsets, [])], 1, _HOUR0 + 7200)
+    finally:
+        sg_review.save, sg_review.time.sleep = orig, slept
+
+
+def test_a_failed_slice_is_replaced_by_the_next_read_of_its_hours_and_its_bytes_are_counted_once():
+    """A set of queries that fails on every read leaves one failed slice with its reason, not one more per read;
+    once it reads, nothing is left counted as failed."""
+    logs = _PartlyFailingLogs()
+    qsets = [_GOOD_SET, _BAD_SET]
+    doc = sg_review.new_doc("111122223333", "")
+    doc["regions"]["eu-west-1"] = {"query_sets": qsets}
+    other = {"r": "eu-west-1", "s": _HOUR0 - 3600, "e": _HOUR0, "st": "failed", "b": 0, "rows": [], "pub": [],
+             "pc": False, "err": "an hour not read this time"}  # fmt: skip
+    after = {**other, "s": _HOUR0 + 3600, "e": _HOUR0 + 7200}  # the hours on either side are not these hours
+    elsewhere = {**other, "r": "af-south-1", "s": _HOUR0, "e": _HOUR0 + 3600, "err": "another region"}
+    doc["chunks"] = [other, after, elsewhere]
+
+    state = _run_read(logs, doc, qsets)
+    assert state["bytes"] == 1000 * logs.results, "a failed slice's bytes were added a second time"
+    _run_read(logs, doc, qsets)
+    mine = [c for c in doc["chunks"] if c not in (other, after, elsewhere)]
+    assert [(c["st"], c["err"]) for c in mine] == [("failed", "detail query Failed")], "one failed slice, not one per read"
+    assert (mine[0]["at"], mine[0]["n"]) == (_HOUR0 + 7200, 2), "a failed slice says when it was tried, and how often"
+    assert [c for c in doc["chunks"] if c not in mine] == [other, after, elsewhere], "other hours and regions are kept"
+    tried = logs.results
+    assert (mine[0]["b"], mine[0]["bw"]) == (500 * tried, 500 * tried), "the second try's bytes, and the first's apart"
+    est = sg_review.estimate(doc, "111122223333")
+    assert est["spent_bytes"] == 1000 * tried
+    paid = {**other, "b": 10**12, "bw": 10**12}  # in dollars too
+    assert sg_review.estimate({**doc, "chunks": [paid]}, "111122223333")["spent"] == round(2000 * sg_review.INSIGHTS_PER_GB, 2)
+    assert "detail query Failed" in sg_review.failed_why(doc)
+
+    logs.status = ""  # the query set reads again
+    _run_read(logs, doc, qsets)
+    mine = [c for c in doc["chunks"] if c not in (other, after, elsewhere)]
+    assert [c["st"] for c in mine] == ["ok"] and mine[0]["rows"] and "at" not in mine[0] and "n" not in mine[0]
+    assert (mine[0]["b"], mine[0]["bw"]) == (1000 * (logs.results - tried), 1000 * tried)
+    est = sg_review.estimate(doc, "111122223333")
+    assert est["spent_bytes"] == 1000 * logs.results, "what the tries that failed scanned is still counted as spent"
+    assert est["rate"] == mine[0]["b"] / 3600, "and is no part of what an hour costs to read"
+    assert sg_review.failed_why(doc) == ["an hour not read this time", "another region"]
+
+
+def test_every_piece_of_a_split_read_that_failed_counts_the_tries_before_it(monkeypatch):
+    from botocore.exceptions import ClientError
+
+    def piece(s, e):
+        return {"r": "eu-west-1", "s": s, "e": e, "st": "failed", "b": 7, "rows": [], "pub": [], "pc": False,
+                "err": "detail query Failed"}  # fmt: skip
+
+    half, end, now = _HOUR0 + 1800, _HOUR0 + 3600, _HOUR0 + 7200
+    doc = sg_review.new_doc("111122223333", "")
+    doc["chunks"] = [{**piece(_HOUR0, half), "n": 2}, {**piece(half, end), "b": 10, "bw": 5, "n": 4, "at": 1}]
+    monkeypatch.setattr(sg_review, "read_chunk", lambda *a, **k: [piece(_HOUR0, half), piece(half, end)])
+    _run_read(None, doc, [])
+    assert [(c["s"], c["n"], c["at"], c.get("bw")) for c in doc["chunks"]] == [
+        (_HOUR0, 5, now, 22), (half, 5, now, None)], "both pieces are a fifth try, and the bytes before are kept once"
+
+    doc["chunks"] = [piece(_HOUR0, end)]  # saved before tries were counted: it was tried once
+    _run_read(None, doc, [])
+    assert {c["n"] for c in doc["chunks"]} == {2}
+
+    def refused(*a, **k):
+        raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}}, "StartQuery")
+
+    monkeypatch.setattr(sg_review, "read_chunk", refused)
+    _run_read(None, doc, [])
+    assert [(c["n"], c["at"], c["bw"]) for c in doc["chunks"]] == [(3, now, 21)], (
+        "a call AWS refused is a try too: the slice's earlier queries may have been billed")
+
+    monkeypatch.setattr(sg_review, "read_chunk", lambda *a, **k: [])  # stopped before anything was read
+    _run_read(None, doc, [])
+    assert [c["n"] for c in doc["chunks"]] == [3], "a read that got nothing replaces nothing"
+
+
+def test_a_failed_slice_prices_its_own_hours_and_never_makes_a_read_look_cheaper():
+    """The rate prices the next read for watch's --max-cost. A failed slice's bytes over the hours that were read
+    (as before) raised it for every read; its bytes over its own hours alone could hide a dear read."""
+    ok = {"r": "eu-west-1", "s": 0, "e": 3600, "st": "ok", "b": 7200, "q1": 1, "rows": [], "pub": [], "pc": False, "err": ""}
+    dear = {**ok, "s": 3600, "e": 7200, "st": "failed", "b": 36000, "err": "detail query Failed"}
+    cheap, free = {**dear, "b": 36}, {**dear, "b": 0}
+
+    def rate(*chunks):
+        return sg_review.estimate({**sg_review.new_doc("111122223333", ""), "chunks": list(chunks)}, "111122223333")["rate"]
+
+    assert rate(ok) == 2
+    assert rate(ok, dear) == (7200 + 36000) / 7200, "its bytes with its own hours: the next try bills them again"
+    assert rate(ok, cheap) == 2 and rate(ok, free) == 2, "never below what the slices that were read say"
+    assert rate(dear) == 10 and rate(free) is None
+    pieces = [{**ok, "s": m * 60, "e": m * 60 + 60, "b": 600} for m in range(60)]  # a busy hour read by the minute
+    assert rate(*pieces) == 10
+    assert rate(*pieces, cheap) == 10, "one failed hour that scanned little is not the long slice to price from"
+    assert rate(*pieces, {**ok, "s": 3600, "e": 7200}) == 2, "a long slice that was read still is"
+    assert rate(*pieces, {**ok, "s": 3600, "e": 5400, "b": 1800}) == 7, "under an hour of long slices is too little to go by"
+
+
+def test_the_reasons_slices_failed_are_cut_to_three_and_say_how_many_more():
+    chunk = {"r": "eu-west-1", "s": 0, "e": 3600, "b": 0, "rows": [], "pub": [], "pc": False}
+    doc = {"chunks": [{**chunk, "st": "failed", "err": e} for e in "dcbaa"]
+           + [{**chunk, "st": "failed", "err": ""}, {**chunk, "st": "ok", "err": "not a failed slice"}]}  # fmt: skip
+    assert sg_review.failed_why(doc) == ["a", "b", "c", "and 1 more"]
+    doc["chunks"] = doc["chunks"][1:]
+    assert sg_review.failed_why(doc) == ["a", "b", "c"]
+
+
+def test_a_read_with_a_failed_query_does_not_replace_an_earlier_cut_read_of_the_same_hours():
+    qsets = [_GOOD_SET, _BAD_SET]
+    old = {"r": "eu-west-1", "s": _HOUR0, "e": _HOUR0 + 3600, "st": "cut", "b": 5, "rows": [[1]], "pub": [],
+           "pc": False, "err": ""}  # fmt: skip
+    doc = sg_review.new_doc("111122223333", "")
+    doc["regions"]["eu-west-1"] = {"query_sets": qsets}
+    doc["chunks"] = [old]
+    assert sg_review.coarse_cut(old)
+    _run_read(_PartlyFailingLogs(), doc, qsets)
+    assert [c["st"] for c in doc["chunks"]] == ["cut", "failed"] and doc["chunks"][0] is old
+
+
 def test_replies_are_folded_in_the_query_with_tcp_flags():
     fmt = "${account-id} ${interface-id} ${pkt-srcaddr} ${srcport} ${pkt-dstaddr} ${dstport} ${tcp-flags} ${protocol} ${packets} ${bytes} ${action} ${flow-direction} ${start} ${end}"
     port = sg_review.reply_port(sg_review.fields_of(fmt))
