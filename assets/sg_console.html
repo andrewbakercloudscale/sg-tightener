@@ -717,7 +717,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <span id="schedTimes" style="display:inline-flex;gap:6px;flex-wrap:wrap"></span>
         <button class="btn sm" type="button" id="schedAdd">Add a time</button>
         <label class="small">Spend up to US$ <input id="schedMax" type="number" min="0" step="1" style="width:80px"> without asking</label>
-        <label class="small">Fill back <input id="schedDays" type="number" min="1" max="90" style="width:64px"> days</label>
+        <label class="small">Fill back <select id="schedDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label>
         <label class="small"><input type="checkbox" id="schedWake"> If the Mac was asleep or signed out, read once when it is back</label>
         <button class="btn primary sm" type="button" id="schedSave">Save</button>
       </div>
@@ -2479,7 +2479,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   $("schedTimes").addEventListener("click", (ev) => { const b = ev.target.closest("[data-schedrm]"); if (b) b.parentElement.remove(); });
   $("schedSave").addEventListener("click", () => act($("schedSave"), async () => {
     const times = [...$("schedTimes").querySelectorAll("input")].map((i) => i.value).filter(Boolean);
-    await api("/api/schedule", {on: $("schedOn").checked, times, max_cost: Number($("schedMax").value || 0), days: Number($("schedDays").value || 7), on_wake: $("schedWake").checked});
+    await api("/api/schedule", {on: $("schedOn").checked, times, max_cost: Number($("schedMax").value || 0), days: Number($("schedDays").value), on_wake: $("schedWake").checked});
     flash($("schedOn").checked ? `Saved: reads by itself at ${times.join(" and ")}.` : "Saved: scheduled reads are off.");
     await loadSchedule();
   }));

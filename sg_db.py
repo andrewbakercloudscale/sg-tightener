@@ -733,7 +733,7 @@ class Store:
         q, args, where = ("SELECT id, at, account, region, proposer, reason, ticket, changes, status, decided_by, "
                           "decided_at, note, applied_at FROM requests"), [], []  # fmt: skip
         for col, v in (("status", status), ("account", account), ("region", region), ("id", rid)):
-            if v:
+            if v not in ("", None):  # 0 is an id to look for (and never finds), not "no filter"
                 where.append(f"{col} = ?")
                 args.append(v)
         if where:
@@ -746,7 +746,7 @@ class Store:
         return out
 
     def _request(self, rid: int) -> dict:
-        got = self.requests(rid=rid)
+        got = [] if rid in ("", None) else self.requests(rid=rid)  # no id is no request, never the newest one
         if not got:
             raise Refused(f"no change request #{rid}")
         return got[0]

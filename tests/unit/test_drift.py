@@ -95,3 +95,76 @@ def test_demo_drift_tops_needs_attention_and_watch_posts_it_once():
     again = sg_review.fresh_items(rep["attention"], state, time.time() + 3600, "high", 86400)
     assert not any(i["kind"] == "drift" for i in again)
     assert "contractor-ops opened ops-ssh" in sg_review.alert_text("1", "x", first, markdown=False)
+
+
+def test_the_revoke_without_a_rule_id_names_the_icmp_type_that_was_opened():
+    ev = parse_event(ct("AuthorizeSecurityGroupIngress", {"groupId": "sg-1", "ipPermissions": {"items": [
+        {"ipProtocol": "icmp", "fromPort": 8, "toPort": -1, "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}}]}}))
+    held = sg_review._rule({"IpProtocol": "icmp", "FromPort": 8, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    (it,) = drift_findings(_doc([{**ev, "ip": "1.2.3.4"}], [held]), NOW)
+    assert it["still"] and "--ip-permissions 'IpProtocol=icmp,FromPort=8,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in it["cli"]
+
+
+def _opened(kind, code, cidr="0.0.0.0/0", cidr6=None):
+    perm = {"ipProtocol": "icmpv6" if cidr6 else "icmp", "fromPort": kind, "toPort": code}
+    perm.update({"ipv6Ranges": {"items": [{"cidrIpv6": cidr6}]}} if cidr6 else {"ipRanges": {"items": [{"cidrIp": cidr}]}})
+    ev = parse_event(ct("AuthorizeSecurityGroupIngress", {"groupId": "sg-1", "ipPermissions": {"items": [perm]}}))
+    return {**ev, "ip": "1.2.3.4"}
+
+
+def test_type_0_with_any_code_and_all_icmp_are_told_apart_by_what_the_call_opened():
+    # both reach the history as 0-65535, and a group can hold both to one source: the event's own values say
+    # which was opened
+    reply = sg_review._rule({"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    every = sg_review._rule({"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    ev = _opened(0, -1)
+    assert ev["added"] == [["1", 0, 65535, "0.0.0.0/0"]] and ev["icmp"] == {"1|0|65535|0.0.0.0/0": [[0, -1]]}
+    (it,) = drift_findings(_doc([ev], [every, reply]), NOW)
+    assert "'IpProtocol=icmp,FromPort=0,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in it["cli"]
+    (it,) = drift_findings(_doc([_opened(-1, -1)], [reply, every]), NOW)
+    assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in it["cli"]
+
+
+def test_one_call_that_opens_several_icmp_rules_gets_a_revoke_for_each():
+    reply = sg_review._rule({"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    every = sg_review._rule({"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    wide = sg_review._rule({"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "41.0.0.0/8"}]})
+    # type 0 with any code and all ICMP to one source, and all ICMP to another: each entry has its own values
+    ev = parse_event(ct("AuthorizeSecurityGroupIngress", {"groupId": "sg-1", "ipPermissions": {"items": [
+        {"ipProtocol": "icmp", "fromPort": 0, "toPort": -1, "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}},
+        {"ipProtocol": "icmp", "fromPort": -1, "toPort": -1, "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}, {"cidrIp": "41.0.0.0/8"}]}}]}}))
+    assert ev["icmp"] == {"1|0|65535|0.0.0.0/0": [[0, -1], [-1, -1]], "1|0|65535|41.0.0.0/8": [[-1, -1]]}
+    items = drift_findings(_doc([{**ev, "ip": "1.2.3.4"}], [reply, every, wide]), NOW)
+    assert sorted(it["cli"].split("--ip-permissions ")[1] for it in items) == [
+        "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'",
+        "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=41.0.0.0/8}]'",
+        "'IpProtocol=icmp,FromPort=0,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'"]
+    assert ev["icmp"]["1|0|65535|0.0.0.0/0"] == [[0, -1], [-1, -1]], "the saved event is read, not used up"
+
+
+def test_an_icmpv6_rule_opened_to_an_ipv6_source_keeps_its_type_and_other_events_carry_nothing():
+    v6 = sg_review._rule({"IpProtocol": "icmpv6", "FromPort": 0, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "::/0"}]})
+    (it,) = drift_findings(_doc([_opened(0, -1, cidr6="::/0")], [v6]), NOW)
+    assert "'IpProtocol=icmpv6,FromPort=0,ToPort=-1,Ipv6Ranges=[{CidrIpv6=::/0}]'" in it["cli"]
+    assert "icmp" not in parse_event(ct("AuthorizeSecurityGroupIngress", {"groupId": "sg-1", "ipPermissions": perms("0.0.0.0/0")}))
+    ping = {"items": [{"ipProtocol": "icmp", "fromPort": 8, "toPort": -1, "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}}]}
+    closed = parse_event(ct("RevokeSecurityGroupIngress", {"groupId": "sg-1", "ipPermissions": ping}))
+    assert closed["removed"] == [["1", 8, 65535, "0.0.0.0/0"]] and "icmp" not in closed, "kept only for what a call opened"
+
+
+def test_a_rule_history_saved_before_events_kept_the_icmp_type_reads_0_65535_as_all_icmp():
+    reply = sg_review._rule({"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    old = {k: v for k, v in _opened(0, -1).items() if k != "icmp"}
+    (it,) = drift_findings(_doc([old], [reply]), NOW)
+    assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in it["cli"], "the known limit"
+    ping = sg_review._rule({"IpProtocol": "icmp", "FromPort": 8, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    old = {k: v for k, v in _opened(8, -1).items() if k != "icmp"}
+    (it,) = drift_findings(_doc([old], [ping]), NOW)
+    assert "'IpProtocol=icmp,FromPort=8,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in it["cli"]
+
+
+def test_the_revoke_without_a_rule_id_for_tcp_is_word_for_word_what_it_was():
+    (tcp,) = drift_findings(_doc([_ev([["6", 22, 22, "0.0.0.0/0"]])], [_rule("0.0.0.0/0")]), NOW)
+    assert tcp["cli"] == ("python sg_db.py exec --reason 'sg_review: tcp 22 opened to 0.0.0.0/0 by jdoe' -- aws ec2 "
+                          "revoke-security-group-ingress --region eu-west-1 --group-id sg-1 "
+                          "--ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=0.0.0.0/0}]'")
