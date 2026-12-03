@@ -164,20 +164,26 @@ def test_two_processes_that_read_the_same_hours_store_them_once():
     assert _held("210987654328")[0] == ["10.0.0.1"] * 3
 
 
-@pytest.mark.parametrize("account, differs", [
-    ("210987654329", {"st": "failed"}),  # it failed there
-    ("210987654330", {"egr": 1}),  # read with outbound traffic there, without it here
-    ("210987654331", {"tail": True}),  # an unfinished last hour there
-    ("210987654332", {"st": "cut", "top": 1}),  # cut at the row limit there
+PART = {"err": "detail query Failed"}  # one of the slice's queries failed: it holds only part of its hours
+
+
+@pytest.mark.parametrize("account, there, here", [
+    ("210987654329", {"st": "failed"}, {}),  # it failed there
+    ("210987654330", {"egr": 1}, {}),  # read with outbound traffic there, without it here
+    ("210987654331", {"tail": True}, {}),  # an unfinished last hour there
+    ("210987654332", {"st": "cut", "top": 1}, {"st": "cut"}),  # cut at the row limit there: the same state here
+    ("210987654333", {"pc": True}, {}),  # its internet rows were cut there
+    ("210987654334", PART, {}),  # only part of the hours there
+    ("210987654335", {}, PART),  # only part of them here
+    ("210987654336", PART, PART),  # part in both, and not the same part
 ])
-def test_a_different_kind_of_read_of_the_same_hours_does_not_stand_in_for_this_one(account, differs):
+def test_a_different_kind_of_read_of_the_same_hours_does_not_stand_in_for_this_one(account, there, here):
     now = time.time()
     a, b = _two_holders(account, now)
     _add(a, "other-kind", now)
-    a["chunks"][-1].update(differs)
+    a["chunks"][-1].update(there)
     _add(b, "from-b", now)
-    if "top" in differs:
-        b["chunks"][-1]["st"] = "cut"  # the same state, so only the row-limit mark tells them apart
+    b["chunks"][-1].update(here)
     sg_review.save(a)
     sg_review.save(b)
     assert _held(account)[0] == ["10.0.0.1"] * 3 + ["from-b", "other-kind"]

@@ -559,12 +559,15 @@ def review_save(doc: dict, schema: str | None = None) -> None:
 SLICE_ROWS = ("rows", "pub", "rst")  # a slice's flow-log rows: everything else is its meta
 
 
-def _same_slice(c: dict) -> tuple:
+def _same_slice(c: dict) -> tuple | None:
     """What makes two slices the same read: its region, hours and state, and whether it has outbound traffic
-    (egr), is an unfinished last hour (tail) or was cut at the row limit after a finer read (top). A read
-    treats slices that differ in any of these differently, so one never stands in for the other."""
+    (egr), is an unfinished last hour (tail), was cut at the row limit after a finer read (top) or had its
+    internet rows cut (pc). A read treats slices that differ in any of these differently, so one never stands
+    in for the other. None for a slice with a failed query: it holds part of its hours, and no two the same part."""
+    if c.get("err"):
+        return None
     return (c.get("r") or "", int(c.get("s") or 0), int(c.get("e") or 0), c.get("st"), "egr" in c,
-            bool(c.get("tail")), bool(c.get("top")))  # fmt: skip
+            bool(c.get("tail")), bool(c.get("top")), bool(c.get("pc")))  # fmt: skip
 
 
 def backfill_slice_meta(schema: str | None = None, batch: int = 200, pause: float = 0.5, stop=None) -> int:
@@ -603,6 +606,7 @@ def _sync_rows(d: Db, table: str, account: str, items: list[dict], cols, names: 
         for k, light in d.execute(f"SELECT id, COALESCE(meta, data - 'rows' - 'pub' - 'rst') FROM {table} "  # noqa: S608
                                   "WHERE id = ANY(?)", (sorted(have - set(mine) - keep),)):  # fmt: skip
             theirs[same(light)] = k
+        theirs.pop(None, None)  # None is never the same as another
     for it in items:
         if it.get("k") in keep:
             continue
