@@ -289,7 +289,7 @@ def internet_routed_subnets(ec2) -> tuple[set[str], set[str], set[str], set[str]
 
 def scan_reach_and_hygiene(ec2, sgs: list[dict], found: list[Finding], account_id: str, account_name: str,
                            region: str) -> tuple[list[Finding], list[dict]]:
-    """Marks each finding open to 0.0.0.0/0 or ::/0 with whether the internet can reach it today (an interface in
+    """Marks each finding open to the internet (0.0.0.0/0, ::/0, a public IPv4 /16 or wider) with whether the internet can reach it today (an interface in
     the group with a public address, in a subnet routed to an internet gateway), and adds: the default group in
     use with rules beyond its own members (MEDIUM), and rules trusting another account's group (MEDIUM). What
     could not be read is an optional error: it does not make the account incomplete."""

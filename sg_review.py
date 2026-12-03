@@ -1912,13 +1912,7 @@ def _behind_vpn(c: str) -> list:
         return []
     if not (sg_tightener.wide_public_v4(net) if net.version == 4 else _wide_v6(c)):
         return [net]
-    out = []
-    for p in map(ipaddress.ip_network, PRIVATE_V4 if net.version == 4 else PRIVATE_V6):
-        if net.subnet_of(p):
-            return [net]
-        if p.subnet_of(net):
-            out.append(p)
-    return out
+    return [p for p in map(ipaddress.ip_network, PRIVATE_V4 if net.version == 4 else PRIVATE_V6) if p.subnet_of(net)]
 
 
 def _net6(c) -> ipaddress.IPv6Network | None:
@@ -3758,14 +3752,25 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str 
         return False, f"its subnet has no {'::/0' if v6 else '0.0.0.0/0'} route to an internet gateway"
     if not v6:
         nacl = (snap.get("nacls") or {}).get(eni.get("subnet", ""))
-        net = ipaddress.ip_network(src, strict=False)
-        # one address the rule lets in: 8.8.8.8, or the range's first when it does not hold that one (128.0.0.0/1)
-        probe = SAMPLE_INTERNET if int(net.network_address) <= SAMPLE_INTERNET <= int(net.broadcast_address) \
-            else int(net.network_address)
-        if nacl and (v := _nacl_refuses(nacl, probe, str(rule["proto"]), rule["from"], rule["to"])):
+        refused = [_nacl_refuses(nacl, a, str(rule["proto"]), rule["from"], rule["to"])
+                   for a in _public_probes(nacl, src)] if nacl else []
+        if refused and all(refused) and (v := refused[0]):
             return False, f"network ACL {v['acl']} rule {v['rule']} refuses the internet"
     addr = eni["ipv6"][0] if v6 else eni["public"]
     return True, f"{addr} is public and routed to an internet gateway"
+
+
+def _public_probes(nacl: dict, src: str) -> list[int]:
+    """Public addresses in `src` that between them meet every network ACL verdict: the verdict, and whether an
+    address is on the internet, change only at an entry's or a private block's edges, so the edges are enough."""
+    net = ipaddress.ip_network(src, strict=False)
+    a, b = int(net.network_address), int(net.broadcast_address)
+    edges = {a, SAMPLE_INTERNET}
+    for c in [x.get("cidr") for x in nacl.get("entries") or []] + [str(n) for n in sg_tightener.NOT_INTERNET_V4]:
+        if iv := sg_ipintel.cidr_iv(c):
+            edges |= {iv[0], iv[1] + 1}
+    blocks = [(int(n.network_address), int(n.broadcast_address)) for n in sg_tightener.NOT_INTERNET_V4]
+    return sorted(p for p in edges if a <= p <= b and not any(lo <= p <= hi for lo, hi in blocks))
 
 
 def _wide_v6(c: str) -> ipaddress.IPv6Network | None:
@@ -4384,7 +4389,8 @@ def reach_model(doc: dict) -> dict:
                 pc = rule_port_class(r)
                 rules.append({"region": region, "group": gid, "gname": g.get("name", ""), "proto": str(r["proto"]),
                               "from": r["from"], "to": r["to"], "ports": ports_label(r), "cidrs": cidrs, "refs": refs,
-                              "cls": pc.get("cls", ""), "svc": pc.get("svc", ""), "risky": bool(pc.get("risky"))})  # fmt: skip
+                              "cls": pc.get("cls", ""), "svc": pc.get("svc", ""), "risky": bool(pc.get("risky")),
+                              "open": [c for c in cidrs if open_source(c)]})  # fmt: skip
     return {"rules": rules, "assets": assets}
 
 
@@ -5063,7 +5069,7 @@ def cmd_reach(args) -> int:
         return 0
     s = got["summary"]
     print(f"{got['address']} can reach {s['groups']} security group(s) on {s['interfaces']} interface(s); "
-          f"{s['risky']} on risky ports, {s['open_to_all']} only because the rule is open to every IP address")
+          f"{s['risky']} on risky ports, {s['open_to_all']} only because the rule is open to the internet")
     if got["groups_in"]:
         print(f"  its own interface is in {', '.join(got['groups_in'])}")
     for x in got["rows"]:

@@ -117,7 +117,8 @@ def plan_rule(r: dict) -> dict:
     return {"key": f"{r['region']}|{r['group']}|{r['proto']}|{r['from']}|{r['to']}|{r['source']}",
             "region": r["region"], "group": r["group"], "gname": r.get("gname", ""), "proto": str(r["proto"]),
             "from": int(r["from"]), "to": int(r["to"]), "ports": r.get("ports", ""), "source": r["source"],
-            "v6": ":" in r["source"], "desc": r.get("desc", ""), "status": status, "note": r.get("note", ""),
+            "v6": ":" in r["source"], "open": sg_review.open_source(r["source"]), "desc": r.get("desc", ""),
+            "status": status, "note": r.get("note", ""),
             "action": action, "new": new, "addresses": allowed,
             "new_addresses": allowed if new is None else new_addr,
             "internal": internal, "new_internal": new_internal,
@@ -299,9 +300,6 @@ def find_merges(plan_groups: list[dict], groups: dict, chosen: set | None = None
     return merges
 
 
-OPEN = ("0.0.0.0/0", "::/0")
-
-
 def _private(net) -> bool:
     """Inside the private ranges the product uses. Not ipaddress's is_private, which also counts documentation
     and reserved ranges (203.0.113.0/24, 2001:db8::/32) that are public as far as a security group goes."""
@@ -317,7 +315,7 @@ def _fits(own: set, union: set) -> bool:
     extra = union - own
     if not extra:
         return True
-    if any(t[4] in OPEN for t in extra):
+    if any(sg_review.open_source(t[4]) for t in extra):
         return False
     have_ports, sources = {t[:4] for t in own}, {t[4] for t in own}
     new_ports = {t[:4] for t in extra} - have_ports

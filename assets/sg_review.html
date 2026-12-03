@@ -631,10 +631,10 @@ details.xr-fold > summary { margin: 0 0 10px; }
     const now = sum(got.rows), aft = sum(got.rows.filter((x) => x.after !== "removed"));
     const arrow = (a, b) => (a === b ? num(a) : `${num(a)} → <strong>${num(b)}</strong>`);
     $("#reachSum").innerHTML = [["Security groups", arrow(now.g, aft.g)], ["Interfaces", arrow(now.i, aft.i)], ["Risky ports (admin, databases…)", arrow(now.k, aft.k)],
-      ["Only because a rule is open to all", num(got.rows.filter((x) => x.via === "0.0.0.0/0" || x.via === "::/0").length)]].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")
+      ["Only because a rule is open to all", num(got.rows.filter((x) => (x.open || []).includes(x.via)).length)]].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")
       + (got.own.length ? `<div><dt>Its own interface is in</dt><dd class="small">${got.own.map((g) => `<code>${esc(g)}</code>`).join(" ")}</dd></div>` : "");
     const pill = { kept: "", narrowed: `<span class="pill" style="--p:var(--good)">still reachable, rule narrowed</span>`, removed: `<span class="pill" style="--p:var(--good)">cut off</span>` };
-    $("#reachRules").innerHTML = got.rows.length ? `<thead><tr><th>Security group</th><th>Ports</th><th>Let in by</th><th>Interfaces</th><th>After Tighten</th></tr></thead><tbody>${got.rows.map((x) => `<tr><td>${esc(x.gname || x.group)}<div class="small muted"><code>${esc(x.group)}</code> · ${esc(x.region)}</div></td><td>${x.risky ? "⚠ " : ""}${esc(x.ports)}${x.svc ? `<div class="small muted">${esc(x.svc)}</div>` : ""}</td><td><code>${esc(x.via)}</code>${x.via === "0.0.0.0/0" || x.via === "::/0" ? ` <span class="pill" style="--p:var(--warn-ink)">open to all</span>` : ""}</td><td>${x.assets.length ? x.assets.slice(0, 4).map((a) => `${esc(a[1] || "interface")} <code>${esc(a[2])}</code>`).join("<br>") + (x.assets.length > 4 ? `<br><span class="small muted">and ${num(x.assets.length - 4)} more</span>` : "") : `<span class="muted">none attached</span>`}</td><td>${pill[x.after] || '<span class="muted">unchanged</span>'}</td></tr>`).join("")}</tbody>` : `<tbody><tr><td class="muted">No security group lets this address in.</td></tr></tbody>`;
+    $("#reachRules").innerHTML = got.rows.length ? `<thead><tr><th>Security group</th><th>Ports</th><th>Let in by</th><th>Interfaces</th><th>After Tighten</th></tr></thead><tbody>${got.rows.map((x) => `<tr><td>${esc(x.gname || x.group)}<div class="small muted"><code>${esc(x.group)}</code> · ${esc(x.region)}</div></td><td>${x.risky ? "⚠ " : ""}${esc(x.ports)}${x.svc ? `<div class="small muted">${esc(x.svc)}</div>` : ""}</td><td><code>${esc(x.via)}</code>${(x.open || []).includes(x.via) ? ` <span class="pill" style="--p:var(--warn-ink)">open to all</span>` : ""}</td><td>${x.assets.length ? x.assets.slice(0, 4).map((a) => `${esc(a[1] || "interface")} <code>${esc(a[2])}</code>`).join("<br>") + (x.assets.length > 4 ? `<br><span class="small muted">and ${num(x.assets.length - 4)} more</span>` : "") : `<span class="muted">none attached</span>`}</td><td>${pill[x.after] || '<span class="muted">unchanged</span>'}</td></tr>`).join("")}</tbody>` : `<tbody><tr><td class="muted">No security group lets this address in.</td></tr></tbody>`;
   }
 
   function readPanel() {
@@ -1390,7 +1390,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     const rep = state.rep, why = [], lines = [];
     const host = hostOf(x.src);
     const act = (rep.active || []).find((a) => a.src === x.src);
-    const allowed = (ip2n(x.src) != null || isV6(x.src)) ? reachOf(x.src).rows.filter((r) => r.via !== "0.0.0.0/0" && r.via !== "::/0") : [];
+    const allowed = (ip2n(x.src) != null || isV6(x.src)) ? reachOf(x.src).rows.filter((r) => !(r.open || []).includes(r.via)) : [];
     const bad = ["threat", "anon", "scanner"].includes(x.group) || x.sweep;
     if (host) { lines.push(`<strong>Your interface:</strong> ${hostLine(host)}`); why.push(`your ${host.kind}${host.name ? ` ${host.name}` : ""}${host.os ? ` (${host.os})` : ""}`); }
     if (act) {

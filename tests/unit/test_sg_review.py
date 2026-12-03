@@ -1509,3 +1509,6 @@ def test_a_public_ipv4_range_of_a_16_or_wider_counts_as_open_on_every_page():
     model = {"rules": [{**row, "proto": "6", "from": 22, "to": 22, "cls": "admin", "svc": "SSH", "risky": True,
                         "cidrs": [c], "refs": []} for c in ("41.0.0.0/8", "41.0.0.0/17")], "assets": {}}
     assert sg_review.reach(model, "41.0.0.5")["summary"]["open_to_all"] == 1
+    # the page works the reach out itself: each rule says which of its ranges are open
+    opens = {c: r["open"] for r in sg_review.reach_model(doc)["rules"] for c in r["cidrs"] if c.startswith("41.")}
+    assert opens == {"41.0.0.0/8": ["41.0.0.0/8"], "41.0.0.0/17": []}

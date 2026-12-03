@@ -297,3 +297,9 @@ def test_the_acl_is_checked_for_an_address_the_wide_rule_lets_in():
     assert found("41.0.0.0/8", (10, True, "41.0.0.0/8"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
     assert found("41.0.0.0/8", (10, False, "41.0.0.0/8"), (100, True, "0.0.0.0/0")) == [("latent-open", "low")]
     assert found("128.0.0.0/1", (10, False, "0.0.0.0/1"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]
+    # a deny on part of the range leaves the rest let in
+    assert found("41.0.0.0/8", (5, False, "41.0.0.0/24"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]
+    assert found("0.0.0.0/0", (5, False, "8.8.8.0/24"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]
+    # what the ACL lets in must be on the internet: private space is not, 11.0.0.0/8 is
+    assert found("0.0.0.0/0", (10, True, "10.0.0.0/8"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("0.0.0.0/0", (10, True, "10.0.0.0/7"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
