@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import gzip
 import ipaddress
 import random
+import re
 
 import pytest
 
@@ -552,6 +554,9 @@ class TestFlowLogCoverage:
     def test_unknown_coverage_skips_nothing(self):
         assert sg_tightener.groups_outside_flow_log_coverage([_vpc_group("sg", "vpc-2")], [], None) == {}
 
+    def test_coverage_known_to_be_nothing_skips_every_group(self):  # only Parquet flow logs matched
+        assert list(sg_tightener.groups_outside_flow_log_coverage([_vpc_group("sg", "vpc-2")], [], [])) == ["sg"]
+
     def test_skipped_groups_are_left_alone_and_listed(self):
         sgs = [_vpc_group("sg-in", "vpc-1"), _vpc_group("sg-out", "vpc-2")]
         plan = build_plan(sgs, ["10.1.1.1"], skip={"sg-out": "not logged"})
@@ -957,8 +962,122 @@ def test_unreadable_s3_objects_fail_the_read_and_name_the_first():
 
         def get_object(self, Bucket, Key):
             if Key in ("k7.log", "k12.log"):
-                raise OSError("AccessDenied")
+                raise OSError("AccessDenied" if Key == "k7.log" else "SlowDown")
             return {"Body": io.BytesIO(b"line\n")}
 
-    with pytest.raises(RuntimeError, match=r"2 of 20 .* s3://b/k7\.log "):
+    with pytest.raises(RuntimeError, match=r"2 of 20 .* s3://b/k7\.log \(AccessDenied\): refusing"):
         list(sg_tightener.iter_s3_flow_log_lines(S3(), "b", "", t - dt.timedelta(hours=1), t + dt.timedelta(hours=1)))
+
+
+_FLOW_LINE = b"2 123456789012 eni-0a 198.51.100.7 10.0.0.5 40000 443 6 1 60 1 2 ACCEPT OK\n"
+
+
+class _OneBucket:
+    """S3 holding ``objects`` (key: body, or an exception to raise), all written at _S3_TIME."""
+
+    def __init__(self, objects: dict):
+        self.objects, self.asked = objects, []
+
+    def get_paginator(self, name):
+        page = {"Contents": [{"Key": k, "LastModified": _S3_TIME} for k in self.objects]}
+        return type("P", (), {"paginate": lambda self, **kw: [page]})()
+
+    def get_object(self, Bucket, Key):
+        import io
+
+        self.asked.append(Key)
+        if isinstance(self.objects[Key], Exception):
+            raise self.objects[Key]
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+
+_S3_TIME = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def _sources_in_s3(s3) -> list[str]:
+    """What the S3 reader makes of the bucket: the source addresses read from its objects."""
+    hour = dt.timedelta(hours=1)
+    ips: set = set()
+    for _obj, lines in sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour):
+        ips |= sg_tightener.ips_from_flow_log_lines(lines, DEFAULT_LOG_FORMAT_FIELDS)
+    return sorted(ips)
+
+
+def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(monkeypatch, tmp_path):
+    """The text read was written by no flow log found here, so analyse records that nothing is covered and plan
+    holds every group back. Before, the Parquet flow log's VPC counted as covered by text it never wrote."""
+    import io
+    import json
+
+    recent = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    flow_log = {"FlowLogId": "fl-0parquet", "ResourceId": "vpc-1", "LogDestinationType": "s3",
+                "LogDestination": "arn:aws:s3:::b/p", "FlowLogStatus": "ACTIVE", "TrafficType": "ALL",
+                "DestinationOptions": {"FileFormat": "parquet"}}  # fmt: skip
+    pages = {"describe_flow_logs": [{"FlowLogs": [flow_log]}],
+             "describe_security_groups": [{"SecurityGroups": [_vpc_group("sg-1", "vpc-1"), _vpc_group("sg-2", "vpc-2")]}],
+             "list_objects_v2": [{"Contents": [{"Key": "p/x.log", "LastModified": recent}]}]}  # fmt: skip
+
+    class Client:
+        def get_paginator(self, name):
+            found = pages.get(name, [{}])  # no interfaces, no endpoint services, no VPCs
+            return type("P", (), {"paginate": lambda self, **kw: found})()
+
+        def get_object(self, Bucket, Key):
+            return {"Body": io.BytesIO(_FLOW_LINE)}
+
+    monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: Client())
+    out = tmp_path / "approved.json"
+    sg_tightener.run_analyse(sg_tightener.AnalyseConfig(
+        region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="p", out_path=str(out)))
+    approved = json.loads(out.read_text(encoding="utf-8"))
+    assert approved["ips"] == ["198.51.100.7"] and approved["flow_log_check"]["resources"] == []
+    plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+    assert plan["groups"] == [] and sorted(g["group_id"] for g in plan["skipped_groups"]) == ["sg-1", "sg-2"]
+
+
+@pytest.mark.parametrize("key, pack", [
+    ("x.log", bytes),
+    ("x.log.gz", gzip.compress),
+    ("x.log", gzip.compress),  # gzip is told by its first bytes, not only by the key
+    ("x.log.gz", lambda b: gzip.compress(b[:40]) + gzip.compress(b[40:])),  # several gzip members
+    ("x.log", lambda b: b + b"x PAR1 x\nPAR1"),  # Parquet is told by its first bytes, nothing else
+], ids=["plain", "gzip", "gzip-without-gz-key", "gzip-members", "text-holding-the-parquet-mark"])  # fmt: skip
+def test_s3_flow_log_text_is_read_plain_or_gzipped_whatever_its_key_ends_in(key, pack):
+    assert _sources_in_s3(_OneBucket({key: pack(_FLOW_LINE)})) == ["198.51.100.7"]
+
+
+def test_an_empty_s3_object_holds_no_flows_and_is_no_error():
+    assert _sources_in_s3(_OneBucket({"AWSLogs/": b"", "e.log.gz": b"", "x.log": _FLOW_LINE})) == ["198.51.100.7"]
+
+
+@pytest.mark.parametrize("key, body, why", [
+    ("x.log", b"\x89PNG\r\n\x1a\n\xff\xfe" + _FLOW_LINE, "utf-8"),
+    ("x.log", _FLOW_LINE + b"caf\xe9\n", "utf-8"),  # a byte that is not UTF-8 is an error, not dropped
+    ("x.log.gz", gzip.compress(_FLOW_LINE)[:-12], "end-of-stream marker"),  # cut short
+    ("x.log.gz", _FLOW_LINE, "[Nn]ot a gzipped file"),  # AWS names text flow logs .log.gz: one not gzip is damaged
+    ("x.log.gz", b"\x00" * 64, "[Nn]ot a gzipped file"),
+    ("x.log", b"\x00" * 64, "NUL bytes"),  # zero-filled: every byte is valid UTF-8
+    ("x.log", _FLOW_LINE.decode().encode("utf-16-le"), "NUL bytes"),
+    ("x.log", OSError(), "OSError"),  # an error with no text is named by its kind
+], ids=["binary", "one-bad-byte", "gzip-cut-short", "text-under-gz-key", "zeros-under-gz-key", "zeros", "utf-16",
+        "error-without-text"])  # fmt: skip
+def test_an_s3_object_that_is_not_flow_log_text_fails_the_read_and_is_not_read_as_no_traffic(key, body, why):
+    s3 = _OneBucket({key: body, "later.log": OSError("a later object's reason")})
+    told = rf"2 of 2 .* s3://b/{re.escape(key)} \(.*{why}.*\): refusing.*removes the traffic.*and no flow log with it"
+    with pytest.raises(RuntimeError, match=told):
+        _sources_in_s3(s3)
+    assert s3.asked == [key, "later.log"], "every object is tried, to count what is missing"
+
+
+@pytest.mark.parametrize("key, body", [
+    ("x.log.parquet", b"PAR1\x15\x04\x15\xc8\x01" + _FLOW_LINE + b"PAR1"),
+    ("x.log", b"PAR1 every byte of it plain ASCII PAR1"),  # told by its first bytes: it would pass as text
+    ("x.log.gz", gzip.compress(b"PAR1\x15\x04\x15\xc8\x01PAR1")),
+    ("x.parquet", b"PAR1\x15\x04\x15\xc8\x00\x00"),  # cut short, so no mark at its end, and NUL bytes as Parquet has
+], ids=["parquet", "ascii-under-a-text-key", "gzipped", "cut-short"])  # fmt: skip
+def test_a_parquet_s3_object_stops_the_read_at_once_and_is_not_read_as_no_traffic(key, body):
+    s3 = _OneBucket({"first.log": _FLOW_LINE, key: body, "later.log": _FLOW_LINE})
+    told = rf"^s3://b/{re.escape(key)} is a Parquet file.*only by the console or sg_review, when.*Hive.*Athena.*flow-logs-s3\.md.*leaves out the traffic it logged"
+    with pytest.raises(RuntimeError, match=told):
+        _sources_in_s3(s3)
+    assert s3.asked == ["first.log", key], "nothing after it is downloaded"

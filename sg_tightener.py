@@ -718,6 +718,10 @@ def parse_log_format(log_format: str) -> list[str]:
     return re.findall(r"\$\{([a-z0-9-]+)\}", log_format or "")
 
 
+PARQUET_READ_BY = ("can be read only by the console or sg_review, when the flow log uses Hive-compatible partitions "
+                   "and Athena is set up for its bucket and prefix (docs/flow-logs-s3.md)")
+
+
 @dataclasses.dataclass
 class FlowLogCheck:
     fields: list[str]        # ordered fields the parsers should use
@@ -747,11 +751,23 @@ def check_flow_log_config(
     warnings: list[str] = []
     errors: list[str] = []
 
+    # a flow log that writes Parquet is not read here: it is no coverage, and its format and traffic type bind nothing
+    is_parquet = lambda fl: (fl.get("LogDestinationType") != "cloud-watch-logs"
+                             and (fl.get("DestinationOptions") or {}).get("FileFormat") == "parquet")
+    parquet = [fl for fl in flow_logs if is_parquet(fl)]
+    flow_logs = [fl for fl in flow_logs if not is_parquet(fl)]
+    for fl in parquet:
+        warnings.append(f"flow log {fl.get('FlowLogId', '?')} delivers Parquet files, which are not read here: the "
+                        "traffic it logs " + PARQUET_READ_BY)
+
+    if parquet and not flow_logs:
+        warnings.append("only Parquet flow logs deliver to this destination, so no group is known to be covered by "
+                        "the text read from it: plan will leave every group alone")
     if not flow_logs:
         return FlowLogCheck(
             fields=list(DEFAULT_LOG_FORMAT_FIELDS),
-            warnings=[
-                "no flow log delivering to this destination was found in this "
+            warnings=warnings + [
+                f"no flow log delivering {'text ' if parquet else ''}to this destination was found in this "
                 "account/region, so the log format cannot be verified (the logs "
                 "may be delivered from another account). Analysis will assume "
                 "the DEFAULT format — if these logs use a custom format the "
@@ -762,6 +778,8 @@ def check_flow_log_config(
             ],
             errors=[],
             verified=False,
+            # only Parquet flow logs here: whatever text is read, none of them wrote it, so nothing is known covered
+            resources=[] if parquet else None,
         )
 
     for fl in flow_logs:
@@ -1208,15 +1226,18 @@ def iter_s3_flow_log_lines(
 ) -> Iterator[tuple[dict, list[str]]]:
     """Yield (object summary, lines) for every flow-log object in the window.
 
-    Objects are selected by LastModified. ``.gz`` objects are decompressed.
-    An object that cannot be read is logged and skipped; if any object in the
-    window failed, RuntimeError is raised after the last one, naming how many
-    and the first, so nobody acts on a partial view.
+    Objects are selected by LastModified. A body is decompressed when it is
+    gzip or its key ends in ``.gz``. An object that cannot be read as text (the
+    read fails, the gzip is damaged, the bytes are not UTF-8 or hold a NUL) is
+    logged and skipped; if any object in the window failed, RuntimeError is
+    raised after the last one, naming how many and the first, so nobody acts on
+    a partial view. A Parquet object raises RuntimeError at once: its flows are
+    not read here at all.
     """
     prefix = (prefix or "").rstrip("/")
     total = 0
     failed = 0
-    first = ""
+    first = why = ""
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
@@ -1225,20 +1246,32 @@ def iter_s3_flow_log_lines(
             total += 1
             try:
                 body = s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
-                if obj["Key"].endswith(".gz"):
+                # gzip by its first bytes, since a key need not end in .gz; one that does and is not gzip is damaged
+                if body[:2] == b"\x1f\x8b" or obj["Key"].endswith(".gz"):
                     body = gzip.decompress(body)
-                lines = body.decode("utf-8", errors="ignore").splitlines()
+                parquet = body[:4] == b"PAR1"
+                if b"\x00" in body and not parquet:  # valid UTF-8, and never in a flow log: zero-filled, or UTF-16
+                    raise ValueError("it holds NUL bytes, so it is not flow-log text")
+                lines = [] if parquet else body.decode("utf-8").splitlines()  # strict: binary is an error, not lines to skip
             except Exception as exc:  # noqa: BLE001 — broad on purpose, see docstring
                 failed += 1
-                first = first or obj["Key"]
+                if not first:
+                    first, why = obj["Key"], str(exc) or type(exc).__name__
                 LOG.warning("failed to read s3://%s/%s: %s", bucket, obj["Key"], exc)
                 continue
+            if parquet:  # read as text it gave junk lines and no flows, which looked like no traffic
+                raise RuntimeError(
+                    f"s3://{bucket}/{obj['Key']} is a Parquet file, and flow logs are read here as text only. "
+                    f"A Parquet flow log {PARQUET_READ_BY}. An --s3-prefix that leaves it out leaves out the traffic it logged."
+                )
             yield obj, lines
     if failed:
         raise RuntimeError(
             f"{failed} of {total} S3 flow-log objects could not be read, the first "
-            f"s3://{bucket}/{first} — refusing to act on a partial view. Check IAM "
-            "and bucket policies, and remove or replace any corrupt object."
+            f"s3://{bucket}/{first} ({why}): refusing to act on a partial view. Check IAM, "
+            "KMS and bucket policies, and replace any damaged object: removing a flow-log object "
+            "removes the traffic it logged from the evidence. If it is not a flow log at all, give "
+            "an --s3-prefix that leaves it out and no flow log with it."
         )
 
 

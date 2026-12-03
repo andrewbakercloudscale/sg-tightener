@@ -34,7 +34,7 @@ Written by `analyse`, extended by `sg_diagnose`, read by `plan`.
 
 | Field | Meaning |
 |---|---|
-| `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. `null` when the flow logs could not be found (for example delivered from another account): then nothing is held back, and `plan` warns |
+| `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. A flow log that delivers Parquet is left out, and `[]` when only such flow logs were found: every group is held back. `null` when the flow logs could not be found (for example delivered from another account): then nothing is held back, and `plan` warns |
 | `ips` | Every observed source address, IPv4 then IPv6 (the `src` values of `flows`, plus anything added by hand or by `sg_diagnose`) |
 | `flows` | One entry per distinct accepted ingress (source, destination address, destination port, protocol, logging interface). `dst` prefers `pkt-dstaddr`; `protocol` is the IANA number (`"6"` TCP, `"17"` UDP); `interface` is the `interface-id` that logged it, which ties the flow to one interface even where VPCs reuse addresses. Any of `dst`, `dstport`, `protocol`, `interface` is `null` when the record had none |
 

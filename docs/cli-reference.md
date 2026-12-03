@@ -159,8 +159,8 @@ Read accepted flows and write the observed source addresses.
 | `--region` | required | AWS region |
 | `--days` | `90` | How far back to read |
 | `--log-group` | | CloudWatch Logs group with VPC flow logs |
-| `--s3-bucket` | | S3 bucket with VPC flow logs |
-| `--s3-prefix` | | Prefix inside the bucket, e.g. `AWSLogs/123456789012/vpcflowlogs` |
+| `--s3-bucket` | | S3 bucket with VPC flow logs, as text (gzip or not). An object in the window that is not text fails the read once every object has been tried. A Parquet object fails it at once: only the console and `sg_review` read those, when the flow log uses Hive-compatible partitions and Athena is set up for its bucket and prefix ([flow-logs-s3.md](flow-logs-s3.md)). A flow log that delivers Parquet does not count as coverage, so `plan` leaves alone the groups no text flow log covers |
+| `--s3-prefix` | | Prefix inside the bucket, e.g. `AWSLogs/123456789012/vpcflowlogs`. Every object whose key starts with it and that was written in the window is read, so it must match flow-log text only |
 | `--out` | `approved.json` | Output file |
 
 Fails if the flow-log configuration cannot support the analysis, or if no
@@ -225,7 +225,7 @@ Region is read from the manifest.
 | `--hours` | `24` | Window of `REJECT` flows to read, in hours (minimum 1) |
 | `--approved` | `approved.json` | File to record refused flows in, for the next plan |
 | `--manifest` | | The manifest `apply` wrote: flows its revoked rules would have admitted are marked as caused by the tightening |
-| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source |
+| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source (S3 as text only, see `analyse`) |
 | `--apply` | off | Kept for compatibility; the commands to restore access are always printed |
 
 Needs `${dstaddr}` and `${dstport}` in the log format. Exit codes: `0` nothing
@@ -239,7 +239,7 @@ refused, or refused and recorded; `1` refused and not recorded.
 |---|---|---|
 | `--region` | required | AWS region |
 | `--groups` | discover | Comma-separated `sg-…` ids. Omit to derive them from the rejected flows' destination interfaces |
-| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source |
+| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source (S3 as text only, see `analyse`) |
 | `--hours` | `24` | Window of `REJECT` flows to read |
 | `--tolerance` | `0.30` | Fraction of unused addresses allowed inside a grouping block (same meaning and fitting as `plan`) |
 | `--ports` | all | Destination ports or ranges to act on, e.g. `443,5432,8000-8100` |
@@ -341,7 +341,7 @@ python sg_viz.py overlay --data viz-data.json --plan plan.json
 |---|---|---|
 | `--days` / `--hours` | 7 days | Window, ending now |
 | `--bucket` | 1h up to 7 days, 6h up to 31, then 1 day | Seconds per timeline bucket |
-| `--log-group` / `--s3-bucket` `--s3-prefix` | | Where the flow logs are |
+| `--log-group` / `--s3-bucket` `--s3-prefix` | | Where the flow logs are (S3 as text only, see `analyse`) |
 | `--plan` | | Mark every observed accepted connection the plan would stop (`plan_impact: blocked`) |
 
 Large windows are split under the Logs Insights 10,000-row limit, as in `analyse`.
