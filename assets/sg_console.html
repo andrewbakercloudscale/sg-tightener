@@ -1008,7 +1008,8 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div class="small muted" id="xrNote">The selected account's security groups, flow logs and account summary. What is already stored is kept: only hours never read are read, and the price is shown before anything is spent.</div>
     </div>
     <h2>Remediate an account</h2>
-    <p class="lede">Pick an account. Its flow logs over the look back decide what every security group should let in:
+    <p class="lede"><b>This page answers: for one account, which firewall rules let in far more than is used, what should they be instead, and how do I get that change approved and made?</b>
+      Pick an account. Its flow logs over the look back decide what every security group should let in:
       narrower sources, fewer ports, unused rules removed, and groups that end up letting in the same traffic merged
       into one. Untick anything sensitive, then propose. The approver only approves. If something breaks after it is
       applied, it shows on <b>Rejected traffic</b>, where <b>Fix…</b> lets it in again.</p>
@@ -1030,8 +1031,13 @@ section.nodata .card:not(.empty-state) { display: none; }
     <div id="xBody"></div>
   <div id="fixRules" class="fix-rules">
     <div class="eyebrow">Security groups</div><h2 style="margin-top:2px">Rules and interfaces, region by region</h2>
-    <p class="lede">Every group's rules as they stand, with anything waiting to be applied. Open a group to change a rule
-      by hand, keep a change someone made in AWS, and <b>Apply approved changes</b> to make them in AWS.</p>
+    <p class="lede"><b>This part answers: what do this account's firewall rules say today, region by region, and which approved changes are waiting to be made in AWS?</b></p>
+    <div class="intro"><p><span class="k">What you are looking at:</span> one row per security group (a named set of firewall rules) in the region picked in the first box. <b>Interfaces</b> is how many network connections of servers and services the group protects; <b>Rules</b> is how many rules it holds. A <b>pending</b> tag means a change has been asked for or approved but AWS does not hold it yet. The groups with the most to take away come first.</p>
+      <p><span class="k">Why it matters:</span> an approved change does nothing until it is applied, so a rule that was agreed to be too wide stays open to attackers until someone presses <b>Apply</b>. A change someone made straight in AWS, outside this tool, skipped the second person's check.</p>
+      <p><span class="k">What to do:</span> start with the groups at the top and press <b>View details</b> to see each rule, what the flow logs say about it and what it should become. Press <b>Refresh from AWS</b> first to catch changes made outside this tool. When changes are approved, an engineer presses <b>Apply approved changes</b>: it shows exactly what will change before anything is touched. Nothing to do here if no group shows a pending tag.</p>
+      <dl class="terms"><dt>Security group</dt><dd>A named set of firewall rules saying which addresses may connect, and on which port (numbered door, such as 443 for web)</dd><dt>Interface</dt><dd>The network connection of one server, database or service; a group protects every interface it is on</dd><dt>On no interface</dt><dd>A group attached to nothing: it protects nothing and could be deleted</dd></dl>
+      <details><summary>Technical detail</summary><div>Every group's rules as they stand, with anything waiting to be applied. Open a group to change a rule
+      by hand, keep a change someone made in AWS, and <b>Apply approved changes</b> to make them in AWS. <b>Propose keeping what AWS holds</b> records the rules as AWS holds them as the wanted state, after review. 50 groups to a page.</div></details></div>
     <div class="tools">
       <select id="gWhere" aria-label="Region"></select>
       <input id="gFilter" type="search" placeholder="Filter groups and rules…" aria-label="Filter groups">
@@ -1073,7 +1079,11 @@ section.nodata .card:not(.empty-state) { display: none; }
       </details>
     </div>
     <h3>Assets (network interfaces) and their groups</h3>
-    <p class="lede">Every interface, what it is attached to and the groups it carries; every change to them is in the audit trail. To tighten one asset on its own, <code>sg_db.py asset-plan --eni … --approved approved.json</code> gives it a group of its own from its own flows; propose it with <code>sg_db.py asset-propose</code>, and it is approved and applied here. Auto scaling, EKS, ECS and AWS-managed interfaces inherit their groups: tighten the groups instead.</p>
+    <div class="intro"><p><span class="k">What you are looking at:</span> one row per network interface (the network connection of one server, database or service) in this region: what it belongs to, its addresses, and the security groups on it. <b>Own group?</b> says whether it could be given a set of rules just for itself.</p>
+      <p><span class="k">Why it matters:</span> a server gets everything that any one of its groups lets in, so one wide group on it leaves it open whatever the others say. A change to its groups made outside this tool skipped approval.</p>
+      <p><span class="k">What to do:</span> nothing, unless you are checking one server. Press <b>History</b> to see every change to its groups, who made it and whether it went through approval. Where <b>Own group?</b> says <i>no</i>, the server takes its groups from whatever built it (auto scaling, Kubernetes, AWS itself): tighten the groups in the list above instead.</p>
+      <dl class="terms"><dt>Own group?</dt><dd><i>possible</i>: it can be given rules of its own; <i>no</i>: its groups are set by whatever created it</dd><dt>Attached to</dt><dd>The server (instance) or auto scaling group it belongs to; a dash means a service AWS runs</dd></dl>
+      <details><summary>Technical detail</summary><div>Every interface, what it is attached to and the groups it carries; every change to them is in the audit trail. To tighten one asset on its own, <code>sg_db.py asset-plan --eni … --approved approved.json</code> gives it a group of its own from its own flows; propose it with <code>sg_db.py asset-propose</code>, and it is approved and applied here. Auto scaling, EKS, ECS and AWS-managed interfaces inherit their groups: tighten the groups instead. 50 interfaces to a page.</div></details></div>
     <div class="card scroll"><table><thead><tr><th>Interface</th><th>Attached to</th><th>IP addresses</th><th>Groups</th><th>Own group?</th><th></th></tr></thead><tbody id="assetRows"></tbody></table></div>
   </div>
 
@@ -2783,7 +2793,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       openPropose({group: gid, op: "remove", rule: r});
     });
   }
-  function groupDetail(g) {
+  function groupDetail(g, pg) {
     const plan = new Map(planFor(g.id).map((r) => [planKey(g.id, r), r]));
     const rows = g.rules.map((r, i) => {
       const v = r.direction === "in" ? plan.get(planKey(g.id, r)) : null;
@@ -2792,8 +2802,8 @@ section.nodata .card:not(.empty-state) { display: none; }
         <td>${v ? `${actPill(v.action)}<div class="muted small">${esc(v.note || "")}</div>` : `<span class="muted small">${r.direction === "out" ? "outbound: not judged" : "no flow log evidence"}</span>`}</td>
         <td>${v ? newRule(v) : '<span class="muted">—</span>'}</td><td class="small">${v ? cutCell(v) : '<span class="muted">—</span>'}</td>
         <td class="act">${v && isAct(v) ? `<button class="btn sm primary" data-tkey="${esc(v.key)}">Propose</button> ` : ""}${r.state !== "have" ? `<button class="btn sm quiet" data-rm="${esc(g.id)}|${i}">Remove by hand</button>` : ""}</td></tr>`;
-    }).join("");
-    return `<table class="plan-t">${PLAN_HEAD}<tbody>${rows || '<tr><td colspan="5" class="muted">No rules.</td></tr>'}</tbody></table>
+    }).slice(pg ? pg.a : 0, pg ? pg.b : undefined).join("");
+    return `${pg ? pg.bar : ""}<table class="plan-t">${PLAN_HEAD}<tbody>${rows || '<tr><td colspan="5" class="muted">No rules.</td></tr>'}</tbody></table>
       <div class="tools"><button class="btn sm" data-add="${esc(g.id)}">+ Propose a rule by hand</button></div>`;
   }
   async function loadAssets(w) {
@@ -2861,19 +2871,33 @@ section.nodata .card:not(.empty-state) { display: none; }
     };
     const lost = P.changes.filter((c) => c.evidence?.lost.length).length;
     const overN = (P.over_limit || []).length;
-    box.innerHTML = `${overN ? `<div class="flash err" style="margin:0 0 8px"><b>Apply will refuse this: ${overN} group${overN === 1 ? "" : "s"} would go over the rule limit</b>, and AWS would turn away the rules past it after the rest were made. ${P.over_limit.map((x) => `<div class="small"><code>${esc(x)}</code></div>`).join("")}<div class="small">Narrow the plan (Remediate → Narrowing settings) or raise the quota with AWS and the limit there.</div></div>` : ""}<h3 style="margin:0 0 4px">What Apply will change in AWS</h3><p class="small muted" style="margin:0 0 6px">In this order, ${esc($("gStrategy").selectedOptions[0].textContent.toLowerCase())}${P.changes.some((c) => (c.rule.description || "").includes("temporary bridge")) ? ", including the temporary bridge rule(s) added first and removed last" : ""}; rule limit ${P.limit}.</p>
+    box.innerHTML = `${overN ? `<div class="flash err" style="margin:0 0 8px"><b>Apply will refuse this: ${overN} group${overN === 1 ? "" : "s"} would go over the rule limit</b>, and AWS would turn away the rules past it after the rest were made. ${P.over_limit.map((x) => `<div class="small"><code>${esc(x)}</code></div>`).join("")}<div class="small">Narrow the plan (Remediate → Narrowing settings) or raise the quota with AWS and the limit there.</div></div>` : ""}<h3 style="margin:0 0 4px">What Apply will change in AWS</h3>${intro({
+        what: "the exact firewall changes Apply would make, one row per rule added or removed, in the order they are made. <b>Impact</b> says, from the flow logs, whether anything that really connected would be turned away; <b>Asked for by</b> is the approved change request behind it.",
+        why: "this is the last look before AWS is changed. A removal that cuts off a source the flow logs saw can break a working application the moment it is applied.",
+        todo: `read the box under the totals first: green means nothing seen is cut off. If it is not green, check each red <b>will be refused</b> row with the application owner before pressing <b>Apply</b>${P.mode === "enforce" ? "" : " (this account is in surveillance mode, so nothing can be applied yet)"}. If something does break afterwards, it shows on <b>Rejected traffic</b>, where <b>Fix…</b> lets it in again.`,
+        terms: [["add / remove", "a rule put in, or taken out, of a security group"], ["Rule limit", "the most rules AWS lets one group hold; Apply refuses a group that would go over it"]],
+        more: `In this order, ${esc($("gStrategy").selectedOptions[0].textContent.toLowerCase())}${P.changes.some((c) => (c.rule.description || "").includes("temporary bridge")) ? ", including the temporary bridge rule(s) added first and removed last" : ""}; rule limit ${P.limit}. 50 changes to a page.`})}
       <p style="margin:0 0 8px"><b>${S2.remove}</b> rule(s) removed and <b>${S2.add}</b> added, on <b>${S2.groups}</b> group(s)${S2.known ? ` protecting <b>${S2.interfaces}</b> network interface(s)` : ""}, in ${esc(w.account)} ${esc(w.region)}.</p>
       <div class="impact ${lost ? "" : "ok"}">${lost ? `<b>${lost} removal(s) cut off traffic the flow logs saw.</b> Those sources will be refused from the moment it is applied: they show on <b>Rejected traffic</b>, where <b>Fix…</b> lets them in again.` : "<b>Nothing the flow logs saw is cut off.</b> Anything rarer than the flow logs read (a monthly job) would be refused: it shows on <b>Rejected traffic</b> after the next read, where <b>Fix…</b> lets it in again."}</div>
-      <div class="scroll"><table class="small"><thead><tr><th>Group</th><th>Change</th><th>Impact</th><th>Asked for by</th></tr></thead><tbody>${P.changes.map((c) => `<tr><td><b>${esc(c.name)}</b> <code>${esc(c.group)}</code><div class="muted">${c.interfaces} interface(s)${c.instances.length ? ": " + c.instances.map(esc).join(", ") : ""}</div></td>
-        <td><span class="pill" style="--p:${c.op === "add" ? "var(--good)" : "var(--bad)"}">${c.op}</span> ${c.rule.direction === "in" ? "inbound" : "outbound"} ${rt(c)}</td><td>${ev(c)}</td>
-        <td>${c.requests.map((q) => `#${q.id} ${esc(q.reason)}${q.ticket ? " " + esc(q.ticket) : ""}`).join("<br>") || '<span class="muted">a change made by hand or kept from AWS</span>'}</td></tr>`).join("")}</tbody></table></div>
+      <div id="gApplyList"></div>
       ${P.mode === "enforce" ? `<div class="acts"><button class="btn primary" id="gApplyGo">Apply these ${P.changes.length} change(s)</button><button class="btn" id="gApplyNo">Cancel</button></div>`
         : `<p class="small"><b>${esc(w.account)} is in surveillance mode:</b> this is what would change; nothing can be applied until it is switched to enforce.</p><div class="acts"><button class="btn" id="gApplyNo">Close</button></div>`}`;
+    const drawList = () => {
+      const pg = page("apply", P.changes.length, drawList);
+      $("gApplyList").innerHTML = `${pg.bar}<div class="scroll"><table class="small"><thead><tr><th>Group</th><th>Change</th><th>Impact</th><th>Asked for by</th></tr></thead><tbody>${P.changes.slice(pg.a, pg.b).map((c) => `<tr><td><b>${esc(c.name)}</b> <code>${esc(c.group)}</code><div class="muted">${c.interfaces} interface(s)${c.instances.length ? ": " + c.instances.map(esc).join(", ") : ""}</div></td>
+        <td><span class="pill" style="--p:${c.op === "add" ? "var(--good)" : "var(--bad)"}">${c.op}</span> ${c.rule.direction === "in" ? "inbound" : "outbound"} ${rt(c)}</td><td>${ev(c)}</td>
+        <td>${c.requests.map((q) => `#${q.id} ${esc(q.reason)}${q.ticket ? " " + esc(q.ticket) : ""}`).join("<br>") || '<span class="muted">a change made by hand or kept from AWS</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+      pagerAfter($("gApplyList").querySelector("table"), pg.bar);
+    };
+    drawList();
     box.scrollIntoView({behavior: "smooth", block: "start"});
     $("gApplyNo").addEventListener("click", () => { box.hidden = true; box.innerHTML = ""; });
     $("gApplyGo")?.addEventListener("click", (ev2) => act(ev2.target, async () => {
       const res = await api("/api/apply", w);
-      box.innerHTML = `<h3 style="margin:0 0 4px">${res.failed.length ? "Applied, with failures" : "Applied"}</h3>
+      box.innerHTML = `<h3 style="margin:0 0 4px">${res.failed.length ? "Applied, with failures" : "Applied"}</h3>${intro({
+          what: `the result of the apply: how many firewall changes AWS now holds${res.failed.length ? ", and the ones AWS turned down, each with AWS's reason" : ""}.`,
+          why: res.failed.length ? "a failed change means AWS is only part way to the approved rules: some wide rules may still be open, or a new rule may be missing." : "the tighter rules are now live. Anything rare the flow logs never saw (a monthly job) is now refused.",
+          todo: `${res.failed.length ? "give the failures to an engineer: fix the cause (often a permission or the rule limit) and press <b>Apply approved changes</b> again; changes already made are not repeated. " : ""}After the next read, open <b>Rejected traffic</b> for this account and check nothing wanted is being turned away.`})}
         <p style="margin:0 0 8px"><b>${res.done}</b> change(s) made in AWS${res.settled?.length ? `; request(s) ${res.settled.map((i) => "#" + i).join(", ")} now applied` : ""}.</p>
         ${res.failed.length ? `<div class="impact"><b>${res.failed.length} failed:</b><br>${res.failed.map(esc).join("<br>")}</div>` : ""}
         <div class="impact ok">Watch <b>Rejected traffic</b> for ${esc(w.account)} after the next read: anything these changes cut off shows there, with <b>Fix…</b> to let it in again.</div>
@@ -3011,6 +3035,10 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div class="hero-head"><div><div class="eyebrow">Account at a glance</div><h2>${esc(name || p.account)}</h2>
         <div class="hero-meta">${name ? `<span class="chip mono">${esc(p.account)}</span>` : ""}<span class="chip">${regions} ${many(regions, "region")}</span><span class="chip">read ${esc(when(p.at))}${refreshing ? " · reading again…" : ""}</span></div></div>
         </div>
+      ${intro({
+        what: "what this account is and costs: last month's AWS bill, how many servers, databases, storage buckets and other services it runs, and its biggest services by spend.",
+        why: "it sets the stakes before you change any firewall rule: an account with databases and a large bill is likely to be important to the business, so changes there deserve its owner's eye.",
+        todo: "nothing to act on here. Use it to judge how careful to be with the plan below, and to know whom to ask: a large or busy account calls for its owner's review before you propose."})}
       <div class="hero-body">
         <div class="hero-grid">${tiles.join("")}</div>
         ${top.length ? `<div class="hero-top"><h3>Top ${top.length} services by spend · ${esc(month)}</h3>${top.map((x, i) => `<div class="svc"><span class="rk" style="--sc:${SVC_COL[i % SVC_COL.length]}">${i + 1}</span><span class="nm" title="${esc(x.service)}">${esc(x.service)}</span><span class="amt">${usd0(x.cost)}<small>${(x.share * 100).toFixed(1)}%</small></span><span class="svc-bar"><i style="--sc:${SVC_COL[i % SVC_COL.length]};width:${Math.max(1, (x.cost / max) * 100).toFixed(1)}%"></i></span></div>`).join("")}</div>` : ""}
@@ -3209,6 +3237,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     }
     return rows;
   }
+  let auditAll = false;  // the PDF prints every rule the filters show, not one page of them
   function drawAudit() {
     const P = fixPlan;
     if (!P) return;
@@ -3217,15 +3246,23 @@ section.nodata .card:not(.empty-state) { display: none; }
     const rows = all.filter((x) => (!act ? x.act !== "keep" && x.act !== "open" : act === "kept" ? ["keep", "open", "wait", "off"].includes(x.act) : x.act === act)
       && (!ext || x.ext > 0) && (!q || `${x.g.name} ${x.g.id} ${x.r.source} ${x.r.ports} ${x.after} ${x.r.desc}`.toLowerCase().includes(q)));
     $("auditCount").textContent = `${rows.length.toLocaleString()} of ${all.length.toLocaleString()} rules`;
+    const pg = auditAll ? {a: 0, b: rows.length, bar: ""} : page("audit", rows.length, drawAudit);
     const by = new Map();
-    for (const x of rows) { if (!by.has(x.g.id)) by.set(x.g.id, []); by.get(x.g.id).push(x); }
-    $("auditBody").innerHTML = by.size ? [...by.values()].map((xs) => { const g = xs[0].g; return `<div class="au-grp"><h4>${esc(g.name || g.id)} <small>${esc(g.id)} · ${esc(g.region)} · ${g.enis} interface(s)${g.description ? ` · ${esc(g.description)}` : ""}</small></h4>
+    for (const x of rows.slice(pg.a, pg.b)) { if (!by.has(x.g.id)) by.set(x.g.id, []); by.get(x.g.id).push(x); }
+    $("auditBody").innerHTML = intro({
+      what: "every firewall rule the plan touches, grouped by security group: what it lets in now (<b>Before</b>), what it becomes (<b>After</b>), the kind of change, and the reason in plain words, taken from the flow logs. Nothing has been applied.",
+      why: "this is the evidence behind the proposal. An approver, the account owner or an auditor can check each change is justified before it is made, and keep the PDF or CSV as the record.",
+      todo: "tick <b>Only rules letting in internet addresses</b> to see the riskiest first. Check that each <b>Why</b> makes sense for that system; if one does not, untick its group on the Remediate page. Use <b>Export to PDF</b> or <b>Download CSV</b> to share it.",
+      terms: [["Narrowed", "the rule keeps only the addresses that really connected, with a little room around them"], ["Fewer ports", "the rule keeps only the ports (numbered doors) that were used"], ["Removed", "nothing used the rule, so it goes"], ["Unticked", "its group is left out of the proposal"], ["cut hours", "some hours of evidence hit the 10,000-row limit, so a rare source may be missing"]],
+      more: "Every rule the plan changes, what it was, what it becomes and why. <b>Every change</b> hides the rules left as they are; pick <b>Left as they are</b> to see those. 50 rules to a page; the PDF and CSV hold every rule the filters show."})
+      + pg.bar + `<div class="au-list">${by.size ? [...by.values()].map((xs) => { const g = xs[0].g; return `<div class="au-grp"><h4>${esc(g.name || g.id)} <small>${esc(g.id)} · ${esc(g.region)} · ${g.enis} interface(s)${g.description ? ` · ${esc(g.description)}` : ""}</small></h4>
       <table class="au-t"><thead><tr><th style="width:24%">Before</th><th style="width:24%">After</th><th style="width:9%">Change</th><th>Why</th></tr></thead><tbody>
       ${xs.map(({r, after, act, ext, next}) => `<tr><td class="was"><code>${esc(r.source)}</code> ${esc(r.ports)}<div class="muted small">${r.v6 ? "IPv6" : `${fmtN(r.addresses)} address${r.addresses === 1 ? "" : "es"}${ext ? ` · <span class="au-ext">${fmtN(ext)} internet</span>` : ""}`}${r.desc ? ` · ${esc(r.desc)}` : ""}</div></td>
         <td class="now">${after === "removed" ? "Removed" : after === "unchanged" ? '<span class="muted">Unchanged</span>' : auditAfter(r)}${after !== "removed" && after !== "unchanged" && !r.v6 ? `<div class="muted small">${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"}${ext ? ` · ${fmtN(next)} internet` : ""}</div>` : ""}</td>
         <td><span class="au-act ${act}">${act === "off" ? "Unticked" : AU_ACT[act] || esc(act)}</span>${r.cut ? '<div class="muted small" title="Some hours of evidence hit the 10,000 row limit">cut hours</div>' : ""}</td>
         <td>${esc(act === "off" ? "Its group is unticked, so this rule is not part of the proposal." : auditWhy(r, P))}${r.top && r.top.length && r.action !== "remove" ? `<div class="muted small">Seen: ${r.top.map((t) => `<code>${esc(t)}</code>`).join(" ")}${r.seen > r.top.length ? ` and ${(r.seen - r.top.length).toLocaleString()} more` : ""}</div>` : ""}</td></tr>`).join("")}
-      </tbody></table></div>`; }).join("") : '<p class="muted" style="padding:16px 0">No rule matches.</p>';
+      </tbody></table></div>`; }).join("") : '<p class="muted" style="padding:16px 0">No rule matches.</p>'}</div>`;
+    pagerAfter($("auditBody").querySelector(".au-list"), pg.bar);
   }
   function openAudit() {
     const P = fixPlan;
@@ -3253,8 +3290,10 @@ section.nodata .card:not(.empty-state) { display: none; }
       $("auditFind").value.trim() ? `matching "${$("auditFind").value.trim()}"` : ""].filter(Boolean).join(" · ");
     let box = $("auditPrint");
     if (!box) { box = document.createElement("div"); box.id = "auditPrint"; document.body.appendChild(box); }
+    auditAll = true; drawAudit();
     box.innerHTML = `<div class="eyebrow">Security Tightener · audit</div><h2 style="margin:2px 0 4px">Before and after, rule by rule</h2>
       <p class="muted small">Exported ${day} · ${$("auditSub").innerHTML}</p><p class="muted small">${esc($("auditCount").textContent)}${f ? ` · ${esc(f)}` : ""}</p>${$("auditBody").innerHTML}`;
+    auditAll = false; drawAudit();
     document.body.classList.add("print-audit");
     document.title = `Security Tightener - audit - ${P.name || P.account} - ${day}`;
     const done = () => { document.title = t; document.body.classList.remove("print-audit"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
@@ -3272,7 +3311,11 @@ section.nodata .card:not(.empty-state) { display: none; }
   function drawFix() {
     const P = fixPlan, T = P.totals || {};
     if (P.status !== "read") {
-      $("xBody").innerHTML = `<div class="card"><h3>Nothing to work from</h3><p class="muted">${P.status === "no-flow-logs" ? "This account sends no VPC flow logs to CloudWatch Logs: turn them on, wait a few weeks, then read it." : "This account's flow logs have not been read: read them on the Overview first (30 days or more)."}</p></div>`;
+      $("xBody").innerHTML = `<div class="card"><h3>Nothing to work from</h3>${intro({
+        what: P.status === "no-flow-logs" ? "this account keeps no record of the connections that actually happen (flow logs), so there is no evidence to build tighter rules from." : "this account keeps a record of its connections (flow logs), but this console has not read it yet, so there is no evidence to build tighter rules from.",
+        why: "without that evidence nobody can tell which rules are used, so the account cannot be tightened safely: cutting a rule blind could break a working application.",
+        todo: P.status === "no-flow-logs" ? "ask the account's engineers to turn on VPC flow logs to CloudWatch Logs, wait a few weeks so normal use is recorded, then read the account." : "read the account's flow logs (30 days or more) with <b>Re-read this account</b> at the top or on the Overview; the price is shown before anything is spent.",
+        more: P.status === "no-flow-logs" ? "This account sends no VPC flow logs to CloudWatch Logs: turn them on, wait a few weeks, then read it." : "This account's flow logs have not been read: read them on the Overview first (30 days or more)."})}</div>`;
       return;
     }
     const {groups: chosen, merges} = fixChosen();
@@ -3314,11 +3357,18 @@ section.nodata .card:not(.empty-state) { display: none; }
       if (i) return `Open to the whole internet on ${ports}. Only ${seen(g).toLocaleString()} source(s) used it: narrowing to them takes away ${fmtN(cut)} IPv4 addresses.`;
       return `Lets in ${fmtN(g.addresses)} IPv4 addresses on ${g.enis} interface(s), but only ${seen(g).toLocaleString()} source(s) used it. After: ${g.new_addresses ? fmtN(g.new_addresses) : "none (its rules are removed)"}, ${cutPct(g.addresses, g.new_addresses)}: ${focus.find((f) => !f.u && !f.i).g === g ? "the biggest cut in this account" : "the next biggest cut"}.`;
     };
-    const start = focus.length ? `<h4 id="xStart" style="margin:12px 0 4px;scroll-margin-top:12px">Start here</h4><p class="muted small" style="margin:0 0 6px">The ${focus.length === 1 ? "group" : `${focus.length} groups`} to remediate first, and why. Open <b>View details</b> to check who uses it before proposing.</p>
+    const start = focus.length ? `<h4 id="xStart" style="margin:12px 0 4px;scroll-margin-top:12px">Start here</h4>${intro({
+        what: `the ${focus.length === 1 ? "group" : `${focus.length} groups`} to fix first, each with the reason in one sentence. Groups open to the whole internet that nobody outside used come first, then any open to the internet, then the biggest cut.`,
+        why: "these take away the most risk for the least effort: a rule open to the whole internet can be tried by anyone, anywhere.",
+        todo: "for each, press <b>View details</b> and check the sources that would still be let in are ones you expect, then press <b>Propose this group</b>. A second person approves it before anything changes."})}
       <ol class="small" style="margin:0;padding-left:20px">${focus.map((f) => `<li style="margin:0 0 8px">${f.u ? '<span class="pill crit">Critical</span> ' : f.i ? '<span class="pill" style="--p:var(--high)">Open to the internet</span> ' : ""}<b>${esc(f.g.name)}</b> <code class="muted">${esc(f.g.id)}</code> <span class="muted">${esc(f.g.region)}</span><div>${esc(why(f))}</div>
         <div class="acts" style="margin:4px 0 0"><button class="btn sm" type="button" data-xview="${esc(f.g.id)}">View details</button><button class="btn sm primary" type="button" data-xp="${esc(f.g.id)}">Propose this group</button></div></li>`).join("")}</ol>` : '<p class="small"><b>Nothing to change:</b> the flow logs support every rule as it is.</p>';
     const guide = `<div class="card" id="xGuide"><div class="card-head"><div><div class="eyebrow">How to remediate ${esc(P.name || $("xAcct").selectedOptions[0]?.textContent.split(" · ")[0] || "")}</div><h3 style="margin:2px 0 0">What you are looking at, and what to do</h3></div><span class="tools" style="margin:0"><button class="btn sm" type="button" id="xGuideWhy" aria-expanded="false">Explain</button></span></div>
-      <p class="small" style="margin:6px 0">The flow logs from <b>${ymd(P.from)}</b> to <b>${ymd(P.to - 1)}</b> show who actually connected to each security group. Every rule is cut down to what was used: ranges narrowed to the sources seen, unused ports and rules removed. Nothing changes in AWS until a change request is approved and applied.</p>
+      ${intro({
+        what: `this account's remediation plan: tighter firewall rules worked out from the connections that really happened between <b>${ymd(P.from)}</b> and <b>${ymd(P.to - 1)}</b>. Below it: the totals before and after, where the traffic comes from, each group's exposure, groups that can be combined, and the list of groups the plan changes.`,
+        why: "every address a rule lets in that never connects is an unlocked door nobody uses, and an attacker only needs one. Taking those away shrinks what can be attacked without touching anything in use.",
+        todo: "follow the steps below in order: the groups under <b>Start here</b> first, then the whole account. One person proposes; a different person approves under <b>Change requests</b>; then it is applied. Nothing changes in AWS before that.",
+        more: `The flow logs from <b>${ymd(P.from)}</b> to <b>${ymd(P.to - 1)}</b> show who actually connected to each security group. Every rule is cut down to what was used: ranges narrowed to the sources seen, unused ports and rules removed. Nothing changes in AWS until a change request is approved and applied.`})}
       ${start}
       <h4 style="margin:12px 0 4px">Then, for the whole account</h4>
       <ol class="small" style="margin:0;padding-left:20px;line-height:1.7">
@@ -3336,7 +3386,11 @@ section.nodata .card:not(.empty-state) { display: none; }
       ${short ? `<div class="flash">Only <b>${Math.round(P.have_days)} days</b> of flow logs read between these ${Math.round(P.days)} days: rules are narrowed to the sources seen in it and rules nothing used are removed. Anything that runs less often (a monthly job, a DR test) will be refused: it shows on <b>Rejected traffic</b>, where <b>Fix…</b> lets it in again. A longer read makes that less likely. <button class="btn sm" id="xRead">Re-read ${Math.round(P.days)} days for this account</button></div>` : ""}
       ${T.urgent ? `<div class="card urgent"><span class="pill crit">Critical</span> <b>${T.urgent} rule${T.urgent === 1 ? "" : "s"} open to the whole internet (0.0.0.0/0) with no internet traffic through ${T.urgent === 1 ? "it" : "them"}</b> between the two dates. Nothing outside uses ${T.urgent === 1 ? "it" : "them"}, so narrowing ${T.urgent === 1 ? "it" : "them"} closes the exposure without touching traffic in use. ${T.urgent === 1 ? "Its group is" : "Their groups are"} listed first below.<div class="acts">${P.groups.filter((g) => g.urgent).map((g) => `<span><b>${esc(g.name)}</b> <code class="muted small">${esc(g.id)}</code></span><button class="btn sm primary" data-xcrit="${esc(g.id)}">Propose this group</button>`).join("")}</div></div>` : ""}
       <div class="fix-top">
-        <div class="card"><div class="eyebrow">The tightened account</div><h3 style="margin-top:2px;display:flex;align-items:center;gap:10px">Before and after <button class="btn sm" type="button" id="xAudit" title="Every rule: what it was, what it becomes, and why">Explain</button></h3>
+        <div class="card"><div class="eyebrow">The tightened account</div><h3 style="margin-top:2px;display:flex;align-items:center;gap:10px">Before and after <button class="btn sm" type="button" id="xAudit" title="Every rule: what it was, what it becomes, and why">Explain</button></h3>${intro({
+            what: "the whole account in five numbers, today (before) and once the plan is applied (after): how many internet and private addresses the rules let in, how many ports (numbered doors) are open, how many groups are in use and how many interfaces they protect. Groups you untick below stay as before.",
+            why: "the internet figure is the one attackers can reach directly; a big drop there is the main win. Private addresses matter too: a compromised machine inside the network can use them.",
+            todo: "look at the first box first. Press <b>Explain</b> for every rule, before and after, and why, to share with the account owner or an auditor. Nothing to do here if every box says <i>No change</i>.",
+            terms: [["External (internet)", "addresses on the public internet"], ["Internal (private)", "addresses inside your own networks"], ["Port", "a numbered door on a server: 22 remote login, 443 web, 5432 or 3306 databases"]]})}
           <div class="evidence"><span class="chip">${Math.round(P.have_days)} ${many(Math.round(P.have_days), "day")} of flow logs used</span><span class="chip">${ymd(P.from)} → ${ymd(P.to - 1)}</span>${P.stored_from != null ? `<span class="chip">read: ${ymd(P.stored_from)} → ${ymd(P.stored_to - 1)}</span>` : ""}</div>
           <div class="kpis">
             ${kpi("External (internet) IPv4 addresses let in", eBefore, eAfter, fmtN)}
@@ -3346,15 +3400,33 @@ section.nodata .card:not(.empty-state) { display: none; }
             ${kpi("Number of network interfaces protected", T.interfaces, T.interfaces, (n) => n.toLocaleString())}
           </div>
           <p class="small muted">${T.narrowed} rule(s) narrowed, ${T.removed} removed as unused, ${P.merges.length} merge(s).${T.open ? ` <b>${T.open} open to everyone on an internet-facing load balancer's web ports</b>: kept, since its users cannot be listed (not counted above).` : ""}${T.wait > 0 ? ` ${T.wait} with too little evidence: left as they are.` : ""}${T.incomplete ? ` <b>${T.incomplete} of these were narrowed on hours cut at 10,000 rows</b>: a source only in the missing rows is not kept; if one is refused it shows on <b>Rejected traffic</b>. Reading the account again fills those hours in (only the cut hours are charged again).` : ""}</p></div>
-        <div class="card"><div class="eyebrow">Evidence</div><h3 style="margin-top:2px">Where the traffic comes from</h3><p class="muted small">Connections let in between the two dates, by source.</p>${mixBar(T.mix, true)}</div>
+        <div class="card"><div class="eyebrow">Evidence</div><h3 style="margin-top:2px">Where the traffic comes from</h3>${intro({
+          what: "one bar for every connection let in between the two dates, split by who sent it: your own networks, your data centre, AWS, software suppliers and partners, or the rest of the internet. The line under it names the kinds that sent nothing.",
+          why: "it shows who really needs to reach this account. If nothing comes from the internet, any rule open to the internet is pure risk.",
+          todo: "nothing, unless a share surprises you (for example internet traffic to an account that should be internal): ask the account owner before proposing.",
+          more: "Connections let in between the two dates, by source."})}${mixBar(T.mix, true)}</div>
       </div>
-      ${exposed.length ? `<div class="card"><div class="eyebrow">Visualised</div><h3 style="margin-top:2px">IPv4 exposure by group, before and after</h3><p class="muted small" style="margin:0 0 6px">How many IPv4 addresses each group lets in today (red) and after the remediation (green), most exposed first. The bigger the gap, the more the change takes away. <b>not needed</b>: nothing used its rules, so they are removed. <b>View details</b> shows who uses the group and who the new rules keep.</p>
+      ${exposed.length ? `<div class="card"><div class="eyebrow">Visualised</div><h3 style="margin-top:2px">IPv4 exposure by group, before and after</h3>${intro({
+          what: `one row per security group, the ${exposed.length} most exposed first: the red bar is how many addresses it lets in today, the green bar how many after the plan.`,
+          why: "the bigger the gap, the more unused access the change takes away from that group, and the more it is worth doing.",
+          todo: "start at the top. Press <b>View details</b> on a group to see who uses it and who the new rules keep, before proposing it.",
+          terms: [["IPv4", "the usual kind of internet address, such as 203.0.113.7"], ["not needed", "nothing used the group's rules, so they are removed"], ["Log scale", "each step along the bar is ten times more addresses, so very large and small groups fit on one chart"]],
+          more: "How many IPv4 addresses each group lets in today (red) and after the remediation (green), most exposed first. The bigger the gap, the more the change takes away. <b>not needed</b>: nothing used its rules, so they are removed. <b>View details</b> shows who uses the group and who the new rules keep."})}
         <div class="ex-legend"><span><i style="background:color-mix(in srgb, var(--bad) 55%, var(--grid))"></i>Before</span><span><i style="background:var(--good)"></i>After (groups you untick stay as before)</span><span class="muted">Log scale: each step is ten times more addresses. The ${exposed.length} most exposed groups.</span></div>
         ${exposed.map(exRow).join("")}</div>` : ""}
-      ${P.merges.length ? `<div class="card"><h3>Groups to merge</h3><p class="muted small">Once tightened, these let in nearly the same traffic: each takes on at most a few more private IP addresses (256 in all), or one more port from sources it already lets in. Never a public IP address, a risky port or everyone, and never a group that a rule names as its source or destination. Their interfaces move onto one group; the emptied groups stay, on no interface, to delete later.</p>
+      ${P.merges.length ? `<div class="card"><h3>Groups to merge</h3>${intro({
+          what: "sets of groups that, once tightened, let in nearly the same traffic. Each line names the groups, what each would gain, and the one group they would all become.",
+          why: "fewer groups are easier to understand and check; near-duplicates drift apart over time and hide mistakes.",
+          todo: "leave a line ticked to combine those groups as part of the proposal; untick it to keep them apart. Apply the rule changes first, then the combining.",
+          more: "Once tightened, these let in nearly the same traffic: each takes on at most a few more private IP addresses (256 in all), or one more port from sources it already lets in. Never a public IP address, a risky port or everyone, and never a group that a rule names as its source or destination. Their interfaces move onto one group; the emptied groups stay, on no interface, to delete later."})}
         ${P.merges.map((m) => `<label class="merge"><input type="checkbox" data-xmerge="${esc(m.id)}"${fixMergeOff.has(m.id) || m.members.some((x) => fixOff.has(x.id)) ? "" : " checked"}${m.members.some((x) => fixOff.has(x.id)) ? " disabled" : ""}>
           <span>Merge ${m.members.map((x) => `<b>${esc(x.name)}</b>${x.extra.length ? ` <span class="muted small">(gains ${[...x.gain_ports.map((r) => esc(portTxt(r.proto, r.from, r.to))), x.gain_addresses ? `${x.gain_addresses.toLocaleString()} private IP address${x.gain_addresses === 1 ? "" : "es"}` : "", x.gain_v6 ? `${x.gain_v6} IPv6 /64${x.gain_v6 === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")})</span>` : ""}`).join(" + ")} into <b>${esc(m.target_name)}</b> <span class="muted small">${esc(m.region)} · ${m.enis} interface(s) · ${m.rules} rule(s) after</span></span></label>`).join("")}</div>` : ""}
       <div class="card"><details id="xGroups"${fixOpen.has("*") ? " open" : ""}><summary>The ${P.groups.filter((g) => g.changes).length} groups this changes, of ${P.groups.length} (untick any that are sensitive)</summary>
+        ${intro({
+          what: "one row per group the plan changes: how many interfaces it protects, the addresses it lets in before and after, the cut, and where its traffic comes from.",
+          why: "a group you are not sure about (a payment system, something under audit) is safer left out than changed without its owner knowing.",
+          todo: "untick any sensitive group: it stays exactly as it is. Press <b>Propose this group</b> to send one group on its own, or <b>Propose this remediation</b> below for everything ticked.",
+          terms: [["Critical", "open to the whole internet, yet no internet address used it"]]})}
         <div class="scroll"><table class="grp"><thead><tr><th><input type="checkbox" id="xAll" aria-label="Every group"${P.groups.every((g) => !g.changes || !fixOff.has(g.id)) ? " checked" : ""}></th><th>Group</th><th class="num">Interfaces</th><th class="num">IPv4 before</th><th class="num">After</th><th class="num">Change</th><th>Traffic from</th><th class="act"></th></tr></thead><tbody id="xRows"></tbody></table></div></details></div>
       <div class="fix-go"><div><b>${chosen.length}</b> group(s), <b>${nChanges}</b> rule change(s)${merges.length ? `, <b>${merges.length}</b> merge(s)` : ""} · IPv4 let in ${fmtN(aBefore)} → <b>${fmtN(aAfter)}</b> <span class="cut">${cutPct(aBefore, aAfter)}</span></div>
         <button class="btn primary" id="xGo"${chosen.length || merges.length ? "" : " disabled"}>Propose this remediation</button></div>`;
@@ -4141,8 +4213,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     openResolveRows(refusedData.rows.filter((r) => r.account === acct), a.name || acct, acct, a);
   }
   function openResolveRows(rows, title, acct, a = null) {
-    resolveState = {rows, filter: null, acct};
-    pageAt.rsRows = 0;
+    resolveState = {rows, filter: null, n: 60, acct};
+    pageAt.resolve = 0;  // a new set of rows starts on its first page
     $("resolveTitle").textContent = title;
     $("resolveSub").textContent = `${acct ? acct + " · " : ""}${$("fRange").selectedOptions[0].textContent}${a && a.covered < 0.9 ? ` · flow logs cover ${Math.round(Math.max(0, a.covered) * 100)}% of it` : ""}`;
     $("resolveRemediate").hidden = !acct;
@@ -4155,25 +4227,32 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div><span class="muted small">External · internal</span><b>${n((r) => !r.internal)} · ${n((r) => r.internal)}</b></div>
       <div><span class="muted small">Scanning</span><b>${n((r) => r.scan)}</b></div>
       <div><span class="muted small">New this week</span><b>${n((r) => r.new)}</b></div></div>`;
-    const chart = a ? `<h3>Refused over time, by kind of source</h3>${intro({what: "One line for each kind of source (our own machines, AWS services, internet scanners and so on) that this account turned away, over the time window chosen. Up the side, how many in each period; along the bottom, the time.",
-      why: "A flat line is background noise. A jump shows when something changed: one of our machines starting to scan, or an application breaking after a change.",
-      todo: "Nothing, unless a line jumps. If one does, note when and look for that kind of source in the list below.",
-      terms: [["Sources", "Different addresses turned away: one busy address counts once."], ["Flows", "Every connection attempt turned away."]],
-      more: "Each line is one kind of source; up the side, distinct IP addresses (<b>Sources</b>) or connection attempts (<b>Flows</b>) refused in each period; along the bottom, the time."})}${refusedChartHtml([a])}` : "";
-    $("resolveBody").innerHTML = `${facts}${chart}<h3>Where they come from and go to</h3>${intro({what: "These refusals counted a dozen ways in small panels of bars: what to do, kind of source, where from, the busiest addresses and doors, severity, verdict and more. A longer bar means more refused attempts; \"src\" is how many different addresses.",
-      why: "It shows at a glance whether this is mostly internet noise or something to act on.",
-      todo: "Start with <b>What to do</b>: <b>Investigate</b> (one of our machines scanning) and <b>Put back</b> (a rule a change removed) need action; <b>Keep refusing</b> needs nothing. Click any line to narrow the list below to it.",
+    const lead = intro({
+      what: `the connections the firewall turned away${acct ? " in this account" : ""} over the period picked on Rejected traffic: the totals in the boxes, how they changed over time, where they came from and went to, and every source, most serious first.`,
+      why: "most refusals are the firewall doing its job against internet scanners. Two kinds need action: an internal machine trying many doors (it may be compromised), and a real application that is broken because a rule it needs is missing.",
+      todo: "look at <b>Critical · high</b> and <b>Scanning</b> first. In the list, act on the rows whose verdict says to investigate or put back, with <b>Fix…</b> on the row; keep refusing the rest. Nothing to do if every verdict is a scan to keep refusing.",
+      terms: [["Flow", "one record of a connection attempt in the flow logs"], ["External · internal", "sources on the internet, and sources inside your own networks"], ["New this week", "sources first seen in the last seven days"]]});
+    const chart = a ? `<h3>Refused over time, by kind of source</h3>${intro({
+      what: "one line per kind of source (internet, your own networks, AWS and so on); up the side, how many different addresses (<b>Sources</b>) or connection attempts (<b>Flows</b>) were refused in each hour; along the bottom, the time.",
+      why: "a sudden jump, or a new line from your own networks, often marks the moment something changed: a rule removed, or a machine starting to scan.",
+      todo: "look for spikes and when they started; compare them with the dates of recent changes. Nothing to do if the lines are flat background noise from the internet.",
+      more: "Each line is one kind of source; up the side, distinct IP addresses (<b>Sources</b>) or connection attempts (<b>Flows</b>) refused in each hour; along the bottom, the time."})}${refusedChartHtml([a])}` : "";
+    $("resolveBody").innerHTML = `${facts}${lead}${chart}<h3>Where they come from and go to</h3>${intro({
+      what: "the refused connections counted several ways: what to do, kind of source, where from, the busiest source and destination addresses, ports (numbered doors), and more. The top 10 of each.",
+      why: "a pattern stands out here that rows hide: one source behind most refusals, or one port that many sources are trying.",
+      todo: "click a line to narrow the list below to it; <b>Show all</b> above the list brings everything back.",
       more: "Click a line to narrow the list below to it."})}<div class="insights" id="rsInsights">${insightsHtml(rows, {accounts: !acct, click: true, top: 10})}</div>
-      <h3 id="rsListHead">Every refused source, worst first</h3>${intro({what: "One row per address that was turned away, most serious first: the address and what kind it is, the door it tried and on which machine, how many attempts, and the console's verdict with what to do.",
-      why: "Most rows are internet noise. The few that matter are one of our machines scanning (a possible break-in) or wanted traffic a missing rule is blocking (a broken application), and this list puts them at the top.",
-      todo: "Read the verdict on the top rows. <b>A host inside your network is scanning</b>: ask the machine's owner today. <b>Stopped working</b>, <b>Your own traffic is refused</b> or a partner refused: press <b>Fix…</b> and propose the missing rule. <b>Scan refused</b> or <b>Refused</b>: nothing to do. 50 rows to a page.",
-      terms: [["Severity", "Critical (act now), high (act soon), medium (look soon), low and info (nothing to do)."], ["⚠", "A risky door, such as remote login or a database."]],
-      more: "Each source that was refused, most serious first. Read the <b>Verdict</b>: most are scans to keep refusing; act on ones marked to investigate or put back, using the button on the row."})}<div id="rsFilter"></div><div class="scroll"><table class="small"><thead><tr><th>Severity</th>${acct ? "" : "<th>Account</th>"}<th>Source</th><th>Refused on</th><th class="num">Flows</th><th>Verdict and what to do</th><th></th></tr></thead><tbody id="rsRows"></tbody></table></div><div id="rsMore"></div>`;
+      <h3 id="rsListHead">Every refused source, worst first</h3>${intro({
+        what: "one row per address that was turned away, most serious first: how serious, the address and who it is, the port and server it tried, how many attempts, and the verdict.",
+        why: "a verdict to investigate may be a compromised machine; one to put back is a real system that cannot work until a rule lets it in.",
+        todo: "read the <b>Verdict</b> on the red and amber rows first. Most are scans to keep refusing. For one marked to investigate or put back, press <b>Fix…</b>: it shows who the source is and proposes the rule that would let it in, for a second person to approve.",
+        terms: [["Severity", "how serious the refusal is: critical, high, medium, low"], ["Refused on", "the port and our server it tried to reach; ⚠ marks a risky port such as remote login or a database"]],
+        more: "Each source that was refused, most serious first. Read the <b>Verdict</b>: most are scans to keep refusing; act on ones marked to investigate or put back, using the button on the row. 50 sources to a page; the PDF holds every one the filter shows."})}<div id="rsFilter"></div><div class="scroll"><table class="small"><thead><tr><th>Severity</th>${acct ? "" : "<th>Account</th>"}<th>Source</th><th>Refused on</th><th class="num">Flows</th><th>Verdict and what to do</th><th></th></tr></thead><tbody id="rsRows"></tbody></table></div><div id="rsMore"></div>`;
     $("rsInsights").addEventListener("click", (ev) => {
       const el = ev.target.closest("[data-ik]");
       if (!el) return;
       resolveState.filter = {k: el.dataset.ik, v: el.dataset.iv, label: el.getAttribute("title")};
-      pageAt.rsRows = 0;
+      resolveState.n = 60; pageAt.resolve = 0;
       drawResolveRows();
       $("rsListHead").scrollIntoView({behavior: "smooth", block: "start"});
     });
@@ -4183,23 +4262,25 @@ section.nodata .card:not(.empty-state) { display: none; }
   function drawResolveRows() {
     const {rows, filter, acct} = resolveState;
     const shown = filter ? rows.filter((r) => matchInsight(r, filter.k, filter.v)) : rows;
-    const rp = page("rsRows", shown.length, drawResolveRows);
-    $("rsFilter").innerHTML = (filter ? `<p class="small">Only <b>${esc(filter.label)}</b>: ${shown.length.toLocaleString()} of ${rows.length.toLocaleString()} <button class="btn sm" id="rsAll">Show all</button></p>` : "") + rp.bar;
-    $("rsRows").innerHTML = shown.slice(rp.a, rp.b).map((r, i) => `<tr><td><span class="pill" style="--p:${SEV[r.sev]}">${esc(r.sev)}</span></td>${acct ? "" : `<td>${esc(r.account_name || r.account)}${ownerLine(r.account)}</td>`}
+    const pg = resolveState.all ? {a: 0, b: shown.length, bar: ""} : page("resolve", shown.length, drawResolveRows);
+    $("rsFilter").innerHTML = (filter ? `<p class="small">Only <b>${esc(filter.label)}</b>: ${shown.length.toLocaleString()} of ${rows.length.toLocaleString()} <button class="btn sm" id="rsAll">Show all</button></p>` : "") + pg.bar;
+    $("rsRows").innerHTML = shown.slice(pg.a, pg.b).map((r, i) => `<tr><td><span class="pill" style="--p:${SEV[r.sev]}">${esc(r.sev)}</span></td>${acct ? "" : `<td>${esc(r.account_name || r.account)}${ownerLine(r.account)}</td>`}
       <td><code>${esc(r.src)}</code> ${pills(r)}<div class="muted">${esc(r.name)}${r.cat ? " · " + esc(tname(r.cat)) : ""}</div></td>
       <td><code>${esc(portOf(r))}</code>${r.risky ? " ⚠" : ""} <span class="muted">${esc(r.port_class)}</span><div class="muted">${esc(r.kind)} ${esc(r.dst)}${r.ports > 1 ? ` · ${r.ports} ports` : ""}${r.dsts > 1 ? ` · ${r.dsts} addresses` : ""}</div></td>
       <td class="num">${Number(r.flows).toLocaleString()}</td>
       <td><b>${esc(r.title || r.verdict)}</b>${r.action && r.action !== "None." ? `<div class="muted">${esc(r.action)}</div>` : ""}</td>
-      <td><button class="btn" data-rsfix="${rp.a + i}">Fix…</button></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Nothing matches.</td></tr>`;
+      <td><button class="btn" data-rsfix="${pg.a + i}">Fix…</button></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Nothing matches.</td></tr>`;
+    pagerAfter($("rsRows"), pg.bar);
     $("rsMore").innerHTML = "";
-    pagerAfter($("rsRows"), rp.bar);
     for (const b of $("rsRows").querySelectorAll("[data-rsfix]")) b.addEventListener("click", () => openFix(shown[+b.dataset.rsfix]));
-    $("rsAll")?.addEventListener("click", () => { resolveState.filter = null; pageAt.rsRows = 0; drawResolveRows(); });
+    $("rsAll")?.addEventListener("click", () => { resolveState.filter = null; drawResolveRows(); });
   }
   $("resolveClose").addEventListener("click", () => $("resolveDlg").close());
   // ---- Outbound fixes: one account's too-wide outbound rules, group by group, with what each should be
   const OHOW = {narrow: ["Narrow it", "var(--accent)"], remove: ["Remove it", "var(--bad)"], read: ["Read outbound first", "var(--warn)"]};
+  let ofixFull = null;  // fills the paged list with every group, for its PDF
   async function openOutFixes(account) {
+    ofixFull = null;
     const nm = (M?.accounts || []).find((a) => a.account === account)?.name || account;
     $("ofixTitle").textContent = `Outbound fixes: ${nm}`; $("ofixSub").textContent = account;
     $("ofixBody").innerHTML = `<p>${loading("Working out every outbound fix…")}</p>`;
@@ -4216,9 +4297,25 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div><h4>What it should be</h4><span class="pill" style="--p:${OHOW[r.how][1]}">${OHOW[r.how][0]}</span> ${esc(r.fix)}
         ${r.should.length ? `<table class="small" style="margin-top:6px"><thead><tr><th>Allow</th><th>To</th><th class="num">Seen</th></tr></thead><tbody>${r.should.map((u) => `<tr><td><code>${esc(u.proto)} ${u.port}</code></td><td>${u.cidrs.map((c) => `<code>${esc(c)}</code>`).join(" ")}</td><td class="num">${u.dests} dest · ${big(u.flows)} flows</td></tr>`).join("")}</tbody></table>` : ""}
         ${r.cli ? `<details><summary>Commands</summary><pre>${esc(r.cli)}</pre></details>` : ""}</div></div>`;
-    $("ofixBody").innerHTML = F.groups.length ? F.groups.map((g) => `<div class="card" style="margin-top:12px"><h3 style="margin-top:0">${esc(g.gname)} <code>${esc(g.group)}</code> <span class="muted small">${esc(g.region)} · ${esc(g.vpc)} · ${g.rules.length} rule(s) to fix</span></h3>
+    const card = (g) => `<div class="card" style="margin-top:12px"><h3 style="margin-top:0">${esc(g.gname)} <code>${esc(g.group)}</code> <span class="muted small">${esc(g.region)} · ${esc(g.vpc)} · ${g.rules.length} rule(s) to fix</span></h3>
       <details${g.nassets <= 5 ? " open" : ""}><summary>Used by ${g.nassets} asset(s)</summary><div class="scroll"><table class="small"><thead><tr><th>Asset</th><th>Kind</th><th>Address</th></tr></thead><tbody>${g.assets.map(asset).join("")}</tbody></table></div>${g.nassets > g.assets.length ? `<p class="muted small">and ${g.nassets - g.assets.length} more</p>` : ""}</details>
-      ${g.rules.map(rule).join("")}</div>`).join("") : '<p style="color:var(--good)">No outbound rule of this account is too wide.</p>';
+      ${g.rules.map(rule).join("")}</div>`;
+    const lead = intro({
+      what: "every outbound rule in this account that is too wide, grouped by security group, worst first. Outbound rules say where the servers may connect to. Each group lists the servers and services that use it; each rule has three parts: <b>Today</b> (what it allows now), <b>Why it is bad</b>, and <b>What it should be</b>.",
+      why: "a server that may connect anywhere is what an attacker needs to send stolen data out or fetch more tools once inside. Narrow outbound rules limit the damage of a break-in.",
+      todo: `start with the first group. For each rule, give <b>What it should be</b> to the team that owns the group; engineers can run the <b>Commands</b> under it, which go through the database so they are recorded.${F.egress_read ? "" : " The exact new rules need the account's outbound flow logs: read it again with outbound traffic first."} Nothing to do if the list says no rule is too wide.`,
+      terms: [["Outbound", "connections the server starts, to somewhere else"], ["Allows … to", "the ports (numbered doors) and addresses the rule lets the server reach"], ["Seen", "destinations and connections the outbound flow logs recorded"]],
+      more: "What it should be comes from the account's outbound flow logs when they were read (re-read with outbound traffic, <code>read --egress</code>); without them it says what to allow instead. 50 groups to a page; the PDF holds every one."});
+    const fillList = (root, all) => {
+      const el = root.querySelector("[data-ofixlist]");
+      if (!el) return;
+      const pg = all ? {a: 0, b: F.groups.length, bar: ""} : page(`ofix:${account}`, F.groups.length, () => fillList($("ofixBody")));
+      el.innerHTML = `${pg.bar}<div class="ofix-list">${F.groups.slice(pg.a, pg.b).map(card).join("")}</div>`;
+      if (!all) pagerAfter(el.querySelector(".ofix-list"), pg.bar);
+    };
+    $("ofixBody").innerHTML = lead + (F.groups.length ? "<div data-ofixlist></div>" : '<p style="color:var(--good)">No outbound rule of this account is too wide.</p>');
+    fillList($("ofixBody"));
+    ofixFull = (root) => fillList(root, true);
   }
   document.addEventListener("click", (ev) => { const b = ev.target.closest("[data-ofix]"); if (b) { ev.preventDefault(); openOutFixes(b.dataset.ofix).catch((e) => flash(e.message, true)); } });
   $("ofixClose").addEventListener("click", () => $("ofixDlg").close());
@@ -4277,7 +4374,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     drawTrail();
   }
   // ---- one popup for details: a security group's audit (Remediate, Security groups) and an interface's history
+  let gdFull = null;  // fills the popup's paged lists with every row, for its PDF
   function gdOpen(eye, title, sub, help) {
+    gdFull = null;
     $("gdEye").textContent = eye; $("gdTitle").textContent = title; $("gdSub").textContent = sub;
     $("gdHelp").innerHTML = help; $("gdHelp").hidden = true; $("gdWhy").setAttribute("aria-expanded", "false");
     $("gdBody").innerHTML = `<p>${loading("Reading the flow logs…")}</p>`;
@@ -4289,6 +4388,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     let box = $("fixPrint");
     if (!box) { box = document.createElement("div"); box.id = "fixPrint"; document.body.appendChild(box); }
     const body = $("gdBody").cloneNode(true);
+    gdFull?.(body);
     body.querySelectorAll("button, input, select, label").forEach((x) => x.remove());
     body.querySelectorAll(".scroll").forEach((x) => { x.style.maxHeight = "none"; });
     box.innerHTML = `<div class="eyebrow">Security Tightener · ${esc($("gdEye").textContent)}</div><h2 style="margin:2px 0 4px">${esc($("gdTitle").textContent)}</h2><p class="muted small">${esc($("gdSub").textContent)} · exported ${esc(when(Date.now() / 1000))}</p>${body.innerHTML}`;
@@ -4310,20 +4410,69 @@ section.nodata .card:not(.empty-state) { display: none; }
     const tiles = [["Source IP addresses let in", n(T.sources), "used one of its inbound rules"], ["Connections let in", n(T.flows), "through its rules"],
       ["Would be refused after", n(T.lost), T.lost ? "check each below before applying" : "the new rules keep every one"], ["Interfaces it protects", n(T.enis), `${n(T.other)} other source(s) came in through their other groups`],
       ["Refused at its interfaces", n(T.refused), "connections turned away"]].map(([k, v, sub]) => `<div><span class="muted small">${k}</span><b>${v}</b><span class="muted small">${esc(sub)}</span></div>`).join("");
+    const lead = intro({
+      what: `everything the flow logs say about this one security group (a named set of firewall rules) between ${esc(when(D.from))} and ${esc(when(D.to))}: who used it, what its rules become, and who would be turned away afterwards. The boxes at the top are the totals.`,
+      why: "this is the check before a change is proposed: a narrowed rule that leaves out a real user breaks that user's application the moment it is applied.",
+      todo: `look at <b>Would be refused after</b> first. ${T.lost ? `It is ${n(T.lost)}: find those sources (marked <i>refused</i>) at the top of <b>Every source let in</b> and confirm with the application owner that none is needed.` : "It is 0, so the new rules keep everyone who connected."} Then read <b>What to do</b> below${o.actions ? " and propose the group's changes with the button under it" : ""}.`,
+      terms: [["Connection", "one record in the flow logs: one source talking to one of our addresses and ports, over about a minute"], ["Source", "the address of a computer that connected"]]});
     const hint = `<h3>What to do</h3><ul class="small" style="margin:0;padding-left:18px">${D.hints.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>${o.actions || ""}`;
     const R = o.rules || [];
-    const rules = R.length ? `<h3>Rules, now and after</h3><p class="muted small" style="margin:0 0 6px">Each inbound rule: what it lets in now, what the flow logs say, and what it becomes. Look at <b>Sources seen</b>: a rule nothing used is removed; a rule a few addresses used is narrowed to them.</p><div class="scroll"><table class="small"><thead><tr><th>Rule now</th><th>The flow logs say</th><th>New rule</th><th class="num">Sources seen</th><th class="num">Connections</th><th>Ports used</th><th>Taken away</th></tr></thead><tbody>${R.map((r, i) => { const d = D.rules[i] || {};
-      return `<tr><td><code>${esc(portTxt(r.proto, r.from, r.to))}</code> from <code>${esc(r.source)}</code>${r.desc ? `<div class="muted">${esc(r.desc)}</div>` : ""}</td><td>${actPill(r.action)}<div class="muted">${esc(r.note || "")}</div></td><td>${newRule(r)}</td><td class="num">${n(d.sources)}</td><td class="num">${n(d.flows)}</td><td>${(d.ports_used || []).map((p) => `<code style="white-space:nowrap">${esc(p)}</code>`).join(" ") || "—"}</td><td>${cutCell(r)}</td></tr>`; }).join("")}</tbody></table></div>` : "";
+    // the long lists are 50 rows to a page; each fills its own box, and the PDF fills every box with every row
+    const blocks = {};
+    const paged = (id, list, thead, row, style = "") => { blocks[id] = {list, thead, row, style}; return `<div data-gdk="${id}"></div>`; };
+    const fill = (root, id, all) => {
+      const B = blocks[id], el = root.querySelector(`[data-gdk="${id}"]`);
+      if (!el) return;
+      const pg = all ? {a: 0, b: B.list.length, bar: ""} : page(`gd${id}:${o.gid}`, B.list.length, () => fill($("gdBody"), id));
+      el.innerHTML = `${pg.bar}<div class="scroll"${B.style}><table class="small"><thead>${B.thead}</thead><tbody>${B.list.slice(pg.a, pg.b).map(B.row).join("")}</tbody></table></div>`;
+      if (!all) pagerAfter(el.querySelector("table"), pg.bar);
+    };
+    const rules = R.length ? `<h3>Rules, now and after</h3>${intro({
+      what: "one row per inbound rule of this group: what it lets in now, what the flow logs say about it, the rule it becomes, how many sources used it and how much is taken away.",
+      why: "a rule that lets in far more addresses or ports than were ever used is open to attack for no benefit.",
+      todo: "look at <b>Sources seen</b>: a rule nothing used is removed; a rule a few addresses used is narrowed to them. Question any rule marked <i>Open to everyone: decide</i> with its owner.",
+      terms: [["Taken away", "how many addresses and ports the new rule no longer lets in"], ["Ports used", "the numbered doors the sources actually connected to"]],
+      more: "Each inbound rule: what it lets in now, what the flow logs say, and what it becomes. Look at <b>Sources seen</b>: a rule nothing used is removed; a rule a few addresses used is narrowed to them. 50 rules to a page."})}${paged("rules", R.map((r, i) => [r, i]), '<tr><th>Rule now</th><th>The flow logs say</th><th>New rule</th><th class="num">Sources seen</th><th class="num">Connections</th><th>Ports used</th><th>Taken away</th></tr>', ([r, i]) => { const d = D.rules[i] || {};
+      return `<tr><td><code>${esc(portTxt(r.proto, r.from, r.to))}</code> from <code>${esc(r.source)}</code>${r.desc ? `<div class="muted">${esc(r.desc)}</div>` : ""}</td><td>${actPill(r.action)}<div class="muted">${esc(r.note || "")}</div></td><td>${newRule(r)}</td><td class="num">${n(d.sources)}</td><td class="num">${n(d.flows)}</td><td>${(d.ports_used || []).map((p) => `<code style="white-space:nowrap">${esc(p)}</code>`).join(" ") || "—"}</td><td>${cutCell(r)}</td></tr>`; })}` : "";
     const rng = D.rules.flatMap((d) => (d.ranges || []).map((x) => ({...x, rule: R[d.i]})));
-    const ranges = rng.length ? `<h3>The new ranges, and who is in them</h3><p class="muted small" style="margin:0 0 6px">Each source range the narrowed rules keep. <b>Addresses</b> is how many IP addresses the range lets in; <b>Sources seen</b> are the addresses that actually used it. A /32 is one address. Check each source is one you expect; one you do not recognise is worth asking about before applying.</p><div class="scroll" style="max-height:360px"><table class="small"><thead><tr><th>Range</th><th>Port</th><th>Replaces</th><th class="num">Addresses</th><th class="num">Sources seen</th><th class="num">Connections</th><th>Busiest sources</th></tr></thead><tbody>${rng.map((x) => `<tr><td><code>${esc(x.source)}</code></td><td><code>${esc(portTxt(x.proto, +String(x.ports).split("-")[0], +String(x.ports).split("-").pop()))}</code></td><td><code class="muted">${esc(x.rule?.source || "")}</code></td><td class="num">${n(x.size)}</td><td class="num">${n(x.sources)}</td><td class="num">${n(x.flows)}</td><td>${x.examples.map((e) => `<code>${esc(e)}</code>`).join(" ")}</td></tr>`).join("")}</tbody></table></div>` : "";
+    const ranges = rng.length ? `<h3>The new ranges, and who is in them</h3>${intro({
+      what: "one row per block of addresses the narrowed rules will still let in: its size, the rule it replaces, and the addresses that actually used it.",
+      why: "after the change, only these addresses get in. A source nobody recognises here would keep its access.",
+      todo: "check each <b>Busiest sources</b> entry is a system you expect. Ask about any you do not recognise before applying.",
+      terms: [["Range", "a block of addresses written as start/size; /32 is one address, /24 is 256"], ["Addresses", "how many addresses the range lets in"], ["Sources seen", "addresses in it that actually connected"]],
+      more: "Each source range the narrowed rules keep. <b>Addresses</b> is how many IP addresses the range lets in; <b>Sources seen</b> are the addresses that actually used it. A /32 is one address. Check each source is one you expect; one you do not recognise is worth asking about before applying. 50 ranges to a page."})}${paged("ranges", rng, '<tr><th>Range</th><th>Port</th><th>Replaces</th><th class="num">Addresses</th><th class="num">Sources seen</th><th class="num">Connections</th><th>Busiest sources</th></tr>', (x) => `<tr><td><code>${esc(x.source)}</code></td><td><code>${esc(portTxt(x.proto, +String(x.ports).split("-")[0], +String(x.ports).split("-").pop()))}</code></td><td><code class="muted">${esc(x.rule?.source || "")}</code></td><td class="num">${n(x.size)}</td><td class="num">${n(x.sources)}</td><td class="num">${n(x.flows)}</td><td>${x.examples.map((e) => `<code>${esc(e)}</code>`).join(" ")}</td></tr>`, ' style="max-height:360px"')}` : "";
     const tl = D.timeline, ts = tl.map((x) => x.t);
-    const chart = tl.length > 1 ? `<h3>Let in over time</h3><p class="muted small" style="margin:0 0 4px">Connections through this group's rules each ${per} (green), and connections refused at its interfaces (red); along the bottom: the time. Look for gaps and spikes: a source that only appears on some ${per}s needs the window to cover it. A ${per} with nothing shows as 0.</p>${svgLines(ts, tl.map((x) => ({flows: x.flows, refused: x.refused})), ["flows", "refused"], {flows: "var(--good)", refused: "var(--bad)"}, {flows: "Let in", refused: "Refused"}, 170, null, "Connections")}
+    const chart = tl.length > 1 ? `<h3>Let in over time</h3>${intro({
+      what: `two charts along the same timeline, one point per ${per}. The first: connections let in through this group's rules (green) and connections turned away at the interfaces it protects (red). The second: how many different addresses connected.`,
+      why: `the plan only keeps sources seen in this window. Something that runs only now and then (a weekly or monthly job) can be missed, and would then be turned away.`,
+      todo: `look for gaps and spikes. If a source only appears on some ${per}s, or the window looks too short to include a rare job, read more days with <b>Re-read this account</b> before proposing.`,
+      more: `Connections through this group's rules each ${per} (green), and connections refused at its interfaces (red); along the bottom: the time. Look for gaps and spikes: a source that only appears on some ${per}s needs the window to cover it. A ${per} with nothing shows as 0.`})}${svgLines(ts, tl.map((x) => ({flows: x.flows, refused: x.refused})), ["flows", "refused"], {flows: "var(--good)", refused: "var(--bad)"}, {flows: "Let in", refused: "Refused"}, 170, null, "Connections")}
       <p class="muted small" style="margin:10px 0 4px">Source IP addresses let in each ${per}: how many different callers use the group.</p>${svgLines(ts, tl.map((x) => ({sources: x.sources})), ["sources"], {sources: "var(--accent)"}, {sources: "Source IP addresses"}, 140, null, "IP addresses")}` : "";
-    const srcs = D.sources.length ? `<h3>Every source let in (${n(D.sources.length)}${T.sources > D.sources.length ? ` of ${n(T.sources)}, busiest` : ""})</h3><p class="muted small" style="margin:0 0 6px">The audit: each IP address that used this group's rules. <b>After</b> says whether the new rules still let it in; any that would be refused come first. <b>${per[0].toUpperCase() + per.slice(1)}s seen</b> shows how regular it is: one that appeared once may be a one-off.</p><div class="scroll" style="max-height:460px"><table class="small"><thead><tr><th>Source</th><th>Who</th><th>After</th><th>Ports</th><th class="num">Connections</th><th class="num">${per[0].toUpperCase() + per.slice(1)}s seen</th><th>First</th><th>Last</th><th>Through rule</th></tr></thead><tbody>${D.sources.map((x) => `<tr><td><code>${esc(x.src)}</code></td><td>${esc(x.name)}<div class="muted">${esc(x.cat_name)}</div></td><td>${x.kept ? '<span class="pill" style="--p:var(--good)">still let in</span>' : '<span class="pill" style="--p:var(--bad)">refused</span>'}</td><td>${x.ports.map((p) => `<code style="white-space:nowrap">${esc(p)}</code>`).join(" ")}</td><td class="num">${n(x.flows)}</td><td class="num">${n(x.active)}</td><td style="white-space:nowrap">${esc(when(x.first))}</td><td style="white-space:nowrap">${esc(when(x.last))}</td><td>${x.rules.map((i) => R[i] ? `<code style="white-space:nowrap">${esc(R[i].source)}</code>` : "").join(" ")}</td></tr>`).join("")}</tbody></table></div>` : "";
-    const enis = D.enis.length ? `<h3>Interfaces it protects</h3><p class="muted small" style="margin:0 0 6px">What sits behind this group, busiest first. <b>Other groups</b> also let traffic in: a source this group stops letting in may still reach the interface through one of them.</p><div class="scroll" style="max-height:320px"><table class="small"><thead><tr><th>Interface</th><th>IP addresses</th><th>Other groups</th><th class="num">Sources</th><th class="num">Connections</th></tr></thead><tbody>${D.enis.map((e) => `<tr><td>${esc(e.name)}<div class="muted"><code>${esc(e.instance || e.eni)}</code> · ${esc(e.kind)} · ${esc(e.subnet)}</div></td><td><code>${e.ips.map(esc).join(" ")}</code></td><td>${e.others.map(esc).join("<br>") || "—"}</td><td class="num">${n(e.sources)}</td><td class="num">${n(e.flows)}</td></tr>`).join("")}</tbody></table></div>` : "";
-    const evs = `<h3>Changes to this group</h3><p class="muted small" style="margin:0 0 6px">Every change to its rules in the window, from CloudTrail: who made it and what it added (red) or removed (green). Compare the dates with the chart above.</p>${D.events.length ? `<div class="scroll" style="max-height:300px"><table class="small"><thead><tr><th>When</th><th>Change</th><th>By</th><th>Added · removed</th></tr></thead><tbody>${D.events.map((e) => `<tr><td style="white-space:nowrap">${esc(when(e.t))}</td><td>${esc(e.event)}</td><td style="overflow-wrap:anywhere">${esc(e.who)}</td><td>${e.added.map((x) => `<code style="color:var(--bad)">+${esc(x)}</code>`).join(" ")} ${e.removed.map((x) => `<code style="color:var(--good)">−${esc(x)}</code>`).join(" ")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted small">No change to this group in the window.</p>'}`;
-    const ref = D.refused.length ? `<h3>Refused at its interfaces</h3><p class="muted small" style="margin:0 0 6px">The busiest sources turned away at these interfaces. Usually scans; one you recognise may be something that needs letting in (Rejected traffic, Fix…).</p><table class="small"><thead><tr><th>Source</th><th>Who</th><th class="num">Connections</th></tr></thead><tbody>${D.refused.map((x) => `<tr><td><code>${esc(x.src)}</code></td><td>${esc(x.name)}<div class="muted">${esc(x.cat_name)}</div></td><td class="num">${n(x.flows)}</td></tr>`).join("")}</tbody></table>` : "";
-    $("gdBody").innerHTML = `<div class="facts" style="margin-top:10px">${tiles}</div>${hint}${o.top || ""}${rules}${ranges}${chart}${srcs}${enis}${evs}${ref}`;
+    const Per = per[0].toUpperCase() + per.slice(1);
+    const srcs = D.sources.length ? `<h3>Every source let in (${n(D.sources.length)}${T.sources > D.sources.length ? ` of ${n(T.sources)}, busiest` : ""})</h3>${intro({
+      what: "one row per address that connected through this group's rules: who it is, whether the new rules still let it in, the ports, how much it connected, and when it was first and last seen.",
+      why: "any address marked <i>refused</i> used the group in this window but would be turned away after the change. If it is a real system, its application breaks.",
+      todo: "the <i>refused</i> rows come first: check each with the application owner. If one is needed, untick this group on the Remediate page, or let it in afterwards with <b>Fix…</b> on Rejected traffic. Nothing to do if every row says <i>still let in</i>.",
+      terms: [[`${Per}s seen`, `on how many ${per}s it connected; one that appeared once may be a one-off`], ["Through rule", "which of the group's rules let it in"]],
+      more: `The audit: each IP address that used this group's rules. <b>After</b> says whether the new rules still let it in; any that would be refused come first. <b>${Per}s seen</b> shows how regular it is: one that appeared once may be a one-off. At most the 500 busiest are listed, 50 to a page.`})}${paged("srcs", D.sources, `<tr><th>Source</th><th>Who</th><th>After</th><th>Ports</th><th class="num">Connections</th><th class="num">${Per}s seen</th><th>First</th><th>Last</th><th>Through rule</th></tr>`, (x) => `<tr><td><code>${esc(x.src)}</code></td><td>${esc(x.name)}<div class="muted">${esc(x.cat_name)}</div></td><td>${x.kept ? '<span class="pill" style="--p:var(--good)">still let in</span>' : '<span class="pill" style="--p:var(--bad)">refused</span>'}</td><td>${x.ports.map((p) => `<code style="white-space:nowrap">${esc(p)}</code>`).join(" ")}</td><td class="num">${n(x.flows)}</td><td class="num">${n(x.active)}</td><td style="white-space:nowrap">${esc(when(x.first))}</td><td style="white-space:nowrap">${esc(when(x.last))}</td><td>${x.rules.map((i) => R[i] ? `<code style="white-space:nowrap">${esc(R[i].source)}</code>` : "").join(" ")}</td></tr>`, ' style="max-height:460px"')}` : "";
+    const enis = D.enis.length ? `<h3>Interfaces it protects</h3>${intro({
+      what: "the servers and services this group sits on (their network connections), busiest first, with their addresses and the other groups on each.",
+      why: "an interface gets whatever any of its groups lets in. Tightening this group does not stop a source that another group on the same interface still lets in.",
+      todo: "if <b>Other groups</b> is filled in, tighten those groups too, or the cut here changes less than it appears.",
+      more: "What sits behind this group, busiest first. <b>Other groups</b> also let traffic in: a source this group stops letting in may still reach the interface through one of them. At most 50 are listed."})}<div class="scroll" style="max-height:320px"><table class="small"><thead><tr><th>Interface</th><th>IP addresses</th><th>Other groups</th><th class="num">Sources</th><th class="num">Connections</th></tr></thead><tbody>${D.enis.map((e) => `<tr><td>${esc(e.name)}<div class="muted"><code>${esc(e.instance || e.eni)}</code> · ${esc(e.kind)} · ${esc(e.subnet)}</div></td><td><code>${e.ips.map(esc).join(" ")}</code></td><td>${e.others.map(esc).join("<br>") || "—"}</td><td class="num">${n(e.sources)}</td><td class="num">${n(e.flows)}</td></tr>`).join("")}</tbody></table></div>` : "";
+    const evs = `<h3>Changes to this group</h3>${intro({
+      what: "every change made to this group's rules in the window, from AWS's own activity log (CloudTrail): when, what, who, and the rules added (red) or removed (green).",
+      why: "a change made while the evidence was collected can make the flow logs misleading, and a change nobody approved is an audit finding.",
+      todo: "compare the dates with the chart above. Ask the person named about any change you did not expect. Nothing to do if the list is empty.",
+      more: "Every change to its rules in the window, from CloudTrail: who made it and what it added (red) or removed (green). Compare the dates with the chart above. At most the 50 newest are listed."})}${D.events.length ? `<div class="scroll" style="max-height:300px"><table class="small"><thead><tr><th>When</th><th>Change</th><th>By</th><th>Added · removed</th></tr></thead><tbody>${D.events.map((e) => `<tr><td style="white-space:nowrap">${esc(when(e.t))}</td><td>${esc(e.event)}</td><td style="overflow-wrap:anywhere">${esc(e.who)}</td><td>${e.added.map((x) => `<code style="color:var(--bad)">+${esc(x)}</code>`).join(" ")} ${e.removed.map((x) => `<code style="color:var(--good)">−${esc(x)}</code>`).join(" ")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted small">No change to this group in the window.</p>'}`;
+    const ref = D.refused.length ? `<h3>Refused at its interfaces</h3>${intro({
+      what: "the 10 busiest addresses turned away at the interfaces this group protects, with who they are.",
+      why: "most are internet scanners knocking on doors, which is the firewall working. One you recognise may be a real system that is broken because a rule is missing.",
+      todo: "nothing, unless you recognise a source: then open <b>Rejected traffic</b> and use <b>Fix…</b> on it.",
+      more: "The busiest sources turned away at these interfaces. Usually scans; one you recognise may be something that needs letting in (Rejected traffic, Fix…)."})}<table class="small"><thead><tr><th>Source</th><th>Who</th><th class="num">Connections</th></tr></thead><tbody>${D.refused.map((x) => `<tr><td><code>${esc(x.src)}</code></td><td>${esc(x.name)}<div class="muted">${esc(x.cat_name)}</div></td><td class="num">${n(x.flows)}</td></tr>`).join("")}</tbody></table>` : "";
+    $("gdBody").innerHTML = `<div class="facts" style="margin-top:10px">${tiles}</div>${lead}${hint}${o.top || ""}${rules}${ranges}${chart}${srcs}${enis}${evs}${ref}`;
+    for (const id of Object.keys(blocks)) fill($("gdBody"), id);
+    gdFull = (root) => { for (const id of Object.keys(blocks)) fill(root, id, true); o.full?.(root); };
     o.wire?.($("gdBody"));
   }
   function openFixGroup(gid) {
@@ -4337,13 +4486,27 @@ section.nodata .card:not(.empty-state) { display: none; }
     const w = where(), g = groupsCache.find((x) => x.id === gid);
     if (!g) return;
     const rules = planFor(gid).filter((r) => r.direction === undefined || r.direction === "in");
-    const top = `<h3>Its rules, and what to do with each</h3><p class="muted small" style="margin:0 0 6px">Every rule, inbound and outbound, with what the flow logs say. <b>Propose</b> sends one rule's change for approval; <b>Remove by hand</b> and <b>Propose a rule by hand</b> open the form below the list.</p>${groupDetail(g)}`;
+    const top = `<h3>Its rules, and what to do with each</h3>${intro({
+      what: "every rule of this group, inbound (who may connect to it) and outbound (where it may connect to), with what the flow logs say about each and the rule it should become.",
+      why: "each rule is a door: one that lets in far more than is used is risk with no benefit. A rule tagged <i>to add</i> or <i>to remove</i> is approved or asked for but not yet in AWS.",
+      todo: "for a rule marked to narrow or remove, press <b>Propose</b>: a second person approves it under Change requests, then it is applied. <b>Remove by hand</b> and <b>+ Propose a rule by hand</b> open a form for changes the flow logs cannot judge. Outbound rules are not judged here.",
+      more: "Every rule, inbound and outbound, with what the flow logs say. <b>Propose</b> sends one rule's change for approval; <b>Remove by hand</b> and <b>Propose a rule by hand</b> open the form below the list. 50 rules to a page."})}<div data-gdtop></div>`;
+    const wireTop = (root) => {
+      wirePlan(root);
+      for (const b of root.querySelectorAll("[data-add]")) b.addEventListener("click", () => { $("gdDlg").close(); openPropose({group: b.dataset.add, op: "add"}); });
+      for (const b of root.querySelectorAll("[data-rm]")) b.addEventListener("click", () => { const [id, i] = b.dataset.rm.split("|"); $("gdDlg").close(); openPropose({group: id, op: "remove", rule: groupsCache.find((x) => x.id === id).rules[+i]}); });
+    };
+    const fillTop = (root, all) => {  // 50 rules to a page; the PDF holds every rule
+      const el = root.querySelector("[data-gdtop]");
+      if (!el) return;
+      const pg = all ? {a: 0, b: g.rules.length, bar: ""} : page(`gdtop:${gid}`, g.rules.length, () => { const box = fillTop($("gdBody")); if (box) wireTop(box); });
+      el.innerHTML = groupDetail(g, pg);
+      if (!all) pagerAfter(el.querySelector("table"), pg.bar);
+      return el;
+    };
     openGroupDetail({account: w.account, region: w.region, gid, name: g.name, rules, top,
-      wire: (root) => {
-        wirePlan(root);
-        for (const b of root.querySelectorAll("[data-add]")) b.addEventListener("click", () => { $("gdDlg").close(); openPropose({group: b.dataset.add, op: "add"}); });
-        for (const b of root.querySelectorAll("[data-rm]")) b.addEventListener("click", () => { const [id, i] = b.dataset.rm.split("|"); $("gdDlg").close(); openPropose({group: id, op: "remove", rule: groupsCache.find((x) => x.id === id).rules[+i]}); });
-      }}).catch((e) => flash(e.message, true));
+      full: (root) => fillTop(root, true),
+      wire: (root) => { fillTop(root); wireTop(root); }}).catch((e) => flash(e.message, true));
   }
   async function openAssetHistory(a, w) {
     gdOpen("Interface: history", a.eni, `${a.kind}${a.instance ? " · " + a.instance : ""} · ${w.region} · ${acctLabel(w.account)}`,
@@ -4357,11 +4520,34 @@ section.nodata .card:not(.empty-state) { display: none; }
       a.groups.length > 1 ? `It has ${a.groups.length} security groups: whatever any one of them lets in reaches it, so tighten all of them.` : ""].filter(Boolean);
     const facts = [["Interface", a.eni, a.kind], ["Instance", a.instance || "—", a.asg || ""], ["IP addresses", a.ips.slice(0, 3).join(", ") || "—", a.ips.length > 3 ? `+${a.ips.length - 3} more` : ""], ["Changes recorded", String(h.length), ext ? `${ext} made outside this tool` : "all through this console"]]
       .map(([k, v, sub]) => `<div><span class="muted small">${k}</span><b style="font-size:15px;overflow-wrap:anywhere">${esc(v)}</b><span class="muted small">${esc(sub)}</span></div>`).join("");
+    const histRow = (e) => { const d = e.detail || {};
+        return `<tr><td>${e.seq}</td><td style="white-space:nowrap">${esc(when(e.at))}</td><td><span class="pill" style="--p:${e.origin === "external" ? "var(--bad)" : "var(--accent)"}">${esc(e.origin)}</span></td><td>${esc(e.action === "assets-imported" ? "first recorded" : e.action)}</td><td>${d.before ? `<code>${esc(d.before.join(", "))}</code> → <code>${esc(d.after.join(", "))}</code>` : "—"}</td><td>${who(e.actor)}</td><td>${esc(e.reason || "")}</td></tr>`; };
+    const fillHist = (root, all) => {  // 50 changes to a page; the PDF holds every one
+      const el = root.querySelector("[data-gdhist]");
+      if (!el) return;
+      const pg = all ? {a: 0, b: h.length, bar: ""} : page(`gdhist:${a.eni}`, h.length, () => fillHist($("gdBody")));
+      el.innerHTML = `${pg.bar}<div class="scroll" style="max-height:420px"><table class="small"><thead><tr><th>#</th><th>When</th><th>Origin</th><th>What happened</th><th>Groups before → after</th><th>By</th><th>Why</th></tr></thead><tbody>${h.slice(pg.a, pg.b).map(histRow).join("")}</tbody></table></div>`;
+      if (!all) pagerAfter(el.querySelector("table"), pg.bar);
+    };
     $("gdBody").innerHTML = `<div class="facts" style="margin-top:10px">${facts}</div>
+      ${intro({
+        what: "one network interface (the network connection of one server, database or service): what it is, its addresses, the security groups on it today, and every change ever recorded to those groups.",
+        why: "a change to its groups made outside this tool skipped the second person's approval: it may be a legitimate emergency fix, or a mistake or an attacker opening a door.",
+        todo: "read <b>What to do</b>, then look in the history for <i>external</i> changes (red): check each was expected. Press <b>View group details</b> to see what a group lets in.",
+        terms: [["external", "made outside this tool (the AWS console, Terraform, a pipeline) and found at a Refresh from AWS"], ["console", "made here, through an approved change request"]]})}
       <h3>What to do</h3><ul class="small" style="margin:0;padding-left:18px">${advice.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
-      <h3>Its security groups now</h3><p class="muted small" style="margin:0 0 6px">The groups on it today: together they decide what may reach it.</p><table class="small"><tbody>${a.groups.map((g, j) => `<tr><td><code>${esc(g)}</code></td><td>${esc(a.group_names[j] || "")}</td><td><button class="btn sm" type="button" data-gdg="${esc(g)}">View group details</button></td></tr>`).join("")}</tbody></table>
-      <h3>History, newest first</h3><p class="muted small" style="margin:0 0 6px">The audit trail of its groups. Look for <b>external</b> changes: they did not go through approval.</p>${h.length ? `<div class="scroll" style="max-height:420px"><table class="small"><thead><tr><th>#</th><th>When</th><th>Origin</th><th>What happened</th><th>Groups before → after</th><th>By</th><th>Why</th></tr></thead><tbody>${h.map((e) => { const d = e.detail || {};
-        return `<tr><td>${e.seq}</td><td style="white-space:nowrap">${esc(when(e.at))}</td><td><span class="pill" style="--p:${e.origin === "external" ? "var(--bad)" : "var(--accent)"}">${esc(e.origin)}</span></td><td>${esc(e.action === "assets-imported" ? "first recorded" : e.action)}</td><td>${d.before ? `<code>${esc(d.before.join(", "))}</code> → <code>${esc(d.after.join(", "))}</code>` : "—"}</td><td>${who(e.actor)}</td><td>${esc(e.reason || "")}</td></tr>`; }).join("")}</tbody></table></div>` : '<p class="muted small">Nothing recorded yet: Refresh from AWS records its groups.</p>'}`;
+      <h3>Its security groups now</h3>${intro({
+        what: "the security groups on this interface today, one per row.",
+        why: "together they decide what may reach it: it gets whatever any one of them lets in, so one wide group leaves it open.",
+        todo: "press <b>View group details</b> on each to see its rules, who uses them and what they should become.",
+        more: "The groups on it today: together they decide what may reach it."})}<table class="small"><tbody>${a.groups.map((g, j) => `<tr><td><code>${esc(g)}</code></td><td>${esc(a.group_names[j] || "")}</td><td><button class="btn sm" type="button" data-gdg="${esc(g)}">View group details</button></td></tr>`).join("")}</tbody></table>
+      <h3>History, newest first</h3>${intro({
+        what: "every change recorded to this interface's security groups, newest first: when, where it came from, the groups before and after, who made it and why.",
+        why: "this is the audit trail an auditor asks for. A change marked <i>external</i> did not go through approval.",
+        todo: "look for <i>external</i> rows and check each with the person named. Nothing to do if every row says <i>console</i> or <i>first recorded</i>.",
+        more: "The audit trail of its groups. Look for <b>external</b> changes: they did not go through approval. 50 changes to a page."})}${h.length ? '<div data-gdhist></div>' : '<p class="muted small">Nothing recorded yet: Refresh from AWS records its groups.</p>'}`;
+    fillHist($("gdBody"));
+    gdFull = (root) => fillHist(root, true);
     for (const b of $("gdBody").querySelectorAll("[data-gdg]")) b.addEventListener("click", () => { if (groupsCache.some((x) => x.id === b.dataset.gdg)) openGroupsTabDetail(b.dataset.gdg); else flash("That group is in another region or account: pick it above.", true); });
   }
   document.addEventListener("click", (ev) => { const b = ev.target.closest("[data-rdetail]"); if (b) { ev.preventDefault(); const x = JSON.parse(b.dataset.rdetail); openResetDetail(x.a, x.s).catch((e) => flash(e.message, true)); } });
@@ -4387,6 +4573,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     let box = $("fixPrint");
     if (!box) { box = document.createElement("div"); box.id = "fixPrint"; document.body.appendChild(box); }
     const body = $("ofixBody").cloneNode(true);
+    ofixFull?.(body);
     body.querySelectorAll("button, input, select, label").forEach((x) => x.remove());
     body.querySelectorAll("details").forEach((x) => x.setAttribute("open", ""));
     body.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
@@ -4406,7 +4593,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const day = new Date().toISOString().slice(0, 10);
     let box = $("fixPrint");
     if (!box) { box = document.createElement("div"); box.id = "fixPrint"; document.body.appendChild(box); }
+    resolveState.all = true; drawResolveRows();  // the PDF holds every row the filter shows, not one page
     const body = $("resolveBody").cloneNode(true);
+    resolveState.all = false; drawResolveRows();
     body.querySelectorAll("button, input, select, label, .acts").forEach((x) => x.remove());
     body.querySelectorAll("details").forEach((x) => x.setAttribute("open", ""));
     body.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
@@ -4603,6 +4792,11 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div><span class="muted small">First refused</span><b style="font-size:14px">${esc(when(r.first))}</b></div>
       <div><span class="muted small">Last refused</span><b style="font-size:14px">${esc(when(r.last))}</b></div>
       <div><span class="muted small">First ever seen</span><b style="font-size:14px">${r.first_ever ? esc(when(r.first_ever)) : "—"}</b>${r.new ? '<span class="small" style="color:var(--bad)">new this week</span>' : r.seen_before ? '<span class="muted small">seen before this window</span>' : ""}</div></div>`;
+    const lead = intro({
+      what: "one address the firewall turned away: the totals in the boxes, who the address belongs to, why it was refused, the recommendation, what the rest of the estate knows about it, and what it tried to reach.",
+      why: "letting in the wrong address opens a door to an attacker; keeping out the right one leaves a real application broken.",
+      todo: "read the recommendation box first. If it says keep refusing, there is nothing to do. If it proposes a rule, check <b>Before you let it in</b>, write why in the box and press the propose button: nothing changes in AWS until a second person approves it under Change requests and it is applied.",
+      terms: [["Refused flows", "connection attempts turned away"], ["Ports tried", "how many numbered doors it knocked on; many means it is probing"]]});
     const tg = (r.targets || []).length ? r.targets : [{eni: r.eni, dst: r.dst, proto: r.proto, port: r.port, flows: r.flows, kind: r.kind, groups: r.groups, port_class: r.port_class, risky: r.risky, by: r.by, exposure: r.exposure}];
     const iss = r.hint && refusedData && (refusedData.issues || {})[r.hint];
     const likely = iss ? `<div class="rec"><h3 style="margin-top:0">Likely cause: ${esc(iss.title)}</h3>${intro({what: "This matches a known, everyday fault the console recognises. The four lines below say what it looks like, why it happens, what to check and how to fix it.",
@@ -4622,7 +4816,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const whoBox = `<h3>Before you let it in: what the estate knows about ${esc(r.src)}</h3>${intro({what: "Everything already recorded about this address across every account: who owns it, threat lists, and where else it has been let in or turned away.",
       why: "A rule that lets it in opens the door to everything that rule covers. If the address is not who you think it is, you have let an attacker in.",
       todo: "Check the owner and the threat-list answer, and where it is let in elsewhere, before you press <b>Propose</b>."})}<div id="fixWho">${loading("Looking it up across every account…")}</div>`;
-    if (!f || f.error) return `${facts}${srcBox}${verdict}${likely}${whoBox}${tried}<div class="rec warn"><b>Where a rule belongs could not be worked out.</b> <span class="small">${esc(f?.error || "")}</span></div>`;
+    if (!f || f.error) return `${facts}${lead}${srcBox}${verdict}${likely}${whoBox}${tried}<div class="rec warn"><b>Where a rule belongs could not be worked out.</b> <span class="small">${esc(f?.error || "")}</span></div>`;
     const a = f.asset;
     const asset = a ? `<h3>The destination that refused it</h3>${intro({what: "Our machine that turned it away: its network connection, the server and group it belongs to, and its network. This is the target, not the source.",
       todo: "If you let the source in, this is the machine it will reach; check with its owner that it should."})}<p class="small">${esc(r.src)} was refused by network interface <code>${esc(a.eni)}</code>${a.instance ? ` of instance <code>${esc(a.instance)}</code>` : ""}${a.asg ? ` in auto scaling group <code>${esc(a.asg)}</code>` : ""} · ${esc(a.kind)}${a.description ? " · " + esc(a.description) : ""} · VPC <code>${esc(a.vpc_id)}</code>${r.dst ? ` · address <code>${esc(r.dst)}</code>` : ""}. This is the target, not the source.</p>` : "";
@@ -4642,7 +4836,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <select id="fixGroup" aria-label="Group to add it to">${f.alternatives.map((x) => `<option value="${esc(x.group)}" ${x.group === rec.group ? "selected" : ""}>${esc(x.name || x.group)} · ${x.interfaces} interface${x.interfaces === 1 ? "" : "s"}${x.serves_port ? ` · already serves ${esc(f.port)}` : ""}${x.group === rec.group && rec.kind === "add" ? " (recommended)" : ""}</option>`).join("")}</select>
         ${alsoHtml(r, f)}<button class="btn ${rec.kind === "add" ? "primary" : ""}" id="fixGo">${rec.kind === "add" ? "Propose this rule" : "Propose anyway"}</button></div>
         <p class="muted small" id="fixMsg" style="margin:6px 0 0">A change request: nothing changes in AWS until a second person approves it and it is applied.</p>` : ""}</div>`;
-    return `<p>${pills(r)} <span class="small">${who}</span></p>${facts}${srcBox}${verdict}${likely}${broke}${recBox}${whoBox}${tried}${asset}${groups}`;
+    return `<p>${pills(r)} <span class="small">${who}</span></p>${facts}${lead}${srcBox}${verdict}${likely}${broke}${recBox}${whoBox}${tried}${asset}${groups}`;
   }
   // The other interfaces it was refused on, on the same port, whose groups the chosen one does not cover: one group
   // each (only when that interface carries a single group, so the choice is not a guess).

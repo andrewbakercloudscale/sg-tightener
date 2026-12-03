@@ -117,7 +117,7 @@ def test_nothing_to_apply_is_an_empty_preview(con):
 def test_the_page_previews_apply_and_only_a_second_button_applies():
     page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html").read()
     i = page.index('$("gApply").addEventListener')
-    body = page[i:i + 6000]
+    body = page[i:i + 10000]
     assert body.index("/api/apply-preview") < body.index('"/api/apply", w')
     assert "gApplyGo" in body and "will be refused" in body and "Open Rejected traffic for this account" in body
 
