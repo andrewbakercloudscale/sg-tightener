@@ -123,6 +123,150 @@ def test_a_transaction_opened_inside_one_that_lost_its_connection_gets_no_new_co
     assert _keys("lost-4") == []
 
 
+def _two_holders(account, now, second=None):
+    """One account saved with three slices, then held by two processes at once (each its own load)."""
+    doc = _doc(now, [1, 2, 3])
+    doc["account"] = account
+    sg_review.save(doc)
+    return sg_review.load(account), (second or sg_review.load)(account)
+
+
+def _add(doc, tag, now, region="eu-west-1"):
+    doc["chunks"].append({"r": region, "s": int(now) - 7200, "e": int(now) - 3600, "st": "ok", "b": 1,
+                          "rows": [[tag]], "pub": [], "pc": False, "err": ""})  # fmt: skip
+    doc["reads"].append({"at": now, "days": 1, "bytes": 1, "slices": 1, "by": tag})
+    doc["regions"].setdefault(region, {"snapshot": {"vpcs": []}, "taken": now})
+
+
+def _held(account):
+    got = sg_review.load(account)
+    return (sorted(c["rows"][0][0] for c in got["chunks"]), sorted(r.get("by", "") for r in got["reads"]),
+            sorted(got["regions"]))  # fmt: skip
+
+
+def test_two_processes_saving_one_account_keep_each_others_slices_reads_and_regions():
+    now = time.time()
+    a, b = _two_holders("210987654322", now)
+    _add(a, "from-a", now)
+    _add(b, "from-b", now, region="us-east-1")
+    sg_review.save(a)
+    sg_review.save(b)
+    both = (["10.0.0.1", "10.0.0.1", "10.0.0.1", "from-a", "from-b"], ["", "from-a", "from-b"], ["eu-west-1", "us-east-1"])
+    assert _held("210987654322") == both
+    sg_review.save(a)  # and neither takes the other's back out on its next save
+    assert _held("210987654322") == both
+    sg_review.save(b)
+    assert _held("210987654322") == both
+
+
+def test_a_process_still_deletes_what_it_loaded_or_saved_itself_and_then_dropped():
+    now = time.time()
+    a, b = _two_holders("210987654323", now)
+    _add(a, "from-a", now, region="us-east-1")
+    sg_review.save(a)
+    _add(b, "from-b", now)
+    sg_review.save(b)
+    del a["chunks"][0], a["reads"][0]  # one it loaded
+    sg_review.save(a)
+    a["chunks"].pop(), a["reads"].pop(), a["regions"].pop("us-east-1")  # and what it saved itself
+    sg_review.save(a)
+    assert _held("210987654323") == (["10.0.0.1", "10.0.0.1", "from-b"], ["from-b"], ["eu-west-1"])
+
+
+def test_a_slice_another_process_deleted_is_not_written_back():
+    now = time.time()
+    a, b = _two_holders("210987654324", now, second=lambda acct: sg_review.load(acct, rows=False))
+    gone = a["chunks"][0]["k"]
+    del a["chunks"][0], a["reads"][0]  # a replaces a slice: the old row goes
+    sg_review.save(a)
+    _add(b, "from-b", now)
+    sg_review.save(b)  # b still holds the old slice (without its rows), and must not put it back
+    assert gone not in [c["k"] for c in b["chunks"]] and b["reads"][0].get("by") == "from-b"
+    got = sg_review.load("210987654324")
+    assert gone not in [c["k"] for c in got["chunks"]] and len(got["chunks"]) == 3 and len(got["reads"]) == 1
+    assert all(c.get("rows") for c in got["chunks"]), "no slice came back without its rows"
+
+
+def test_a_save_that_failed_is_made_in_full_by_the_next_one():
+    now = time.time()
+    a, _ = _two_holders("210987654325", now)
+    _add(a, "from-a", now)
+    a["regions"]["eu-west-1"] = {"snapshot": {"vpcs": []}, "taken": now + 60}
+    a["reads"][-1]["bad"] = object()  # the slices are written, then this read cannot be: the transaction fails
+    with pytest.raises(TypeError):
+        sg_review.save(a)
+    count = "SELECT count(*) FROM review_slices WHERE account = ?"
+    assert sg_store.db().execute(count, ("210987654325",)).fetchone()[0] == 3, "nothing of the failed save is kept"
+    del a["reads"][-1]["bad"]
+    sg_review.save(a)
+    assert _held("210987654325")[:2] == (["10.0.0.1"] * 3 + ["from-a"], ["", "from-a"])
+    got = sg_review.load("210987654325")
+    assert got["regions"]["eu-west-1"]["taken"] == now + 60, "the region the failed save did not write"
+
+
+def test_two_processes_that_read_the_same_hours_store_them_once():
+    now = time.time()
+    a, b = _two_holders("210987654328", now)
+    _add(a, "from-a", now)
+    _add(b, "from-b", now)  # the same region and hours, read by both before either saved
+    sg_review.save(a)
+    sg_review.save(b)
+    assert _held("210987654328")[0] == ["10.0.0.1"] * 3 + ["from-a"], "one copy: the first one saved"
+    assert b["chunks"][-1]["k"] == a["chunks"][-1]["k"], "and the other process holds that row as its own"
+    sg_review.save(a)
+    sg_review.save(b)
+    assert _held("210987654328")[0] == ["10.0.0.1"] * 3 + ["from-a"]
+    del b["chunks"][-1]  # its own now, so dropping it deletes it
+    sg_review.save(b)
+    assert _held("210987654328")[0] == ["10.0.0.1"] * 3
+
+
+PART = {"err": "detail query Failed"}  # one of the slice's queries failed: it holds only part of its hours
+
+
+@pytest.mark.parametrize("account, there, here", [
+    ("210987654329", {"st": "failed"}, {}),  # it failed there
+    ("210987654330", {"egr": 1}, {}),  # read with outbound traffic there, without it here
+    ("210987654331", {"tail": True}, {}),  # an unfinished last hour there
+    ("210987654332", {"st": "cut", "top": 1}, {"st": "cut"}),  # cut at the row limit there: the same state here
+    ("210987654333", {"pc": True}, {}),  # its internet rows were cut there
+    ("210987654334", PART, {}),  # only part of the hours there
+    ("210987654335", {}, PART),  # only part of them here
+    ("210987654336", PART, PART),  # part in both, and not the same part
+])
+def test_a_different_kind_of_read_of_the_same_hours_does_not_stand_in_for_this_one(account, there, here):
+    now = time.time()
+    a, b = _two_holders(account, now)
+    _add(a, "other-kind", now)
+    a["chunks"][-1].update(there)
+    _add(b, "from-b", now)
+    b["chunks"][-1].update(here)
+    sg_review.save(a)
+    sg_review.save(b)
+    assert _held(account)[0] == ["10.0.0.1"] * 3 + ["from-b", "other-kind"]
+
+
+def test_a_doc_built_from_nothing_replaces_the_accounts_read():
+    now = time.time()
+    a, _ = _two_holders("210987654327", now)
+    _add(a, "from-a", now, region="us-east-1")
+    sg_review.save(a)
+    fresh = _doc(now, [1])  # a migrated file, or a first read: it never loaded what is there
+    fresh["account"], fresh["regions"] = "210987654327", {"ap-south-1": {"snapshot": {"vpcs": []}, "taken": now}}
+    sg_review.save(fresh)
+    assert _held("210987654327") == (["10.0.0.1"], [""], ["ap-south-1"])
+
+
+def test_what_a_doc_has_saved_is_not_stored_with_the_account():
+    now = time.time()
+    a, _ = _two_holders("210987654326", now)
+    assert a["saved"] == {"regions": ["eu-west-1"], "chunks": [c["k"] for c in a["chunks"]],
+                          "reads": [r["k"] for r in a["reads"]]}  # fmt: skip
+    sg_review.save(a)
+    meta = sg_store.db().execute("SELECT meta FROM review_accounts WHERE account = ?", ("210987654326",)).fetchone()[0]
+    assert "saved" not in meta and "replies_folded" in meta
+
+
 def test_forget_deletes_the_read_and_its_state():
     sg_review.save(_doc(time.time(), [1]))
     sg_review.save_watch(ACCT, {"sent": {"a": 1}})
