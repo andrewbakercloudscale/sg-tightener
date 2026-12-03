@@ -76,7 +76,6 @@ def test_ou_findings():
     assert f["Resources"][0]["Id"].endswith("security-group/sg-9")
 
 
-
 HUB_ACCT, HUB_REGION = "111122223333", "eu-west-1"
 
 
@@ -138,8 +137,7 @@ def test_ou_report_keeps_an_archive_in_a_batch_that_failed_after_one_that_arrive
 
 def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
     path = str(tmp_path / "s.json")
-    first, _ = _ou_send([_ou_row(22), _ou_row(80)], ["ok"], path)
-    ids = dict(zip(("p22", "p80"), sorted(fid for fid, _ in _sent(first))))
+    _ou_send([_ou_row(22), _ou_row(80)], ["ok"], path)
     # port 80 is gone and its archive arrives; port 22 is refused, as it is on every run
     _, res = _ou_send([_ou_row(22)], ["refuse-active"], path)
     assert res["archived"] == 1 and res["failed"] == 1
@@ -148,15 +146,23 @@ def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
     assert res["archived"] == 0
 
 
+def test_a_region_that_fails_every_run_does_not_archive_what_it_never_sent(tmp_path):
+    path = str(tmp_path / "s.json")
+    _ou_send([_ou_row(22)], ["raise"], path)
+    _ou_send([_ou_row(80)], ["raise"], path)
+    later, _ = _ou_send([], ["ok"], path)
+    assert later.calls == [], "nothing arrived, so there is nothing to archive"
+
+
 def test_push_hub_archives_later_what_security_hub_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(sg_review, "_dir", lambda: tmp_path)
     a = hub.to_asff(HUB_ACCT, HUB_REGION, "a", "high", "A", "a", generator="g", now=NOW)
     sg_review.push_hub(_Hub(["ok"]), HUB_ACCT, [a])
-    assert sg_review.push_hub(_Hub(["refuse"]), HUB_ACCT, [])["failed"] == 1
+    res = sg_review.push_hub(_Hub(["refuse"]), HUB_ACCT, [])
+    assert res["failed"] == 1 and res["archived"] == 0
     again = _Hub([])
     assert sg_review.push_hub(again, HUB_ACCT, [])["archived"] == 1
     assert again.calls == [[(a["Id"], "ARCHIVED")]]
-
 
 
 def test_push_hub_keeps_what_other_regions_sent_when_one_raises(tmp_path, monkeypatch):

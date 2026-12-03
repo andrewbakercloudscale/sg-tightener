@@ -5449,7 +5449,7 @@ def push_hub(sess, account: str, findings: list[dict], regions: Sequence[str] = 
         except Exception as exc:  # noqa: BLE001 - one region's failure must not lose what the others sent
             sg_securityhub.keep_unsent(state, scope, sent_before)
             total["failed"] += len(todo)
-            total["errors"].append(f"{region}: not sent: {exc}")
+            total["errors"].append(f"{region}: not sent, though some may have arrived: {exc}")
             continue
         refused = set(res.get("refused") or ())
         if refused:

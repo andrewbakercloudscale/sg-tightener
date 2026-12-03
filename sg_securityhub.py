@@ -151,10 +151,15 @@ def plan(findings: list[dict], state: dict, scope: str, now: str | None = None) 
 
 
 def keep_unsent(state: dict, scope: str, before: dict, refused=None) -> None:
-    """After a send that raised (`refused` None: any of it may not have arrived) or had findings refused (their
-    Ids): keep what `scope` held for them before `plan`, so a finding that may still be ACTIVE in Security Hub is
-    archived on a later run. Sending one again that did arrive is harmless: its Id is stable."""
-    keep = before if refused is None else {fid: before[fid] for fid in refused if fid in before}
+    """After a send that raised (`refused` None) or had findings refused (their Ids): keep what `scope` held for
+    them before `plan`, so a finding that may still be ACTIVE in Security Hub is archived on a later run. Sending
+    one again that did arrive is harmless: its Id is stable. A raise puts back `before` as it was, so a region
+    that fails on every run neither grows its state nor later archives findings it never sent; a new finding in
+    a batch that did arrive, and is gone by the next good run, stays ACTIVE."""
+    if refused is None:
+        state["securityhub"][scope] = dict(before)
+        return
+    keep = {fid: before[fid] for fid in refused if fid in before}
     state["securityhub"][scope] = {**keep, **state["securityhub"].get(scope, {})}
 
 
