@@ -83,12 +83,13 @@ def test_with_no_limit_set_an_old_approval_stays_and_nothing_new_is_shown(store,
     assert "approval" not in out.replace("approved", ""), out
 
 
-def test_an_approval_past_the_limit_is_withdrawn_and_desired_is_put_back(store):
+def test_an_approval_past_the_limit_is_withdrawn_and_desired_is_put_back(store, caplog):
     limit(store)
     rid = approved(store, NARROW, days_ago=15)
     assert store.pending(ACCT, REGION) != []
     assert [r["id"] for r in store.overdue(ACCT, REGION)] == [rid]
     assert sweep(store) == [rid]
+    assert f"request #{rid} expired" in caplog.text and "withdrawn, propose it again" in caplog.text, "a read's log says so"
     assert desired(store) == START, "desired is what it was before the approval, descriptions included"
     assert store.pending(ACCT, REGION) == [], "nothing of the withdrawn request is left to apply"
     (r,) = store.requests(rid=rid)
@@ -135,7 +136,8 @@ def test_a_change_another_approved_request_also_asks_for_is_kept(store):
     assert store._request(b)["status"] == "approved" and store._request(a)["status"] == "cancelled"
     age(store, b, 15)
     assert sweep(store) == [b]
-    assert SSH_NARROW in desired(store), "b's approval changed nothing, so its expiry takes nothing out"
+    assert SSH_NARROW not in desired(store), "nothing approved asks for it any more: it goes with the last request"
+    assert store.pending(ACCT, REGION) == [] and desired(store) == START
 
 
 def test_expiry_takes_back_only_what_this_approval_changed(store):
@@ -165,6 +167,15 @@ def test_a_request_aws_already_holds_in_part_is_not_withdrawn(store):
     assert sweep(store) == []
     assert store._request(rid)["status"] == "approved"
     assert store.pending(ACCT, REGION) == [("sg-1", "add", SSH_NARROW, "bastion")], "the repair is still there to apply"
+
+
+def test_only_requests_that_will_be_withdrawn_are_named_as_overdue(store):
+    limit(store)
+    partly = approved(store, NARROW, days_ago=30)
+    aws_now_holds(store, "sg-1", {HTTPS_VPC: "vpc https", ALL_OUT: ""})
+    whole = approved(store, [("sg-2", "add", SSH_NARROW, "")], days_ago=30)
+    assert [r["id"] for r in store.overdue()] == [whole], f"#{partly} is partly applied: it is not withdrawn"
+    assert sweep(store) == [whole]
 
 
 def test_a_request_aws_already_holds_in_full_is_applied_not_expired(store):
@@ -262,8 +273,12 @@ def test_the_same_request_inside_the_limit_is_applied(store):
 def test_changing_the_limit_needs_a_reason_and_is_audited(store):
     with store, pytest.raises(Refused, match="reason"):
         store.set_approval_max_age(14, ALICE, " ")
-    with store, pytest.raises(Refused, match="number of days"):
-        store.set_approval_max_age(-1, ALICE, "why")
+    for bad in (-1, 3651, 10**9):  # a limit of millions of days would overflow every date it is added to
+        with store, pytest.raises(Refused, match="number of days up to 3650"):
+            store.set_approval_max_age(bad, ALICE, "why")
+    store.db.execute("INSERT INTO meta (key, value) VALUES ('approval_max_age_days', '999999999')")  # written by hand
+    assert store.approval_max_age() == 3650 and store.requests() == []
+    store.db.execute("DELETE FROM meta WHERE key = 'approval_max_age_days'")
     limit(store, 14)
     limit(store, 14)  # no change: no second entry
     limit(store, 0)

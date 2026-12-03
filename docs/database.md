@@ -135,18 +135,22 @@ limit. With a limit set:
   withdrawn the next time its region is read (`reconcile`, the console's scheduled read) or applied
   (`apply`, `asset-apply`, a merge or a block from the console). Apply withdraws it before anything is
   sent to AWS, and says so. It applies to requests approved before the limit was set too.
-- Withdrawing a rule request takes out of *desired* exactly what its approval put in (and puts back
-  what it took out), so nothing of it is left to apply. A change that another request still approved
-  also asks for stays. The request becomes `cancelled` with a note naming who had approved it and
+- Withdrawing a rule request takes out of *desired* what its approval put in (and puts back what it
+  took out), so nothing of it is left to apply. A change that another request still approved also
+  asks for stays until the last such request is withdrawn; a rule that was already in *desired*
+  through a request since applied stays. The request becomes `cancelled` with a note naming who had approved it and
   when, and the audit trail gets `request-expired` and, per group, `desired-changed` with origin
   `expired`.
 - It cannot be approved again: propose it again, so it is planned and approved on what the flow logs
   show now.
-- A request AWS already holds in full is marked applied, not withdrawn. One AWS holds **in part** (an
-  apply that failed half way) is not withdrawn either, because taking back the rest could leave a
-  group without the old rule and without the one that replaces it: apply the rest, or put it back.
+- A rule request AWS already holds in full is marked applied, not withdrawn. One AWS holds **in
+  part** is not withdrawn either, because taking back the rest could leave a group without the old
+  rule and without the one that replaces it: apply the rest, or put it back. "Holds" is what AWS
+  showed when last read, whoever made it so: an apply that failed half way, or a rule someone
+  removed by hand that the request also removes. An asset, merge or block request is withdrawn at
+  the limit whatever an earlier failed apply of it left in AWS (the audit trail has each step).
 - `requests` shows until when each approval lasts; `diff` and the console's apply preview name the
-  requests an apply will withdraw.
+  requests an apply will withdraw. A read or an apply that withdraws one says so in its log.
 - The limit is kept only by a version that knows it: an older sg-tightener writing to the same
   database applies approved requests whatever their age.
 

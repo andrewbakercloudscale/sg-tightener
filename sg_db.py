@@ -77,6 +77,7 @@ DB_ENV = "SG_TIGHTENER_DB"
 LOCK_WAIT_ENV = "SG_TIGHTENER_LOCK_WAIT"  # seconds to wait for another operation on the same region
 LOCK_WAIT = 60  # the default; 0 waits without limit
 MAX_AGE_KEY = "approval_max_age_days"  # in meta, beside "approvals"; absent or 0: approvals do not expire
+MAX_AGE_DAYS = 3650  # the longest limit that can be set: past it the date arithmetic overflows, and it is no limit
 GENESIS = "0" * 64
 IN, OUT = "in", "out"
 SCHEMA = sg_store.DDL  # the tables live in sg_store, with every other table the tool keeps
@@ -374,14 +375,14 @@ class Store:
             wait = LOCK_WAIT
         key = f"{self.db.schema}:{account}:{region}"
         self.db.execute("SELECT set_config('lock_timeout', ?, false)", (str(wait * 1000),))
-        conn = self.db.conn  # after a statement, so a connection lost earlier has been replaced by now
         try:
             self.db.execute("SELECT pg_advisory_lock(hashtext('sg-tightener-aws'), hashtext(?))", (key,))
+            conn = self.db.conn  # the connection that holds it (a lost one is replaced by the statement above)
         except sg_store._psycopg().errors.LockNotAvailable:
             raise Refused(f"another sg-tightener operation is running in {account} {region} (a read or an apply) and "
                           f"was still running after {wait} s: nothing was changed. Try again when it has finished.") from None
         finally:
-            self.db.execute("SELECT set_config('lock_timeout', '0', false)")
+            self.db.execute("RESET lock_timeout")
         try:
             yield
         finally:
@@ -731,15 +732,15 @@ class Store:
         """Days an approval lasts: an approved request older than this is withdrawn instead of applied
         (``expire``). 0, the default, is no limit."""
         try:
-            return max(0, int(self.meta_get(MAX_AGE_KEY, 0) or 0))
+            return min(MAX_AGE_DAYS, max(0, int(self.meta_get(MAX_AGE_KEY, 0) or 0)))
         except (TypeError, ValueError):
             return 0
 
     def set_approval_max_age(self, days: int, actor: str, reason: str) -> None:
         if not reason.strip():
             raise Refused("a reason is required: it goes in the audit trail")
-        if days < 0:
-            raise Refused("the limit is a number of days; 0 or off is no limit")
+        if not 0 <= days <= MAX_AGE_DAYS:
+            raise Refused(f"the limit is a number of days up to {MAX_AGE_DAYS}; 0 or off is no limit")
         before = self.approval_max_age()
         if before == days:
             return
@@ -749,18 +750,30 @@ class Store:
     def overdue(self, account: str = "", region: str = "") -> list[dict]:
         """Approved requests past the approval limit: the next read or apply of their region withdraws them."""
         now = _now()
-        return [r for r in self.requests("approved", account, region) if r.get("expires_at", now + "~") <= now]
+        return [r for r in self.requests("approved", account, region)
+                if r.get("expires_at", now + "~") <= now and not self._held(r)]  # fmt: skip
+
+    def _held(self, r: dict) -> bool:
+        """AWS (as last read) already matches one of this rule request's changes, whoever made it so: the request
+        is partly applied, or about to be marked applied, and is not withdrawn."""
+        if r["kind"] != "rules":
+            return False
+        known = self.groups(r["account"], r["region"])
+        have = {g: self.rules(r["account"], r["region"], g, "synced") for g in {c["group"] for c in r["changes"]} & set(known)}
+        return any((c["op"] == "add") == (_rule_tuple(c["rule"]) in have[c["group"]]) for c in r["changes"] if c["group"] in have)
 
     def expire(self, account: str, region: str, actor: str) -> list[int]:
         """Withdraw this region's approved requests that are older than the approval limit; with no limit set (the
         default) this does nothing. Call inside a transaction, under the region's lock (an apply already running
         has decided what to send to AWS). Returns the requests withdrawn.
 
-        Approving a rule request wrote its changes into desired, so withdrawing it takes them back out: exactly
-        what its approval changed (its ``desired-changed`` audit entry), less anything another request that stays
-        approved also asks for. A request AWS already holds in full is marked applied instead, and one AWS holds
-        in part stays approved: withdrawing the rest could leave a group with the old rule gone and its
-        replacement never added. So expiry never asks for a new change in AWS."""
+        Approving a rule request wrote its changes into desired, so withdrawing it takes them back out. A change
+        stays when another request that is still approved asks for it too, and when the approval that made it
+        (the latest ``desired-changed`` audit entry holding the rule) belongs to a request since applied: that
+        rule was in desired before this request was approved. A change kept for another request comes out when
+        the last request asking for it expires. A rule request AWS already holds in full is marked applied
+        instead, and one AWS holds in part stays approved: withdrawing the rest could leave a group with the
+        old rule gone and its replacement never added. So expiry never asks for a new change in AWS."""
         days = self.approval_max_age()
         if not days:
             return []
@@ -771,32 +784,37 @@ class Store:
         for r in approved:
             if r["expires_at"] > now:
                 continue
-            if r["kind"] == "rules":
-                have = {g: self.rules(account, region, g, "synced") for g in {c["group"] for c in r["changes"]} & set(known)}
-                if any((c["op"] == "add") == (_rule_tuple(c["rule"]) in have[c["group"]])
-                       for c in r["changes"] if c["group"] in have):  # fmt: skip
-                    LOG.warning("request #%s is past the %d-day approval limit but AWS already holds part of it: "
-                                "not withdrawn. Apply the rest or put it back.", r["id"], days)  # fmt: skip
-                    continue
+            if self._held(r):
+                LOG.info("request #%s is past the %d-day approval limit but AWS already holds part of it: "
+                         "not withdrawn. Apply the rest or put it back.", r["id"], days)  # fmt: skip
+                continue
             going.append(r)
         gone = {r["id"] for r in going}
         kept = {(c["group"], c["op"], _rule_tuple(c["rule"])) for q in approved
                 if q["kind"] == "rules" and q["id"] not in gone for c in q["changes"]}  # fmt: skip
+        undone = gone | {q["id"] for q in self.requests("cancelled", account, region)}  # approvals that no longer stand
         for r in going:
             why = f"request #{r['id']} expired: approved {r['decided_at']}, not applied within {days} day(s)"
             out = {"taken_out": [], "put_back": []}
-            made = (self.db.execute("SELECT group_id, detail FROM audit WHERE origin = 'approved' AND action = "
-                                    "'desired-changed' AND account = ? AND region = ? AND reason LIKE ? ORDER BY seq",
-                                    (account, region, f"request #{r['id']}: %")).fetchall()
-                    if r["kind"] == "rules" else [])  # fmt: skip
-            for gid, detail in made:
-                if gid not in known:
-                    continue
-                was, have = json.loads(detail), self.rules(account, region, gid, "synced")
+            for gid in sorted({c["group"] for c in r["changes"]} & set(known)) if r["kind"] == "rules" else ():
+                made = [(reason, json.loads(detail)) for reason, detail in self.db.execute(
+                    "SELECT reason, detail FROM audit WHERE origin = 'approved' AND action = 'desired-changed' AND "
+                    "account = ? AND region = ? AND group_id = ? ORDER BY seq DESC", (account, region, gid))]  # fmt: skip
+
+                def by(op: str, t: Rule):
+                    """The request whose approval last made this change in desired (None: no approval did)."""
+                    for reason, was in made:
+                        if any(_rule_tuple(x) == t for x in was["added" if op == "add" else "removed"]):
+                            m = re.match(r"request #(\d+): ", reason)
+                            return int(m.group(1)) if m else None
+                    return None
+
+                mine = [(c["op"], _rule_tuple(c["rule"])) for c in r["changes"] if c["group"] == gid]
+                mine = [(op, t) for op, t in mine if (gid, op, t) not in kept and by(op, t) in undone]
+                have = self.rules(account, region, gid, "synced")
                 d = self.desire(account, region, gid, actor, why, r["ticket"], origin="expired",
-                                remove=[t for t in map(_rule_tuple, was["added"]) if (gid, "add", t) not in kept],
-                                add={t: have.get(t, "") for t in map(_rule_tuple, was["removed"])
-                                     if (gid, "remove", t) not in kept})  # fmt: skip
+                                remove=[t for op, t in mine if op == "add"],
+                                add={t: have.get(t, "") for op, t in mine if op == "remove"})  # fmt: skip
                 out["taken_out"] += [{"group": gid, **x} for x in d["removed"]]
                 out["put_back"] += [{"group": gid, **x} for x in d["added"]]
             self.db.execute("UPDATE requests SET status = 'cancelled', decided_by = ?, decided_at = ?, "
@@ -806,6 +824,7 @@ class Store:
             self.audit(actor, "tool", "request-expired", account, region, _groups_of_json(r["changes"]),
                        {"request": r["id"], "approved_by": r["decided_by"], "approved_at": r["decided_at"],
                         "limit_days": days, **out}, why, r["ticket"])  # fmt: skip
+            LOG.warning("%s: withdrawn, propose it again", why)
         return sorted(gone)
 
     def propose(self, account: str, region: str, actor: str, reason: str, ticket: str,

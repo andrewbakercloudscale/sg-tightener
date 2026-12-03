@@ -56,7 +56,8 @@ def _settled(run: _Run) -> str:
         while time.monotonic() < deadline:
             if not run.is_alive():
                 return "done"
-            if con.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").fetchone()[0]:
+            if con.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = "
+                           "(SELECT oid FROM pg_database WHERE datname = current_database())").fetchone()[0]:
                 return "waiting"
             time.sleep(0.02)
     raise AssertionError("the call neither finished nor waited for a lock")
@@ -210,6 +211,7 @@ def test_a_wait_for_the_region_ends_with_a_refusal_that_names_it(estate, monkeyp
             with pytest.raises(sg_db.Refused, match=f"another sg-tightener operation is running in {ACCOUNT} {REGION}"):
                 with waiter.region_lock(ACCOUNT, REGION):
                     pass
+            assert waiter.db.execute("SHOW lock_timeout").fetchone()[0] == "0", "the wait limit outlived the wait"
         with waiter.region_lock(ACCOUNT, REGION):  # released with the block: the next caller gets it at once
             pass
     finally:
@@ -261,7 +263,8 @@ def test_everything_that_changes_a_region_takes_its_lock(estate, monkeypatch, wh
 def _region_locks() -> int:
     """How many region locks are held right now, by anyone (the two-number advisory locks; the write lock is one number)."""
     with psycopg.connect(sg_db.sg_store.dsn(), autocommit=True) as con:
-        return con.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND granted").fetchone()[0]
+        return con.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND granted AND database = "
+                           "(SELECT oid FROM pg_database WHERE datname = current_database())").fetchone()[0]
 
 
 def test_create_group_holds_the_region_from_the_create_to_its_record(estate, monkeypatch):
