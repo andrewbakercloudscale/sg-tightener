@@ -59,7 +59,8 @@
         "ec2:RevokeSecurityGroupEgress",
         "ec2:CreateSecurityGroup",
         "ec2:ModifyNetworkInterfaceAttribute",
-        "ec2:CreateTags"
+        "ec2:CreateTags",
+        "ec2:CreateNetworkAclEntry"
       ],
       "Resource": "*"
     }
