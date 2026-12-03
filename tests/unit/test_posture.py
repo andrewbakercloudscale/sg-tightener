@@ -105,6 +105,13 @@ def test_default_group_in_use_cross_account_trust_and_stale_references():
     assert "444455556666" in x["title"] and "UserIdGroupPairs=[{GroupId=sg-x}]" in x["cli"]
     (s,) = [i for i in items if i["key"] == "stale-ref"]
     assert "FromPort=8443" in s["cli"]
+    # AWS gives a stale ICMP rule its own type and code: the revoke names them, not all ICMP
+    ping = {**stale[0], "direction": "out", "proto": "icmp", "from": 8, "to": -1}
+    every = {**stale[0], "group": "sg-d", "proto": "icmp", "from": -1, "to": -1}
+    got = {i["group"]: i["cli"] for i in posture_findings(doc(groups, {}, stale=[ping, every])) if i["key"] == "stale-ref"}
+    assert "revoke-security-group-egress" in got["sg-db"]
+    assert "'IpProtocol=icmp,FromPort=8,ToPort=-1,UserIdGroupPairs=[{GroupId=sg-gone}]'" in got["sg-db"]
+    assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,UserIdGroupPairs=[{GroupId=sg-gone}]'" in got["sg-d"]
 
 
 def test_default_group_with_only_its_self_reference_and_unused_is_quiet():
