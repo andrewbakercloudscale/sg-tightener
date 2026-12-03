@@ -84,12 +84,14 @@ table.data tr:last-child td { border-bottom: none; }
 .secbar a { color: var(--ink-2); text-decoration: none; white-space: nowrap; }
 .secbar a:hover { text-decoration: underline; }
 .secbar b { font-variant-numeric: tabular-nums; }
-.section, [id^="att"] { scroll-margin-top: 96px; }
+.section, [id^="att"], .table-wrap { scroll-margin-top: 96px; }
 .sortbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-transform: inherit; letter-spacing: inherit; }
 .sortbtn:hover, .sortbtn:focus-visible { text-decoration: underline; }
+.summary-only { display: none; }
 .usebar { height: 5px; width: 72px; margin: 3px 0 0 auto; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: hidden; }
 .usebar i { display: block; height: 100%; background: var(--ink-2); }
 .pager { display: flex; gap: 10px; align-items: center; margin: 8px 0; font-size: 13px; }
+.pager[hidden] { display: none; }
 @media screen { tr.off { display: none; } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { font: inherit; font-size: 12.5px; padding: 3px 10px 3px 8px; border-radius: 999px; cursor: pointer; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: var(--surface); color: var(--ink-2); display: inline-flex; gap: 6px; align-items: center; }
@@ -211,6 +213,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
   body.print-summary main > :not(section:first-of-type):not(#attentionWrap) { display: none !important; }
   body.print-summary main > section:first-of-type > :not(.eyebrow):not(h1):not(#verdict):not(#meta):not(#coverage) { display: none !important; }
   body.print-summary button { display: none !important; }
+  body.print-summary .summary-only { display: block; }
   body.print-summary .att-item, body.print-summary #verdict li { break-inside: avoid; }
   @page { margin: 12mm 12mm 15mm; @bottom-left { content: "Security Tightener"; font: 8pt system-ui, sans-serif; color: #6b6a65; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt system-ui, sans-serif; color: #6b6a65; } }
 }
@@ -297,7 +300,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
       <button type="button" class="btn" id="btnCsv">Download the rules (CSV)</button>
       <span id="approvedBtns"></span>
     </div>
-    <p class="muted small">The bar under <b>Allowed</b> is how much of the rule was used: the dark part is the IP addresses seen, out of those the rule lets in. The scale is logarithmic, so 1 used out of 65,536 still shows.</p>
+    <p class="muted small">The bar under <b>Allowed</b> is how much of the rule was used: the dark part is <b>Seen here</b>, the IP addresses that connected through this rule, out of those it lets in. The scale is logarithmic, so 1 used out of 65,536 still shows.</p>
     <div class="table-wrap"><table class="data" id="rules"></table></div>
   </section>
 
@@ -1100,7 +1103,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
   const verdictLine = (counts, shown) => { const parts = ["critical", "high", "medium"].filter((k) => counts[k]).map((k) => `${Number(counts[k]).toLocaleString("en-GB")} ${k}`), n = parts.length ? ["critical", "high", "medium"].reduce((t, k) => t + (counts[k] || 0), 0) : 0; return !n ? "Nothing needs attention in this time window." : `${n.toLocaleString("en-GB")} ${n === 1 ? "finding needs" : "findings need"} attention: ${parts.join(", ")}.${shown ? ` Start with ${n === 1 ? "this one" : shown < n ? `these ${shown}, the worst first` : shown === 2 ? "these two" : `these ${shown}`}.` : ""}`; };
   function verdict(items, counts) {
     const top = items.slice(0, 3);
-    $("#verdict").innerHTML = `<button type="button" class="btn no-print" id="btnSummary" style="float:right" title="The answer, the first things to do and every Needs attention item, as a PDF to send on">Summary PDF</button><p class="say">${esc(verdictLine(counts, top.length))}</p>${top.length ? `<ol>${top.map((it, i) => `<li style="--s:var(${SEV_VAR[it.sev] || "--muted"})"><div><div class="att-top">${sevPill(it.sev, `${SEV_NAME[it.sev]} · ${it.label}`)}<strong>${esc(it.title)}</strong>${it.target ? `<span class="small muted">${esc(it.target)}</span>` : ""}</div><p><strong>Do:</strong> ${esc(it.action)}</p></div><button type="button" class="btn" data-att-go="${i}">See the evidence</button></li>`).join("")}</ol>` : ""}`;
+    $("#verdict").innerHTML = `<button type="button" class="btn no-print" id="btnSummary" style="float:right" title="The answer, the first things to do and every Needs attention item, as a PDF to send on">Summary PDF</button><p class="say">${esc(verdictLine(counts, top.length))}</p><p class="small muted summary-only" id="verdictWin"></p>${top.length ? `<ol>${top.map((it, i) => `<li style="--s:var(${SEV_VAR[it.sev] || "--muted"})"><div><div class="att-top">${sevPill(it.sev, `${SEV_NAME[it.sev]} · ${it.label}`)}<strong>${esc(it.title)}</strong>${it.target ? `<span class="small muted">${esc(it.target)}</span>` : ""}</div><p><strong>Do:</strong> ${esc(it.action)}</p></div><button type="button" class="btn no-print" data-att-go="${i}">See the evidence</button></li>`).join("")}</ol>` : ""}`;
   }
 
   function attention() {
@@ -1232,6 +1235,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     state.tab = t;
     for (const b of document.querySelectorAll(".tabs [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === t));
     for (const el of document.querySelectorAll("[data-tab-of]")) el.hidden = el.dataset.tabOf !== t;
+    if (state.rep) secbar();
     for (const c of Object.values(state.charts)) { try { c.resize(); } catch (_) { /* hidden */ } }
   }
 
@@ -1298,6 +1302,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
   // Sections of the Traffic view, with the count a reader would act on. A count of null shows no number.
   const secItems = (s, rules) => [["attentionWrap", "Needs attention", (s.attention?.critical || 0) + (s.attention?.high || 0) + (s.attention?.medium || 0)], ["secRefused", "Refused", s.refused], ["secOver", "Rules to change", rules.filter((r) => ["tighten", "unused", "open"].includes(r.status)).length], ["secActive", "Active", s.active], ["networksWrap", "Where from", null], ["secPorts", "Ports", null], ["secHow", "How it is read", null]];
   function secbar() {
+    if (state.tab !== "traffic") return;  // every Traffic section is hidden on another tab: showTab draws the bar on the way back
     $("#secbar").innerHTML = secItems(state.rep.summary, state.rep.rules).filter(([id]) => !document.getElementById(id).hidden).map(([id, name, n]) => `<a href="#${id}">${esc(name)}${n == null ? "" : ` <b>${num(n)}</b>`}</a>`).join("");
   }
   // Long tables show 50 rows at a time on screen. Every row stays in the page, so print, PDF and Show all lose nothing.
@@ -1366,7 +1371,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
       : r.suggest.length ? `<code class="small">${r.suggest.slice(0, 8).map(esc).join("<br>")}${r.suggest.length > 8 ? `<br>… ${r.suggest.length - 8} more` : ""}</code><div class="muted small">${plural(r.suggest.length, "range")}, ${r.v6 ? `${big(r.suggest_size)} /64 subnet${r.suggest_size === 1 ? "" : "s"}` : r.suggest_size === 1 ? "1 IP address" : `${big(r.suggest_size)} IP addresses`}; ${big(saved)} fewer${r.unattributed ? `; keeps ${num(r.unattributed)} seen on deleted interfaces` : ""}</div>`
       : r.status === "open" ? `<div class="small">Let in by it: ${[...new Set(r.top.map((x) => x.name))].slice(0, 4).map(esc).join(", ") || "no one seen"}</div>` : "";
     const top = r.top.length ? `<details class="small"><summary>Who uses it (${num(r.here)})</summary>${r.top.map((x) => `<div><code>${esc(x.src)}</code> ${esc(x.name)} · ${num(x.flows)} flows</div>`).join("")}</details>` : "";
-    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}<div class="usebar" role="img" aria-label="${big(Math.max(0, r.allowed - r.never))} of ${big(r.allowed)} used"><i style="width:${usedShare(r.allowed, r.allowed - r.never)}%"></i></div></td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
+    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}<div class="usebar" role="img" aria-label="${num(r.here + (r.unattributed || 0))} of ${big(r.allowed)} used this rule"><i style="width:${usedShare(r.allowed, r.here + (r.unattributed || 0))}%"></i></div></td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
   }
 
   function csv() {
@@ -1751,8 +1756,9 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (e.target.closest("[data-clear]")) { e.preventDefault(); state.bin = null; state.only = null; tables(); return; }
     const ag = e.target.closest("[data-att-go]");
     if (e.target.closest("#btnSummary")) {
-      const t = document.title, opened = [...document.querySelectorAll("#attention details:not([open])")];
-      const done = () => { document.title = t; document.body.classList.remove("print-summary"); for (const d of opened) d.open = false; window.removeEventListener("afterprint", done); };
+      const t = document.title, tab = state.tab, opened = [...document.querySelectorAll("#attention details:not([open])")];
+      const done = () => { document.title = t; document.body.classList.remove("print-summary"); for (const d of opened) d.open = false; showTab(tab); window.removeEventListener("afterprint", done); };
+      $("#verdictWin").textContent = `Time window: ${$("#range").selectedOptions[0]?.textContent.trim() || "the whole read"}. Exported ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC.`;
       window.addEventListener("afterprint", done);
       for (const d of opened) d.open = true;
       showTab("traffic");
@@ -1761,9 +1767,9 @@ details.xr-fold > summary { margin: 0 0 10px; }
       window.print(); return;
     }
     const so = e.target.closest("[data-sort]");
-    if (so) { const [tbl, key] = so.dataset.sort.split(":"), cur = (state.sort ||= {})[tbl]; state.sort[tbl] = cur?.key !== key ? { key, dir: key === "src" ? 1 : -1 } : cur.dir === (key === "src" ? 1 : -1) ? { key, dir: -cur.dir } : null; tables(); return; }
+    if (so) { const [tbl, key] = so.dataset.sort.split(":"), cur = (state.sort ||= {})[tbl]; state.sort[tbl] = cur?.key !== key ? { key, dir: key === "src" ? 1 : -1 } : cur.dir === (key === "src" ? 1 : -1) ? { key, dir: -cur.dir } : null; tables(); document.querySelector(`[data-sort="${so.dataset.sort}"]`)?.focus(); return; }
     const pg = e.target.closest("[data-pg]");
-    if (pg) { const id = pg.closest("[data-pager]").dataset.pager, v = pg.dataset.pg; pgAt[id] = v === "all" ? "all" : v === "pages" ? 0 : (pgAt[id] || 0) + Number(v); paged(id); if (v !== "all") document.getElementById(id).closest(".section").scrollIntoView({ block: "start" }); return; }
+    if (pg) { const id = pg.closest("[data-pager]").dataset.pager, v = pg.dataset.pg; pgAt[id] = v === "all" ? "all" : v === "pages" ? 0 : (pgAt[id] || 0) + Number(v); paged(id); if (v !== "all") document.getElementById(id).closest(".table-wrap").scrollIntoView({ block: "start" }); return; }
     if (ag) { showTab("traffic"); document.getElementById(`att${ag.dataset.attGo}`)?.scrollIntoView({ block: "start" }); return; }
     const al = e.target.closest("[data-att-list]");
     if (al) { const it = state.rep.attention[+al.dataset.attList]; showOnly(it); return; }

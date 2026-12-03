@@ -119,7 +119,10 @@ Old bookmarks ending in `?token=…` still work.
   was exported) and `Page n of m` at the foot of each page. Turn off the browser's own headers and
   footers in the print dialog to avoid two sets.
 - **Change requests**, **Audit trail** and **Outbound** have **Export PDF** in their filter row: the
-  whole tab with every row that matches the filters, not only the 50 on screen.
+  whole tab with every row it lists for the filters, not only the 50 on screen, and anything folded
+  behind **Show all** opened. The heading prints the filters and the row count. The limits of the
+  screen apply to the PDF too, and the heading says so: the audit trail loads and searches the
+  newest 2,000 entries in the chosen time, and Outbound lists up to 20 rules for each account.
 
 ## The tabs
 
@@ -218,9 +221,11 @@ Approval is on by default. A change is a **request**: proposed with a reason (an
 by a **different person**, then applied. Proposal, approval, rejection and apply are each an entry in
 the audit trail.
 
-Each request card has a **What it does** line under the reason: how many rules it removes and how
+A request that adds or removes rules has a **What it does** line under the reason (requests to
+block, merge or give an asset its own group describe themselves in their list): how many rules it removes and how
 many it adds. It is a count, not a judgement of wider or narrower, so read the list below it. When
-an added inbound rule is open to `0.0.0.0/0` or `::/0` the line says so and is marked in red.
+an added inbound rule is open to exactly `0.0.0.0/0` or `::/0` the line says so and is marked in
+red. A very wide range that is not one of those two, such as `0.0.0.0/1`, is not marked.
 
 1. Alice proposes: in the console, or `sg_db.py add|remove|exec|adopt` or `sg_db.py propose --plan plan.json`.
 2. Bob approves (`sg_db.py approve 12` or the console). The request's changes become *desired*.

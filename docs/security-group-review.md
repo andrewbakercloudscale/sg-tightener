@@ -31,7 +31,8 @@ environment), not a login of its own.
 The page opens with the answer: how many findings need attention in the time window, by severity,
 and the first three to act on, each with what to do and a **See the evidence** button that jumps to
 its card under Needs attention. **Summary PDF** beside it prints only the heading, that answer and
-every Needs attention item, with numbered pages, to send to someone who will not open the page.
+every Needs attention item, with the time window, the export time and numbered pages, to send to
+someone who will not open the page.
 
 Under the tabs a bar stays at the top of the window as you scroll: links to each section of the
 Traffic view with the count a reader would act on, above the buttons that choose the kinds of
@@ -649,8 +650,8 @@ service also appear next to every port in the tables, and in the rules CSV.
 
 ![Rules to act on, with the suggested ranges](images/sg-review-rules.png)
 
-The small bar under **Allowed** is how much of the rule was used: the dark part is the IP addresses
-seen, out of those the rule lets in. The scale is logarithmic, so 1 address used out of 65,536
+The small bar under **Allowed** is how much of the rule was used: the dark part is **Seen here**,
+the IP addresses that connected through this rule, out of those it lets in. The scale is logarithmic, so 1 address used out of 65,536
 still shows a sliver.
 
 Each rule gets one of these statuses:

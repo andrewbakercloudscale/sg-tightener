@@ -497,6 +497,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   @media print {
     /* every PDF: the product on the left of each page's foot, the page number on the right */
     @page { margin: 12mm 12mm 15mm; @bottom-left { content: "Security Tightener"; font: 8pt system-ui, sans-serif; color: #6b6a65; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt system-ui, sans-serif; color: #6b6a65; } }
+    #requestList .card > .tools:first-child { display: flex !important; }  /* a request's number, status, account and proposer: not a filter row */
     .tab-print-head ~ h2 { display: none; }  /* the heading block already names the tab */
     .pdf-head { border-bottom: 1.5px solid var(--ink); padding-bottom: 6px; margin-bottom: 12px; }
     :root { --page: #fff; --surface: #fff; --surface-2: #f6f6f3; --ink: #0b0b0b; --ink-2: #3c3b38; --muted: #6b6a65;
@@ -931,7 +932,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <p><span class="k">What to do:</span> start with <b>Waiting for approval</b>. If you did not propose it, check the reason and the rules, then <b>Approve</b> or <b>Reject</b> (a note is required to reject). Then choose <b>Approved, not applied</b> and press the apply button on each, in an account in enforce mode. You cannot approve your own request while two-person approval is on.</p>
       <dl class="terms"><dt>in / inbound, out / outbound</dt><dd>Connections coming into the servers, or going out from them.</dd><dt>tcp 443, udp 53</dt><dd>The kind of connection and the "door" (port) number it uses.</dd><dt>deny … network ACL</dt><dd>A block on one address at the subnet's own firewall, in front of the security groups.</dd><dt>Merge</dt><dd>Move servers onto one existing group so duplicate groups can be retired.</dd></dl></div>
     <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-requests" data-kind="change requests" title="Every row that matches the filters, not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button><select id="rStatus" aria-label="Status"><option value="pending">Waiting for approval</option><option value="approved">Approved, not applied</option><option value="applied">Applied</option><option value="rejected">Rejected</option><option value="cancelled">Cancelled</option><option value="">All</option></select>
-      <label class="small" title="On: a different person must approve each request. Off: whoever proposes may approve it too, and new requests are approved at once (Apply still makes them in AWS). Each switch is recorded in the audit trail."><input type="checkbox" id="rTwo"> Two-person approval</label></div>
+      <label class="small" title="On: a different person must approve each request. Off: whoever proposes may approve it too, and new requests are approved at once (Apply still makes them in AWS). Each switch is recorded in the audit trail."><input type="checkbox" id="rTwo" data-setting> Two-person approval</label></div>
     <div id="requestList"></div>
   </section>
 
@@ -943,7 +944,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <p><span class="k">Why it matters:</span> it proves every change was agreed by the right people. Each entry is sealed to the one before it, so nobody can quietly edit or remove one; if the line above ever says broken, the record can no longer be trusted. Red <b>external</b> entries are changes made in AWS without going through approval.</p>
       <p><span class="k">What to do:</span> choose <b>Outside the tool</b> to see changes nobody approved here, and ask whoever made them why (the <b>changed by</b> line names them where AWS recorded it). Search by person, group or ticket to answer an auditor's question. Nothing to do otherwise.</p>
       <dl class="terms"><dt>external</dt><dd>Changed directly in AWS, outside this console.</dd><dt>apply</dt><dd>A change the console made in AWS after approval.</dd><dt>tool</dt><dd>A request, decision or setting made in the console.</dd><dt>Hash-chained</dt><dd>Each entry carries a fingerprint of the one before, so any edit shows.</dd></dl></div>
-    <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-audit" data-kind="audit trail" title="Every row that matches the filters, not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button>
+    <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-audit" data-kind="audit trail" data-count="aN" data-cap="the newest 2,000 entries in the chosen time are loaded and searched" title="Every entry loaded for these filters (at most the newest 2,000), not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button>
       <input id="aQ" type="search" placeholder="Search who, why, group, rule…" aria-label="Search the audit trail">
       <select id="aSince" aria-label="Since"><option value="">All time</option><option value="24">Last 24 hours</option><option value="168" selected>Last 7 days</option><option value="720">Last 30 days</option></select>
       <select id="aOrigin" aria-label="Origin"><option value="">Every origin</option><option value="external">Outside the tool</option><option value="apply">Applied</option><option value="tool">Requests and decisions</option><option value="approved">Approved changes</option></select>
@@ -955,7 +956,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   <section id="tab-outbound" hidden>
     <h2>Outbound rules that leave the account</h2>
     <p class="lede">This page answers: which of our servers are allowed to send traffic out of their account, to where, and which of those permissions are far wider than the job needs. Wide outbound rules are how a hacked server sends data away or fetches attack tools, so the internet rows come first.</p>
-    <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-outbound" data-kind="outbound rules" title="Every row that matches the filters, not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button>
+    <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-outbound" data-kind="outbound rules" data-count="obN" title="Every row the tab lists for these filters, not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button>
       <div class="combo" id="obAcctCombo" style="flex:1;min-width:260px"><input id="obAcctQ" type="search" placeholder="Every account: type to filter" aria-label="Account: type to filter, pick from the list" role="combobox" aria-expanded="false" aria-controls="obAcctList" autocomplete="off">
         <div class="combo-list" id="obAcctList" role="listbox" hidden></div></div>
       <input id="obQ" type="search" placeholder="Search: group, port, destination…" aria-label="Search outbound rules" autocomplete="off" style="min-width:220px">
@@ -3213,7 +3214,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   // One heading for every PDF: what it is, its subject, the window and filters, then when it was exported. The arguments are HTML.
   const pdfHead = (kind, title, sub) => `<div class="pdf-head"><div class="eyebrow">Security Tightener · ${kind}</div>${title ? `<h2 style="margin:2px 0 4px">${title}</h2>` : ""}${sub ? `<p class="muted small">${sub}</p>` : ""}<p class="muted small">Exported ${esc(when(Date.now() / 1000))}</p></div>`;
   // What the reader had filtered a tab by, read off its filter row: chosen options, search words, ticked boxes.
-  const filtersOf = (sec) => [...sec.querySelectorAll(":scope > .tools select, :scope > .tools input")].map((e) => e.tagName === "SELECT" ? e.selectedOptions[0]?.textContent.trim() : e.type === "checkbox" ? (e.checked ? e.closest("label")?.textContent.trim() : "") : e.value.trim() ? `search "${e.value.trim()}"` : "").filter(Boolean).join(" · ");
+  const filtersOf = (sec) => [...sec.querySelectorAll(":scope > .tools select, :scope > .tools input:not([data-setting])")].map((e) => e.tagName === "SELECT" ? e.selectedOptions[0]?.textContent.trim() : e.type === "checkbox" ? (e.checked ? e.closest("label")?.textContent.trim() : "") : e.value.trim() ? `${e.closest(".combo") ? "account" : "search"} "${e.value.trim()}"` : "").filter(Boolean).join(" · ");
   // Tabs with no PDF of their own: redraw with every row, print the tab, then put the 50-row pages back.
   const TABPDF = {"tab-requests": () => loadRequests(), "tab-audit": () => loadAudit(), "tab-outbound": () => drawOutbound()};
   document.addEventListener("click", async (ev) => {
@@ -3222,9 +3223,11 @@ section.nodata .card:not(.empty-state) { display: none; }
     const id = b.dataset.tabpdf, sec = $(id);
     let head = sec.querySelector(":scope > .tab-print-head");
     if (!head) { head = document.createElement("div"); head.className = "print-only tab-print-head"; sec.prepend(head); }
-    head.innerHTML = pdfHead(esc(b.dataset.kind), esc(sec.querySelector("h2").textContent), esc(filtersOf(sec)));
     printAll = true;
     try { await TABPDF[id](); } finally { printAll = false; }
+    // the count and any cap are read after the redraw, and printed: the filter row that shows them on screen does not print
+    head.innerHTML = pdfHead(esc(b.dataset.kind), esc(sec.querySelector("h2").textContent), esc([filtersOf(sec), b.dataset.count ? $(b.dataset.count).textContent.trim() : "", b.dataset.cap || ""].filter(Boolean).join(" · ")));
+    for (const d of sec.querySelectorAll("details:not([open])")) d.open = true;  // "Show all N changes" must not hide changes on paper; the redraw after the print folds them again
     printSection(id, `Security Tightener - ${b.dataset.kind} - ${new Date().toISOString().slice(0, 10)}`, null, () => TABPDF[id]());
   });
   function printSection(id, title, before, after) {
@@ -5159,6 +5162,8 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   // Under six bubbles a scatter is mostly empty space and overlapping labels: rank them as bars instead.
   const FEW = 6, fewBars = (n) => n > 0 && n < FEW;
+  // The figure behind one critical kind of risk on one account, as HTML. The External, SaaS and Internal lenses have kinds with no figure: "" then.
+  const critFigure = (d, a) => d[0] === "Needs attention" ? `${a.attention.critical} critical` : typeof d[1] === "function" ? String(d[1](a)) : "";
   function drawFocus(A, F = FOCUS) {
     CUR = F;
     const {spendKnown, items} = focusItems(A);
@@ -5220,11 +5225,11 @@ section.nodata .card:not(.empty-state) { display: none; }
     const ymax = Math.max(1, ...items.map((i) => i.y));
     $(F.id).innerHTML = few ? `<div class="fewbars">${[...items].sort((p, q) => q.y - p.y || q.x - p.x).map((i) => `<button type="button" class="fewbar" data-fkey="${esc(i.key)}" aria-pressed="${F.pick === i.key}"><span class="fb-name">${esc(i.label)}</span><span class="fb-track"><i style="width:${Math.max(1, i.y / ymax * 100)}%;background:${LCOL[i.lvl]}"></i></span><span class="fb-val"><b>${i.y.toLocaleString()}</b> risk points · ${fmtX(i.x)}${own ? ` · ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</span></button>`).join("")}</div>`
       : items.length ? `<svg viewBox="0 0 ${W} ${H}" class="focus" role="img" aria-label="Risk points against importance, ${F.by === "owner" ? "by owner" : "by account"}">${g}</svg>` : "";
-    for (const c of $(F.id).querySelectorAll("[data-fkey]")) c.addEventListener("click", () => { F.pick = F.pick === c.dataset.fkey ? null : c.dataset.fkey; drawFocus(A, F); });
+    for (const c of $(F.id).querySelectorAll("[data-fkey]")) c.addEventListener("click", () => { const k = c.dataset.fkey; F.pick = F.pick === k ? null : k; drawFocus(A, F); [...$(F.id).querySelectorAll("button[data-fkey]")].find((b) => b.dataset.fkey === k)?.focus(); });
     const pick = items.find((i) => i.key === F.pick);
     const list = pick ? [pick] : (top.length ? top : [...items].sort((p, q) => rank(q) - rank(p))).slice(0, 5);
     // why a row is critical: for one account the figure behind each critical kind, for several how many accounts have it
-    const why = (accs) => fdims().map((d) => [d, accs.filter((a) => d[2](a) === 3)]).filter(([, hit]) => hit.length).map(([d, hit]) => `${esc(d[0])} <span class="muted">(${accs.length === 1 ? (d[0] === "Needs attention" ? `${hit[0].attention.critical} critical` : d[1](hit[0])) : `${hit.length} account${hit.length === 1 ? "" : "s"}`})</span>`);
+    const why = (accs) => fdims().map((d) => [d, accs.filter((a) => d[2](a) === 3)]).filter(([, hit]) => hit.length).map(([d, hit]) => `${esc(d[0])}${((f) => f ? ` <span class="muted">(${f})</span>` : "")(accs.length === 1 ? critFigure(d, hit[0]) : `${hit.length} account${hit.length === 1 ? "" : "s"}`)}`);
     const lrows = pick && F.by === "owner" ? pick.accounts.map((a) => ({label: a.name || a.account, x: spendKnown ? a.spend || 0 : a.assets_total, y: fpoints(a), lvl: fworst(a), accounts: [a]})).sort((p, q) => q.y - p.y) : list;
     const lp = page(F.id + "List", lrows.length, () => drawFocus(A, F));
     $(F.id + "List").innerHTML = list.length ? `<h4 style="margin:12px 0 4px">${pick ? esc(pick.label) : top.length ? "Start here" : "Highest risk"}</h4>${lp.bar}<table class="small"><thead><tr><th>${F.by === "owner" && !pick ? "Owner" : "Account"}</th><th>Risk points</th><th>${spendKnown ? "Spend a month" : "Interfaces"}</th><th>Why it is critical</th><th></th></tr></thead><tbody>${

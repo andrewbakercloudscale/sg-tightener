@@ -90,7 +90,8 @@ def test_paging_hides_rows_on_screen_only():
 def test_the_used_bar_never_hides_a_rule_that_is_barely_used():
     got = _js("usedShare", ["usedShare(65536, 1)", "usedShare(65536, 0)", "usedShare(256, 256)", "usedShare(4, 9)", "usedShare(0, 0)", "usedShare(1e9, 1000)", "usedShare(256, -3)"])
     assert got == [6, 0, 100, 100, 0, 33, 0]
-    assert 'style="width:${usedShare(r.allowed, r.allowed - r.never)}%"' in PAGE
+    assert 'style="width:${usedShare(r.allowed, r.here + (r.unattributed || 0))}%"' in PAGE, \
+        "the bar must count what used this rule: addresses seen elsewhere in the account did not"
 
 
 def test_a_heading_sorts_its_table_and_no_choice_keeps_the_page_order():
@@ -116,3 +117,14 @@ def test_the_summary_pdf_is_the_answer_and_needs_attention_only():
     assert 'document.body.classList.remove("print-summary")' in click, "the page stays in summary form after the PDF is saved"
     assert "for (const d of opened) d.open = true;" in click, "items past the sixth sit in a closed <details> and would not print"
     assert 'id="btnSummary"' in PAGE and 'class="btn no-print" id="btnSummary"' in PAGE
+
+
+def test_the_red_team_fixes_on_the_review_page():
+    assert ".pager[hidden] { display: none; }" in PAGE, "display: flex beats the hidden attribute, so short tables grow a pager"
+    show = PAGE[PAGE.index("  function showTab(t) {"):]
+    assert "if (state.rep) secbar();" in show[:show.index("\n  }")], "the section bar stays empty after a redraw on another tab"
+    click = PAGE[PAGE.index('if (e.target.closest("#btnSummary")) {'):]
+    click = click[:click.index("window.print(); return;")]
+    assert "showTab(tab);" in click, "the reader is left on Traffic after the PDF"
+    assert '$("#verdictWin").textContent = `Time window: ' in click, "the summary says 'in this time window' and never names it"
+    assert "body.print-summary .summary-only { display: block; }" in PAGE and ".summary-only { display: none; }" in PAGE

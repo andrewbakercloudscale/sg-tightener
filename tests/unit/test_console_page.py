@@ -156,7 +156,7 @@ def test_a_whole_tab_pdf_carries_every_row_and_keeps_the_readers_place():
     assert ", null, () => TABPDF[id]());" in click, "after the print the tab must go back to 50 rows a page"
 
 
-def test_a_change_request_says_what_it_does_and_never_misses_a_rule_opened_to_the_internet():
+def test_a_change_request_counts_its_changes_and_marks_a_rule_opened_to_every_address():
     def add(src, d="in"):
         return f'{{op: "add", rule: {{direction: "{d}", source: "{src}"}}}}'
 
@@ -176,3 +176,27 @@ def test_a_change_request_says_what_it_does_and_never_misses_a_rule_opened_to_th
         {"wide": 1, "text": "Removes 1 rule and adds 1 rule in their place. 1 added rule lets in the whole internet (0.0.0.0/0 or ::/0)."},
     ]
     assert "whatItDoes(r.changes)" in PAGE
+
+
+def test_why_it_is_critical_survives_a_kind_of_risk_with_no_figure():
+    """The External, SaaS and Internal lenses have kinds whose figure is null: calling it threw and froze the whole card."""
+    got = _js(["critFigure"], [
+        'critFigure(["Needs attention", () => "1 / 2", null], {attention: {critical: 7}})',
+        'critFigure(["Needs attention (from the internet)", null, null], {attention: {critical: 7}})',
+        'critFigure(["Never-seen, internet", null, null], {})',
+        'critFigure(["High-risk let in", (a) => a.high_active, null], {high_active: 3})',
+    ])
+    assert got == ["7 critical", "", "", "3"]
+    assert "critFigure(d, hit[0])" in PAGE and "d[1](hit[0])" not in PAGE
+
+
+def test_a_tab_pdf_prints_what_the_filter_row_would_have_hidden():
+    click = PAGE[PAGE.index('const b = ev.target.closest("[data-tabpdf]");'):PAGE.index("  function printSection(")]
+    assert "b.dataset.count ? $(b.dataset.count).textContent.trim()" in click, "the row count sits in the filter row, which does not print"
+    assert click.index("await TABPDF[id]()") < click.index("head.innerHTML = pdfHead("), "the count is read before the redraw that changes it"
+    assert 'for (const d of sec.querySelectorAll("details:not([open])")) d.open = true;' in click, "changes behind Show all would be missing from the PDF"
+    assert 'data-tabpdf="tab-audit" data-kind="audit trail" data-count="aN" data-cap="the newest 2,000 entries' in PAGE
+    assert "/api/audit?limit=2000&" in PAGE, "the cap printed on the audit PDF no longer matches the request"
+    rule = "#requestList .card > .tools:first-child { display: flex !important; }"
+    assert rule in _css_block("@media print {\n    /* every PDF"), "a printed request loses its number, status, account and proposer"
+    assert 'id="rTwo" data-setting' in PAGE and "input:not([data-setting])" in PAGE, "Two-person approval is a setting, not a filter"
