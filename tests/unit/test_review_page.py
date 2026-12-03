@@ -91,3 +91,16 @@ def test_the_used_bar_never_hides_a_rule_that_is_barely_used():
     got = _js("usedShare", ["usedShare(65536, 1)", "usedShare(65536, 0)", "usedShare(256, 256)", "usedShare(4, 9)", "usedShare(0, 0)", "usedShare(1e9, 1000)", "usedShare(256, -3)"])
     assert got == [6, 0, 100, 100, 0, 33, 0]
     assert 'style="width:${usedShare(r.allowed, r.allowed - r.never)}%"' in PAGE
+
+
+def test_a_heading_sorts_its_table_and_no_choice_keeps_the_page_order():
+    rows = '[{src: "10.0.0.9", flows: 5, last: 30}, {src: "10.0.0.10", flows: 50, last: 10}, {src: "203.0.113.7", flows: 7}]'
+    got = _js("sortRows", [
+        f'sortRows({rows}, null).map((r) => r.flows)',
+        f'sortRows({rows}, {{key: "flows", dir: -1}}).map((r) => r.flows)',
+        f'sortRows({rows}, {{key: "src", dir: 1}}).map((r) => r.src)',
+        f'sortRows({rows}, {{key: "last", dir: 1}}).map((r) => r.flows)',
+    ])
+    assert got == [[5, 50, 7], [50, 7, 5], ["10.0.0.9", "10.0.0.10", "203.0.113.7"], [7, 50, 5]]
+    assert "const ref = sortRows(refusedShown(), state.sort?.refused);" in PAGE
+    assert "state.sort?.active);" in PAGE

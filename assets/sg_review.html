@@ -85,6 +85,8 @@ table.data tr:last-child td { border-bottom: none; }
 .secbar a:hover { text-decoration: underline; }
 .secbar b { font-variant-numeric: tabular-nums; }
 .section, [id^="att"] { scroll-margin-top: 96px; }
+.sortbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-transform: inherit; letter-spacing: inherit; }
+.sortbtn:hover, .sortbtn:focus-visible { text-decoration: underline; }
 .usebar { height: 5px; width: 72px; margin: 3px 0 0 auto; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: hidden; }
 .usebar i { display: block; height: 100%; background: var(--ink-2); }
 .pager { display: flex; gap: 10px; align-items: center; margin: 8px 0; font-size: 13px; }
@@ -1306,13 +1308,16 @@ details.xr-fold > summary { margin: 0 0 10px; }
     bar.innerHTML = all ? `<span>All ${num(n)} rows</span><button type="button" class="btn mini" data-pg="pages">Show 50 at a time</button>`
       : `<button type="button" class="btn mini" data-pg="-1"${a ? "" : " disabled"}>‹ Previous</button><span>${num(a + 1)} to ${num(b)} of ${num(n)}</span><button type="button" class="btn mini" data-pg="1"${b < n ? "" : " disabled"}>Next ›</button><button type="button" class="btn mini" data-pg="all">Show all</button>`;
   }
+  // Sort a table's rows by one of their fields; no choice keeps the order the page worked out. Names sort as text, the rest as numbers.
+  const sortRows = (rows, s) => s ? [...rows].sort((a, b) => (typeof a[s.key] === "string" ? a[s.key].localeCompare(b[s.key], undefined, { numeric: true }) : (a[s.key] || 0) - (b[s.key] || 0)) * s.dir) : rows;
+  const sortTh = (tbl, key, label, cls = "") => { const s = state.sort?.[tbl], on = s?.key === key; return `<th${cls ? ` class="${cls}"` : ""}${on ? ` aria-sort="${s.dir > 0 ? "ascending" : "descending"}"` : ""}><button type="button" class="sortbtn" data-sort="${tbl}:${key}" title="Sort by ${label.toLowerCase()}">${label}<span aria-hidden="true">${on ? (s.dir > 0 ? " ▲" : " ▼") : ""}</span></button></th>`; };
   function tables() {
     const rep = state.rep;
     const sel = state.cats;
     networks();
     seenBar("refused");
     seenBar("active");
-    const ref = refusedShown();
+    const ref = sortRows(refusedShown(), state.sort?.refused);
     refusedCount();
     filterNote("#refusedFilter", "refused", ref.length, rep.summary.refused);
     const b = state.bin?.kind === "refused" ? state.bin : null;
@@ -1320,7 +1325,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     $("#btnExtract").disabled = !ref.length;
     const tgt = (t) => `<div class="small">${esc(t.kind)} <code>${esc(t.eni)}</code> · ${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> · ${num(t.flows)} flows${t.by ? ` · <span class="${t.by.startsWith("Network ACL") ? "acl" : ""}">refused by ${esc(t.by)}</span>` : ""}</div>`;
     $("#refused").innerHTML = ref.length
-      ? `<thead><tr><th>Source</th><th>Refused at</th><th class="num-cell">Flows</th><th>First seen</th><th>Last seen</th><th></th></tr></thead><tbody>${ref.map((x) => `<tr><td>${srcCell(x)}${riskPill(x)}${verdictBlock(x.verdict)}</td><td>${targetsInPick(x, "refused").map(tgt).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td><td><button type="button" class="btn mini" data-extract="${esc(x.src)}">Extract rule</button></td></tr>`).join("")}</tbody>`
+      ? `<thead><tr>${sortTh("refused", "src", "Source")}<th>Refused at</th>${sortTh("refused", "flows", "Flows", "num-cell")}${sortTh("refused", "first", "First seen")}${sortTh("refused", "last", "Last seen")}<th></th></tr></thead><tbody>${ref.map((x) => `<tr><td>${srcCell(x)}${riskPill(x)}${verdictBlock(x.verdict)}</td><td>${targetsInPick(x, "refused").map(tgt).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td><td><button type="button" class="btn mini" data-extract="${esc(x.src)}">Extract rule</button></td></tr>`).join("")}</tbody>`
       : `<tbody><tr><td class="muted">No refused source of the kinds shown${state.bin ? " in this period" : ""}.</td></tr></tbody>`;
     $("#suggestWrap").hidden = !rep.suggestions.length;
     $("#suggest").innerHTML = `<thead><tr><th>Security group</th><th>Port</th><th>From</th><th class="num-cell">Sources</th><th class="num-cell">Flows</th><th>Ranges to add, if wanted</th></tr></thead><tbody>${rep.suggestions.map((x) => `<tr><td>${esc(x.name)} <code class="small">${esc(x.group)}</code><div class="muted small">${esc(x.region)}</div></td><td>${esc(x.ports)}<div>${pcChip(x.pc)} <span class="muted small">${esc(x.pc?.svc || "")}</span></div></td><td class="small">${x.from.map(esc).join("<br>")}</td><td class="num-cell">${num(x.sources)}</td><td class="num-cell">${num(x.flows)}</td><td><code class="small">${x.cidrs.map(esc).join("<br>")}</code></td></tr>`).join("")}</tbody>`;
@@ -1335,10 +1340,10 @@ details.xr-fold > summary { margin: 0 0 10px; }
       ? `<thead><tr><th>Status</th><th>Security group</th><th>Rule</th><th class="num-cell">Allowed</th><th class="num-cell">Seen here</th><th class="num-cell">Seen elsewhere</th><th class="num-cell">Never seen</th><th>Last used</th><th>Change to</th></tr></thead><tbody>${rules.map(ruleRow).join("")}</tbody>`
       : `<tbody><tr><td class="muted">${act ? "No rule to act on: every rule is in use, too early to judge, or not logged. Choose Every rule to see them all." : "No rule on groups in use."}</td></tr></tbody>`;
     $("#approvedBtns").innerHTML = Object.keys(DATA.approved || {}).map((r) => `<button type="button" class="btn" data-approved="${esc(r)}">approved.json, ${esc(r)}</button>`).join(" ");
-    const actv = rep.active.filter((x) => sel.has(x.cat) && inPick(x, "active") && seenOk(x, "active")).sort((a, b) => (a.today === b.today ? b.flows - a.flows : a.today ? 1 : -1));
+    const actv = sortRows(rep.active.filter((x) => sel.has(x.cat) && inPick(x, "active") && seenOk(x, "active")).sort((a, b) => (a.today === b.today ? b.flows - a.flows : a.today ? 1 : -1)), state.sort?.active);
     filterNote("#activeFilter", "active", actv.length, rep.summary.active);
     $("#active").innerHTML = actv.length
-      ? `<thead><tr><th>Source</th><th>Let in to</th><th class="num-cell">Flows</th><th class="num-cell">Days seen</th><th>First seen</th><th>Last seen</th></tr></thead><tbody>${actv.map((x) => `<tr><td>${srcCell(x)}${verdictBlock(x.verdict)}${x.today ? "" : ` <span class="pill new">not in the last 24 hours</span>`}${!x.today && x.days <= 3 ? `<div class="small dr">Seen on only ${plural(x.days, "day")}: a DR test, batch or failover? Keep it in any tightened rule.</div>` : ""}</td><td>${targetsInPick(x, "active").map((t) => `<div class="small">${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> on <code>${esc(t.eni)}</code>${t.groups.length ? ` <span class="muted">(${t.groups.map(esc).join(", ")})</span>` : ""}</div>`).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="num-cell">${num(x.days)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td></tr>`).join("")}</tbody>`
+      ? `<thead><tr>${sortTh("active", "src", "Source")}<th>Let in to</th>${sortTh("active", "flows", "Flows", "num-cell")}${sortTh("active", "days", "Days seen", "num-cell")}${sortTh("active", "first", "First seen")}${sortTh("active", "last", "Last seen")}</tr></thead><tbody>${actv.map((x) => `<tr><td>${srcCell(x)}${verdictBlock(x.verdict)}${x.today ? "" : ` <span class="pill new">not in the last 24 hours</span>`}${!x.today && x.days <= 3 ? `<div class="small dr">Seen on only ${plural(x.days, "day")}: a DR test, batch or failover? Keep it in any tightened rule.</div>` : ""}</td><td>${targetsInPick(x, "active").map((t) => `<div class="small">${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> on <code>${esc(t.eni)}</code>${t.groups.length ? ` <span class="muted">(${t.groups.map(esc).join(", ")})</span>` : ""}</div>`).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="num-cell">${num(x.days)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td></tr>`).join("")}</tbody>`
       : `<tbody><tr><td class="muted">No active source of the kinds shown${state.bin ? " in this period" : ""}.</td></tr></tbody>`;
     paged("refused", true);
     paged("active", true);
@@ -1738,6 +1743,8 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (one) { openExtract(one.dataset.extract); return; }
     if (e.target.closest("[data-clear]")) { e.preventDefault(); state.bin = null; state.only = null; tables(); return; }
     const ag = e.target.closest("[data-att-go]");
+    const so = e.target.closest("[data-sort]");
+    if (so) { const [tbl, key] = so.dataset.sort.split(":"), cur = (state.sort ||= {})[tbl]; state.sort[tbl] = cur?.key !== key ? { key, dir: key === "src" ? 1 : -1 } : cur.dir === (key === "src" ? 1 : -1) ? { key, dir: -cur.dir } : null; tables(); return; }
     const pg = e.target.closest("[data-pg]");
     if (pg) { const id = pg.closest("[data-pager]").dataset.pager, v = pg.dataset.pg; pgAt[id] = v === "all" ? "all" : v === "pages" ? 0 : (pgAt[id] || 0) + Number(v); paged(id); if (v !== "all") document.getElementById(id).closest(".section").scrollIntoView({ block: "start" }); return; }
     if (ag) { showTab("traffic"); document.getElementById(`att${ag.dataset.attGo}`)?.scrollIntoView({ block: "start" }); return; }
