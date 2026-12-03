@@ -126,3 +126,31 @@ def test_a_handful_of_accounts_are_ranked_as_bars_not_scattered_as_bubbles():
     assert "@media print { .fewbar { display: grid !important; } }" in PAGE, "bars are buttons, and print hides buttons"
     card = PAGE[PAGE.index("  function exportCard(card) {"):]
     assert card.index('c.querySelectorAll("button.fewbar")') < card.index('c.querySelectorAll("button").forEach'),         "exportCard drops every button, so the bars must become rows before it does"
+
+
+def test_a_whole_tab_pdf_carries_every_row_and_keeps_the_readers_place():
+    """The lists are drawn 50 rows at a time. A PDF of the audit trail with only the 50 on screen would be a false record."""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    fn = _css_block("  function page(key, n, again) {")
+    js = ("const PAGE = 50, pageAt = {}, pageN = {}, redraw = {}; let printAll = false;\n" + fn + """
+      const out = [];
+      page("k", 120, null); pageAt.k = 1;
+      out.push(page("k", 120, null));           // on screen: the second fifty
+      printAll = true; out.push(page("k", 120, null)); printAll = false;
+      out.push(page("k", 120, null));           // and back where the reader was
+      console.log(JSON.stringify(out.map((p) => [p.a, p.b, p.bar === ""])));""")
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr[-800:]
+    assert json.loads(r.stdout) == [[50, 100, False], [0, 120, True], [50, 100, False]]
+    for tab in ("tab-requests", "tab-audit", "tab-outbound"):
+        assert PAGE.count(f'data-tabpdf="{tab}"') == 1 and f'"{tab}": () =>' in PAGE
+    click = PAGE[PAGE.index('const b = ev.target.closest("[data-tabpdf]");'):PAGE.index("  function printSection(")]
+    assert "try { await TABPDF[id](); } finally { printAll = false; }" in click, "a failed redraw would leave every list unpaged"
+    assert ", null, () => TABPDF[id]());" in click, "after the print the tab must go back to 50 rows a page"
