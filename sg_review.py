@@ -5341,7 +5341,7 @@ def watch_once(sess, args, now: float | None = None) -> dict:
     if getattr(args, "securityhub", False):
         res = push_hub(sess, account, hub_findings(account, rep), regions)
         out["hub"] = res
-        LOG.info("Security Hub: %d sent, %d archived, %d refused", res["sent"], res["archived"], res["failed"])
+        LOG.info("Security Hub: %d sent, %d archived, %d may not have arrived", res["sent"], res["archived"], res["failed"])
     LOG.info("%s: %d slice(s) read (%s), %d item(s) need attention, %d new posted", account, out["read"],
              _gb(out["bytes"]), out["items"], out["posted"])  # fmt: skip
     return out
@@ -5439,16 +5439,25 @@ def push_hub(sess, account: str, findings: list[dict], regions: Sequence[str] = 
     before = {scope.split("/", 1)[1] for scope in (state.get("securityhub") or {}) if scope.startswith(account + "/")}
     total = {"sent": 0, "failed": 0, "archived": 0, "errors": []}
     for region in sorted(set(grouped) | before | set(regions)):
-        todo = sg_securityhub.plan(grouped.get(region, []), state, f"{account}/{region}", now)
+        scope = f"{account}/{region}"
+        sent_before = dict((state.get("securityhub") or {}).get(scope) or {})
+        todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
         if not todo:
             continue
-        res = sg_securityhub.send(sess, region, todo)
-        total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
+        try:
+            res = sg_securityhub.send(sess, region, todo)
+        except Exception as exc:  # noqa: BLE001 - one region's failure must not lose what the others sent
+            res = {"sent": 0, "failed": len(todo), "errors": [f"{region}: not sent: {describe_error(exc)}"],
+                   "unsent": [f["Id"] for f in todo]}
+        unsent = set(res["unsent"])
+        sg_securityhub.keep_unsent(state, scope, sent_before, unsent)
+        total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in unsent)
         for k in ("sent", "failed", "errors"):
             total[k] += res[k]
     sg_store.File(_hub_path(account)).write_text(json.dumps(state, indent=1))
     if total["failed"]:
-        LOG.warning("Security Hub refused %d finding(s): %s", total["failed"], "; ".join(total["errors"][:3]))
+        LOG.warning("Security Hub refused or was not sent %d finding(s): %s", total["failed"],
+                    "; ".join(total["errors"][:3]))
     return total
 
 
@@ -5467,7 +5476,7 @@ def cmd_securityhub(args) -> int:
         LOG.info("wrote %d finding(s) in ASFF to %s (nothing sent)", len(findings), args.out)
         return 0
     res = push_hub(_session(args.profile), account, findings, list(doc["regions"]))
-    LOG.info("Security Hub: %d finding(s) sent, %d archived (no longer open), %d refused", res["sent"],
+    LOG.info("Security Hub: %d finding(s) sent, %d archived (no longer open), %d may not have arrived", res["sent"],
              res["archived"], res["failed"])  # fmt: skip
     return 1 if res["failed"] else 0
 
@@ -6582,7 +6591,7 @@ def cmd_org(args) -> int:
         if getattr(args, "securityhub", False):
             try:  # each account's findings go to its own Security Hub, sent with the role assumed in it
                 res = push_hub(s, a["Id"], hub_findings(a["Id"], data["ranges"][key]), regions)
-                LOG.info("%s: Security Hub %d sent, %d archived, %d refused", a["Id"], res["sent"], res["archived"],
+                LOG.info("%s: Security Hub %d sent, %d archived, %d may not have arrived", a["Id"], res["sent"], res["archived"],
                          res["failed"])  # fmt: skip
             except (ClientError, BotoCoreError) as exc:
                 LOG.warning("%s: not sent to Security Hub: %s", a["Id"], describe_error(exc))

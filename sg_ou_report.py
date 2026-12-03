@@ -608,20 +608,25 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
     for aid, sess in sessions.items():
         grouped = sg_securityhub.by_region(by_acct.get(aid, []))
         for region in sorted(set(grouped) | set(regions)):
-            todo = sg_securityhub.plan(grouped.get(region, []), state, f"{aid}/{region}", now)
+            scope = f"{aid}/{region}"
+            before = dict((state.get("securityhub") or {}).get(scope) or {})
+            todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
             if not todo:
                 continue
             try:
                 res = sg_securityhub.send(sess, region, todo)
             except Exception as exc:  # noqa: BLE001 - one account's Security Hub must not stop the others
-                LOG.warning("%s/%s: not sent to Security Hub: %s", aid, region, exc)
-                continue
+                res = {"sent": 0, "failed": len(todo), "errors": [str(exc)], "unsent": [f["Id"] for f in todo]}
+            unsent = set(res["unsent"])
+            sg_securityhub.keep_unsent(state, scope, before, unsent)
+            if res["errors"]:
+                LOG.warning("%s/%s: not sent to Security Hub: %s", aid, region, "; ".join(res["errors"][:3]))
             total["sent"] += res["sent"]
             total["failed"] += res["failed"]
-            total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
+            total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in unsent)
     with open(state_path, "w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=1)
-    LOG.info("Security Hub: %d finding(s) sent, %d archived, %d refused", total["sent"], total["archived"],
+    LOG.info("Security Hub: %d finding(s) sent, %d archived, %d may not have arrived", total["sent"], total["archived"],
              total["failed"])
     return total
 
