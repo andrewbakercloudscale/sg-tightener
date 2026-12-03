@@ -243,7 +243,8 @@ permissive rules. Severity:
 | RFC 1918, `/17` to `/20` | MEDIUM | LOW |
 | RFC 1918, `/21` to `/23` | LOW | not reported |
 
-`::/0` counts as `0.0.0.0/0`. Accounts are ranked by a weighted score so that
+`::/0` counts as `0.0.0.0/0`, and so does a public IPv4 range of `/16` or wider
+(`0.0.0.0/1`, `41.0.0.0/8`). Accounts are ranked by a weighted score so that
 one CRITICAL outranks any number of LOWs. Every account gets a row with a
 `scan_status`: `ok`, `incomplete` (part of a region's scan failed) or
 `failed` (the role could not be assumed); an account that was not scanned is

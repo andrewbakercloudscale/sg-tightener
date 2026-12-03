@@ -217,7 +217,7 @@ The sixth section checks the configuration itself, whatever traffic flowed. Filt
 
 | Area | Finding | Severity |
 |---|---|---|
-| Exposure | **Reachable from the internet**: a rule lets in `0.0.0.0/0` or `::/0` and at least one interface using the group has a public address, in a subnet routed to an internet gateway, with network ACLs that let the traffic in | Critical on a risky port or all traffic, high on another port, low on 80/443. A load balancer on a web port is left out |
+| Exposure | **Reachable from the internet**: a rule lets in `0.0.0.0/0`, `::/0`, or a public IPv4 range of `/16` or wider (`0.0.0.0/1` and `128.0.0.0/1` together are the whole internet), and at least one interface using the group has a public address, in a subnet routed to an internet gateway, with network ACLs that let the traffic in | Critical on a risky port or all traffic, high on another port, low on 80/443. A load balancer on a web port is left out |
 | Exposure | **Open, not reachable today**: the same rule, but no interface is reachable (private subnets, no public address). One change away | Low |
 | IPv6 | **Wide IPv6 range**: a global range of `/32` or wider (`::/0` is treated as `0.0.0.0/0` throughout) | Medium; low when no interface has an IPv6 address |
 | Outbound | **Connected to Tor, a VPN or a scanner**: an interface connected out to one (needs `read --egress`) | High |
@@ -240,7 +240,7 @@ Every source address is attributed, on the computer that writes the page, from t
 | Kind | How it is recognised | What the page shows |
 |---|---|---|
 | **Internal** | The account's own VPC ranges, and the ranges given with `--internal` | The VPC or your name for the range, and the range |
-| **Data centre** | The ranges given with `--onprem`, the routes of the account's VPN connections, and any other private address | Your name for the range (for example "Johannesburg DC" or "Behind VPN …"), and the range |
+| **Data centre** | The ranges given with `--onprem`, the private parts of the account's VPN routes (a `0.0.0.0/0` route does not make the internet a data centre; give a public range on premises with `--onprem`), and any other private address | Your name for the range (for example "Johannesburg DC" or "Behind VPN …"), and the range |
 | **AWS** | AWS's published `ip-ranges.json` | The AWS service and region (for example "Route 53 health checks, eu-west-1"), the published prefix, and the AS number |
 | **SaaS** | Providers' published ranges (GitHub, Cloudflare, Google, Atlassian, Okta, Datadog, Fastly and others), then well-known provider AS numbers | The provider, the published prefix, and the AS number |
 | **Other networks** | Everything else | The **AS number and owner**, the country, and the block that network announces |
@@ -589,8 +589,8 @@ port shows the same, and **Find** matches service names too (`postgres`, `smb`, 
 This is the
 low-level view of what each kind of network sends:
 
-- **On-premises**: named from the VPN connections' static routes ("Behind VPN Johannesburg DC"),
-  `--onprem` and your names file.
+- **On-premises**: named from the private parts of the VPN connections' static routes ("Behind VPN
+  Johannesburg DC"), `--onprem` and your names file.
 - **Your other AWS accounts**: every account `read` has seen is remembered in
   `~/.sg-tightener/review/vpcs.json` (beside the reads), so traffic from another account's VPC is
   named "payments-prod (111122223333), main" with no flags. Any range you name (`--internal`,

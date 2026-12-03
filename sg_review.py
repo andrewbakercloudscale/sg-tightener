@@ -903,7 +903,7 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                 risky = pc["risky"] or pc["cls"] == "all"
                 if net.prefixlen == 0:
                     sev = "critical" if risky else "medium" if pc["cls"] == "web" else "high"
-                elif not net.is_private and net.num_addresses >= (65536 if net.version == 4 else 2 ** 96):
+                elif _wide_v4(cidr) if net.version == 4 else (not net.is_private and net.num_addresses >= 2 ** 96):
                     sev = "high" if risky else "medium"
                 elif net.is_private and net.version == 4 and net.prefixlen <= 8 and risky:
                     sev = "medium"
@@ -1717,13 +1717,13 @@ class Labeller:
             self.nets.append((*iv, "datacentre", name, str(net), {}))
         for snap in (x.get("snapshot") or {} for x in doc["regions"].values()):
             for v in snap.get("vpns") or []:
-                for c in v.get("routes") or []:
-                    iv = sg_ipintel.cidr_iv(c)
-                    if iv:
-                        dc.append(iv)
-                        self.nets.append((*iv, "datacentre", f"Behind VPN {v['name']}", c, {}))
-                    elif _net6(c):
-                        self.nets6.append((_net6(c), "datacentre", f"Behind VPN {v['name']}", {}))
+                for net in (n for c in v.get("routes") or [] for n in _private_parts(c)):
+                    if net.version == 6:
+                        self.nets6.append((net, "datacentre", f"Behind VPN {v['name']}", {}))
+                        continue
+                    iv = (int(net.network_address), int(net.broadcast_address))
+                    dc.append(iv)
+                    self.nets.append((*iv, "datacentre", f"Behind VPN {v['name']}", str(net), {}))
         # the names file: internal and data centre ranges join those above; anything else is an external network,
         # named by range (before AWS's and the providers' lists) or by AS number (after AWS's)
         named = {"saas": [], "internet": []}
@@ -1900,6 +1900,22 @@ def _addr6(s) -> ipaddress.IPv6Address | None:
         except ValueError:
             _ADDR6[s] = None
     return _ADDR6[s]
+
+
+def _private_parts(c: str) -> list:
+    """The parts of a VPN route inside the private ranges: only those are a data centre. A static 0.0.0.0/0 (all
+    traffic down the tunnel) must not make the whole internet one; a public range on premises goes in --onprem."""
+    try:
+        net = ipaddress.ip_network(c, strict=False)
+    except ValueError:
+        return []
+    out = []
+    for p in map(ipaddress.ip_network, PRIVATE_V4 if net.version == 4 else PRIVATE_V6):
+        if net.subnet_of(p):
+            return [net]
+        if p.subnet_of(net):
+            out.append(p)
+    return out
 
 
 def _net6(c) -> ipaddress.IPv6Network | None:
@@ -3607,6 +3623,9 @@ def privatelink_findings(doc: dict, rules: list[dict]) -> list[dict]:
 # shape as a "Needs attention" item (kind "posture", and an "area"), so the medium and worse ones join that list.
 WIDE_V6 = 32  # a global IPv6 range this wide or wider is an ISP-sized allocation
 SAMPLE_INTERNET = int(ipaddress.IPv4Address("8.8.8.8"))  # a typical internet address, for the network ACL check
+WIDE_V4 = 16  # a public IPv4 range this wide or wider is open to the internet (0.0.0.0/1 + 128.0.0.0/1 is all of it)
+# never on the internet: private, this network, loopback, link-local, multicast and reserved
+NOT_INTERNET_V4 = PRIVATE_V4 + ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")
 EGRESS_FIT_MAX = 15  # more fitted outbound rules than this and the fit is offered, not urged
 POSTURE_AREAS = {"exposure": "Internet exposure", "ipv6": "IPv6", "egress": "Outbound", "hygiene": "Group hygiene"}
 
@@ -3745,6 +3764,16 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[
     return True, f"{addr} is public and routed to an internet gateway"
 
 
+def _wide_v4(c: str) -> bool:
+    """A public IPv4 range of WIDE_V4 or wider, 0.0.0.0/0 included: as good as open to the internet."""
+    try:
+        net = ipaddress.ip_network(c, strict=False)
+    except ValueError:
+        return False
+    return (net.version == 4 and net.prefixlen <= WIDE_V4
+            and not any(net.subnet_of(ipaddress.ip_network(p)) for p in NOT_INTERNET_V4))
+
+
 def _wide_v6(c: str) -> ipaddress.IPv6Network | None:
     try:
         net = ipaddress.ip_network(c, strict=False)
@@ -3779,7 +3808,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
             for rule in g.get("rules") or []:
                 pc = rule_port_class(rule)
                 ports = ports_label(rule)
-                opens = [c for c in rule.get("cidrs") or [] if c == "0.0.0.0/0"]
+                opens = [c for c in rule.get("cidrs") or [] if _wide_v4(c)]
                 opens += [c for c in rule.get("cidrs6") or [] if c == "::/0"]
                 for c in opens:
                     v6 = ":" in c
@@ -3877,7 +3906,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                     group=gid, extra={"interfaces": mine[:20]}))
             # unused but open
             if not mine and gname != "default":
-                risky = [r for r in g.get("rules") or [] if ("0.0.0.0/0" in (r.get("cidrs") or [])
+                risky = [r for r in g.get("rules") or [] if (any(map(_wide_v4, r.get("cidrs") or []))
                          or "::/0" in (r.get("cidrs6") or [])) and (rule_port_class(r)["risky"])]
                 if risky:
                     out.append(_pt_item(

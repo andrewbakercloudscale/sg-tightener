@@ -313,7 +313,7 @@ Also reported:
   interfaces still use (CIS AWS Foundations 5.4);
 - `SG (cross-account reference)` (MEDIUM): a rule that trusts another
   account's security group;
-- on every `0.0.0.0/0` and `::/0` finding, a `note` saying whether it is
+- on every `0.0.0.0/0` and `::/0` finding (and public IPv4 `/16` or wider), a `note` saying whether it is
   reachable from the internet today: how many interfaces have a public address
   in a subnet routed to an internet gateway. Reachability is read with
   `ec2:DescribeNetworkInterfaces` and `ec2:DescribeRouteTables`; without them

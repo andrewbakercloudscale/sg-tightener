@@ -100,6 +100,18 @@ RFC1918_BLOCKS = [
     ipaddress.ip_network("192.168.0.0/16"),
 ]
 
+# never on the internet: RFC 1918, shared (carrier-grade NAT), this network, loopback, link-local, multicast, reserved
+NOT_INTERNET_V4 = [ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+                                                     "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")]
+WIDE_V4 = 16  # a public IPv4 range this wide or wider counts as 0.0.0.0/0 (0.0.0.0/1 + 128.0.0.0/1 is all of it)
+
+
+def _open(net) -> bool:
+    """0.0.0.0/0, ::/0, or a public IPv4 range of WIDE_V4 or wider."""
+    return net in PUBLIC_NETS or (net.version == 4 and net.prefixlen <= WIDE_V4
+                                  and not any(net.subnet_of(b) for b in NOT_INTERNET_V4))
+
+
 CRITICAL_PUBLIC_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 9300, 11211}
 WIDE_V6 = 32
 
@@ -117,7 +129,7 @@ def classify_sg_rule(cidr: str, from_p: int | None, to_p: int | None) -> str | N
     except ValueError:
         return None
     ports = _ports_in_range(from_p, to_p)
-    if net in PUBLIC_NETS:
+    if _open(net):
         if ports & CRITICAL_PUBLIC_PORTS:
             return "CRITICAL"
         return "HIGH"
@@ -142,7 +154,7 @@ def classify_nacl_rule(cidr: str, port_range: dict | None) -> str | None:
         net = ipaddress.ip_network(cidr, strict=False)
     except ValueError:
         return None
-    if net in PUBLIC_NETS:
+    if _open(net):
         return "HIGH"
     if isinstance(net, ipaddress.IPv4Network) and any(net.subnet_of(b) for b in RFC1918_BLOCKS):
         if net.prefixlen <= 16:
@@ -310,9 +322,9 @@ def scan_reach_and_hygiene(ec2, sgs: list[dict], found: list[Finding], account_i
         return e.get("VpcId") in mains and e.get("SubnetId") not in (s4 | s6)
 
     for f in found:
-        if f.resource_type != "SG" or f.cidr not in ("0.0.0.0/0", "::/0"):
+        if f.resource_type != "SG" or not _open(ipaddress.ip_network(f.cidr, strict=False)):
             continue
-        v6 = f.cidr == "::/0"
+        v6 = ":" in f.cidr
         live = [e for e in members.get(f.resource_id, [])
                 if (e.get("Ipv6Addresses") if v6 else (e.get("Association") or {}).get("PublicIp")) and routed(e, v6)]
         n = len(members.get(f.resource_id, []))

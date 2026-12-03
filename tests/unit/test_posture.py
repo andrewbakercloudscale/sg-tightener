@@ -267,3 +267,18 @@ def test_a_range_is_exposed_between_ports_the_acl_denies():
            {"n": 32767, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]
     perm = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 3389, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
     assert _exposure(_posture_doc(perm, acl)) == [("exposed", "critical")]
+
+
+def test_a_public_ipv4_range_of_a_16_or_wider_is_as_open_as_0_0_0_0_0():
+    def found(cidrs, public="198.51.100.9", members=True):
+        g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=cidrs)]}}
+        return keys(posture_findings(doc(g, {"eni-1": eni(["sg-1"] if members else [], public=public)})))
+
+    assert found(["0.0.0.0/1", "128.0.0.0/1"]) == [("exposed", "critical")] * 2  # the whole internet, in halves
+    assert found(["41.0.0.0/8"]) == found(["41.0.0.0/16"]) == [("exposed", "critical")]
+    assert found(["41.0.0.0/8"], public="") == [("latent-open", "low")]
+    # narrower than a /16, or never on the internet: no exposure
+    for c in ("41.0.0.0/17", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4"):
+        assert found([c]) == [], c
+    assert found(["0.0.0.0/1"], members=False) == [("latent-open", "low"), ("unused-open", "low")]
+    assert found(["100.64.0.0/10"], members=False) == []
