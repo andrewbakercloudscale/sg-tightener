@@ -619,11 +619,12 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
                 sg_securityhub.keep_unsent(state, scope, before)
                 LOG.warning("%s/%s: not sent to Security Hub: %s", aid, region, exc)
                 continue
-            if res["failed"]:
-                sg_securityhub.keep_unsent(state, scope, before)
+            refused = set(res.get("refused") or ())
+            if refused:
+                sg_securityhub.keep_unsent(state, scope, before, refused)
             total["sent"] += res["sent"]
             total["failed"] += res["failed"]
-            total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
+            total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in refused)
     with open(state_path, "w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=1)
     LOG.info("Security Hub: %d finding(s) sent, %d archived, %d refused", total["sent"], total["archived"],

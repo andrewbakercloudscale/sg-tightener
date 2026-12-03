@@ -150,11 +150,12 @@ def plan(findings: list[dict], state: dict, scope: str, now: str | None = None) 
     return list(current.values()) + gone
 
 
-def keep_unsent(state: dict, scope: str, before: dict) -> None:
-    """After a send that raised or had findings refused: keep what `scope` held before `plan` as well, so a finding
-    that may still be ACTIVE in Security Hub is archived on a later run. Sending one again that did arrive is
-    harmless: its Id is stable."""
-    state["securityhub"][scope] = {**before, **state["securityhub"].get(scope, {})}
+def keep_unsent(state: dict, scope: str, before: dict, refused=None) -> None:
+    """After a send that raised (`refused` None: any of it may not have arrived) or had findings refused (their
+    Ids): keep what `scope` held for them before `plan`, so a finding that may still be ACTIVE in Security Hub is
+    archived on a later run. Sending one again that did arrive is harmless: its Id is stable."""
+    keep = before if refused is None else {fid: before[fid] for fid in refused if fid in before}
+    state["securityhub"][scope] = {**keep, **state["securityhub"].get(scope, {})}
 
 
 def _slim(f: dict) -> dict:
@@ -165,8 +166,8 @@ def _slim(f: dict) -> dict:
 
 
 def send(session, region: str, findings: list[dict]) -> dict:
-    """BatchImportFindings in batches of 100: {"sent", "failed", "errors"}."""
-    out = {"sent": 0, "failed": 0, "errors": []}
+    """BatchImportFindings in batches of 100: {"sent", "failed", "errors", "refused"} (every refused Id)."""
+    out = {"sent": 0, "failed": 0, "errors": [], "refused": []}
     if not findings:
         return out
     hub = session.client("securityhub", region_name=region)
@@ -177,6 +178,7 @@ def send(session, region: str, findings: list[dict]) -> dict:
         out["failed"] += int(res.get("FailedCount", 0))
         out["errors"] += [f"{x.get('Id', '')}: {x.get('ErrorCode', '')} {x.get('ErrorMessage', '')}".strip()
                           for x in res.get("FailedFindings") or []][:10]
+        out["refused"] += [x.get("Id", "") for x in res.get("FailedFindings") or []]
     return out
 
 

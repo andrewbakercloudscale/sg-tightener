@@ -76,12 +76,13 @@ def test_ou_findings():
     assert f["Resources"][0]["Id"].endswith("security-group/sg-9")
 
 
-ACCT, REGION = "111122223333", "eu-west-1"
+
+HUB_ACCT, HUB_REGION = "111122223333", "eu-west-1"
 
 
 class _Hub:
-    """batch_import_findings that answers from a script: "ok", "refuse" (every finding in FailedFindings) or
-    "raise", one entry per call; records what each call was sent."""
+    """batch_import_findings answering from a script, one entry per call: "ok", "raise", "refuse" (every finding
+    in FailedFindings) or "refuse-active" (only the ACTIVE ones). Records what each call was sent."""
 
     def __init__(self, script):
         self.script, self.calls = list(script), []
@@ -94,43 +95,79 @@ class _Hub:
         if what == "raise":
             raise RuntimeError("AccessDeniedException")
         self.calls.append([(f["Id"], f["RecordState"]) for f in Findings])
-        if what == "refuse":
-            return {"SuccessCount": 0, "FailedCount": len(Findings),
-                    "FailedFindings": [{"Id": f["Id"], "ErrorCode": "x"} for f in Findings]}
-        return {"SuccessCount": len(Findings), "FailedCount": 0}
+        bad = [f for f in Findings if what == "refuse" or (what == "refuse-active" and f["RecordState"] == "ACTIVE")]
+        return {"SuccessCount": len(Findings) - len(bad), "FailedCount": len(bad),
+                "FailedFindings": [{"Id": f["Id"], "ErrorCode": "x"} for f in bad]}
 
 
-def _row(port):
-    return {"account_id": ACCT, "account_name": "a", "region": REGION, "resource_type": "SG", "resource_id": "sg-1",
-            "cidr": "0.0.0.0/0", "port_range": str(port), "severity": "HIGH"}
+def _ou_row(port):
+    return {"account_id": HUB_ACCT, "account_name": "a", "region": HUB_REGION, "resource_type": "SG",
+            "resource_id": "sg-1", "cidr": "0.0.0.0/0", "port_range": str(port), "severity": "HIGH"}
+
+
+def _sent(h):
+    return sorted((fid, s) for call in h.calls for fid, s in call)
+
+
+def _ou_send(rows, script, path):
+    import sg_ou_report
+    h = _Hub(script)
+    res = sg_ou_report.send_to_securityhub(rows, {HUB_ACCT: h}, path, [HUB_REGION])
+    return h, res
 
 
 @pytest.mark.parametrize("failure", ["raise", "refuse"])
 def test_ou_report_archives_later_what_a_failed_send_did_not(failure, tmp_path):
-    import sg_ou_report
     path = str(tmp_path / "s.json")
-    sg_ou_report.send_to_securityhub([_row(22)], {ACCT: _Hub(["ok"])}, path, [REGION])
-    sg_ou_report.send_to_securityhub([], {ACCT: _Hub([failure])}, path, [REGION])  # the rule is gone: archive fails
-    again = _Hub(["ok"])
-    sg_ou_report.send_to_securityhub([], {ACCT: again}, path, [REGION])
-    assert [s for call in again.calls for _, s in call] == ["ARCHIVED"]
+    _ou_send([_ou_row(22)], ["ok"], path)
+    _, res = _ou_send([], [failure], path)  # the rule is gone: its archive does not get through
+    assert res["archived"] == 0
+    again, _ = _ou_send([], ["ok"], path)
+    assert [s for _, s in _sent(again)] == ["ARCHIVED"]
 
 
-def test_ou_report_keeps_what_the_first_batch_delivered_when_a_later_batch_fails(tmp_path, monkeypatch):
-    import sg_ou_report
+def test_ou_report_keeps_an_archive_in_a_batch_that_failed_after_one_that_arrived(tmp_path, monkeypatch):
     monkeypatch.setattr(hub, "BATCH", 1)
     path = str(tmp_path / "s.json")
-    sg_ou_report.send_to_securityhub([_row(22), _row(3389)], {ACCT: _Hub(["ok", "raise"])}, path, [REGION])
-    again = _Hub([])
-    sg_ou_report.send_to_securityhub([], {ACCT: again}, path, [REGION])
-    assert sorted(s for call in again.calls for _, s in call) == ["ARCHIVED", "ARCHIVED"]
+    first, _ = _ou_send([_ou_row(80)], ["ok"], path)
+    (port80,) = [fid for fid, _ in _sent(first)]
+    _ou_send([_ou_row(22)], ["ok", "raise"], path)  # port 22 arrives, then port 80's archive fails
+    again, _ = _ou_send([_ou_row(22)], [], path)
+    assert (port80, "ARCHIVED") in _sent(again)
+
+
+def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
+    path = str(tmp_path / "s.json")
+    first, _ = _ou_send([_ou_row(22), _ou_row(80)], ["ok"], path)
+    ids = dict(zip(("p22", "p80"), sorted(fid for fid, _ in _sent(first))))
+    # port 80 is gone and its archive arrives; port 22 is refused, as it is on every run
+    _, res = _ou_send([_ou_row(22)], ["refuse-active"], path)
+    assert res["archived"] == 1 and res["failed"] == 1
+    again, res = _ou_send([_ou_row(22)], ["refuse-active"], path)
+    assert all(s == "ACTIVE" for _, s in _sent(again)), "an archive that arrived is not sent again"
+    assert res["archived"] == 0
 
 
 def test_push_hub_archives_later_what_security_hub_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(sg_review, "_dir", lambda: tmp_path)
-    a = hub.to_asff(ACCT, REGION, "a", "high", "A", "a", generator="g", now=NOW)
-    sg_review.push_hub(_Hub(["ok"]), ACCT, [a])
-    assert sg_review.push_hub(_Hub(["refuse"]), ACCT, [])["failed"] == 1
+    a = hub.to_asff(HUB_ACCT, HUB_REGION, "a", "high", "A", "a", generator="g", now=NOW)
+    sg_review.push_hub(_Hub(["ok"]), HUB_ACCT, [a])
+    assert sg_review.push_hub(_Hub(["refuse"]), HUB_ACCT, [])["failed"] == 1
     again = _Hub([])
-    assert sg_review.push_hub(again, ACCT, [])["archived"] == 1
+    assert sg_review.push_hub(again, HUB_ACCT, [])["archived"] == 1
     assert again.calls == [[(a["Id"], "ARCHIVED")]]
+
+
+
+def test_push_hub_keeps_what_other_regions_sent_when_one_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_review, "_dir", lambda: tmp_path)
+    a = hub.to_asff(HUB_ACCT, "eu-west-1", "a", "high", "A", "a", generator="g", now=NOW)
+    c = hub.to_asff(HUB_ACCT, "us-east-1", "c", "high", "C", "c", generator="g", now=NOW)
+    sg_review.push_hub(_Hub(["ok", "ok"]), HUB_ACCT, [a, c])
+    b = hub.to_asff(HUB_ACCT, "eu-west-1", "b", "high", "B", "b", generator="g", now=NOW)
+    # a is gone and b is new in eu-west-1 (sent first); c is gone, and us-east-1 raises
+    res = sg_review.push_hub(_Hub(["ok", "raise"]), HUB_ACCT, [b])
+    assert res["sent"] == 2 and res["failed"] == 1 and "us-east-1" in res["errors"][0]
+    again = _Hub([])
+    sg_review.push_hub(again, HUB_ACCT, [])  # b gone too
+    assert _sent(again) == sorted([(b["Id"], "ARCHIVED"), (c["Id"], "ARCHIVED")]), "a arrived: not sent again"

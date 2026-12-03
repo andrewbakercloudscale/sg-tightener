@@ -5444,15 +5444,23 @@ def push_hub(sess, account: str, findings: list[dict], regions: Sequence[str] = 
         todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
         if not todo:
             continue
-        res = sg_securityhub.send(sess, region, todo)  # raising leaves the file as it was: it is written below
-        if res["failed"]:
+        try:
+            res = sg_securityhub.send(sess, region, todo)
+        except Exception as exc:  # noqa: BLE001 - one region's failure must not lose what the others sent
             sg_securityhub.keep_unsent(state, scope, sent_before)
-        total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
+            total["failed"] += len(todo)
+            total["errors"].append(f"{region}: not sent: {exc}")
+            continue
+        refused = set(res.get("refused") or ())
+        if refused:
+            sg_securityhub.keep_unsent(state, scope, sent_before, refused)
+        total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in refused)
         for k in ("sent", "failed", "errors"):
             total[k] += res[k]
     sg_store.File(_hub_path(account)).write_text(json.dumps(state, indent=1))
     if total["failed"]:
-        LOG.warning("Security Hub refused %d finding(s): %s", total["failed"], "; ".join(total["errors"][:3]))
+        LOG.warning("Security Hub refused or was not sent %d finding(s): %s", total["failed"],
+                    "; ".join(total["errors"][:3]))
     return total
 
 
