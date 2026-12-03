@@ -87,6 +87,7 @@ table.data tr:last-child td { border-bottom: none; }
 .section, [id^="att"], .table-wrap { scroll-margin-top: 96px; }
 .sortbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-transform: inherit; letter-spacing: inherit; }
 .sortbtn:hover, .sortbtn:focus-visible { text-decoration: underline; }
+#rulesWhy:not(:empty) { margin: 0 0 10px; } #rulesWhy dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 4px 0 0; } #rulesWhy dt { font-weight: 650; white-space: nowrap; } #rulesWhy dd { margin: 0; }
 .summary-only { display: none; }
 .usebar { height: 5px; width: 72px; margin: 3px 0 0 auto; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: hidden; }
 .usebar i { display: block; height: 100%; background: var(--ink-2); }
@@ -301,6 +302,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
       <span id="approvedBtns"></span>
     </div>
     <p class="muted small">The bar under <b>Allowed</b> is how much of the rule was used: the dark part is <b>Seen here</b>, the IP addresses that connected through this rule, out of those it lets in. The scale is logarithmic, so 1 used out of 65,536 still shows.</p>
+    <div class="muted small" id="rulesWhy"></div>
     <div class="table-wrap"><table class="data" id="rules"></table></div>
   </section>
 
@@ -1348,8 +1350,10 @@ details.xr-fold > summary { margin: 0 0 10px; }
     $("#rulesNote").innerHTML = state.mark
       ? `The rules today of the ${plural(new Set(state.mark.map((m) => m.group)).size, "group")} changed then. <a href="#" data-unmark>Show all</a>`
       : `${plural(rep.rules.length, "rule")} on groups in use (one line per source range). Tighten: a private rule wider than /24, or a public range, with IP addresses never seen; the suggested ranges keep every IP address seen. Unused: nothing matched it in the evidence window. Seen here counts connections to the group's own interfaces matching the rule's protocol and ports; seen elsewhere, the IP addresses in its range seen anywhere else in the account.${st.watch ? ` ${plural(st.watch, "rule")} with under 30 days of flow logs ${st.watch === 1 ? "is" : "are"} marked Too early: read a longer range first.` : ""}`;
+    const refs = noteRefs(rules.map((r) => r.note));
+    $("#rulesWhy").innerHTML = Object.keys(refs).length ? `<strong>Reasons shared by more than one rule</strong><dl>${Object.entries(refs).map(([t, k]) => `<dt>Reason ${k}</dt><dd>${esc(t)}</dd>`).join("")}</dl>` : "";
     $("#rules").innerHTML = rules.length
-      ? `<thead><tr><th>Status</th><th>Security group</th><th>Rule</th><th class="num-cell">Allowed</th><th class="num-cell">Seen here</th><th class="num-cell">Seen elsewhere</th><th class="num-cell">Never seen</th><th>Last used</th><th>Change to</th></tr></thead><tbody>${rules.map(ruleRow).join("")}</tbody>`
+      ? `<thead><tr><th>Status</th><th>Security group</th><th>Rule</th><th class="num-cell">Allowed</th><th class="num-cell">Seen here</th><th class="num-cell">Seen elsewhere</th><th class="num-cell">Never seen</th><th>Last used</th><th>Change to</th></tr></thead><tbody>${rules.map((r) => ruleRow(r, refs)).join("")}</tbody>`
       : `<tbody><tr><td class="muted">${act ? "No rule to act on: every rule is in use, too early to judge, or not logged. Choose Every rule to see them all." : "No rule on groups in use."}</td></tr></tbody>`;
     $("#approvedBtns").innerHTML = Object.keys(DATA.approved || {}).map((r) => `<button type="button" class="btn" data-approved="${esc(r)}">approved.json, ${esc(r)}</button>`).join(" ");
     const actv = sortRows(rep.active.filter((x) => sel.has(x.cat) && inPick(x, "active") && seenOk(x, "active")).sort((a, b) => (a.today === b.today ? b.flows - a.flows : a.today ? 1 : -1)), state.sort?.active);
@@ -1364,14 +1368,16 @@ details.xr-fold > summary { margin: 0 0 10px; }
 
   // Share of the bar to fill for a rule that let in `allowed` addresses and saw `seen` of them. Logarithmic: 1 of 65,536 is 6%, not invisible.
   const usedShare = (allowed, seen) => allowed > 0 ? Math.round(Math.min(1, Math.log10(Math.max(0, seen) + 1) / Math.log10(allowed + 1)) * 100) : 0;
-  function ruleRow(r) {
+  // A reason shared by two or more rules is written once above the table and each row carries its letter; a reason on one rule stays in its row.
+  const noteRefs = (notes) => { const n = {}; for (const t of notes) if (t) n[t] = (n[t] || 0) + 1; return Object.fromEntries(Object.keys(n).filter((t) => n[t] > 1).map((t, i) => [t, String.fromCharCode(65 + i % 26) + (i >= 26 ? Math.floor(i / 26) : "")])); };
+  function ruleRow(r, refs = {}) {
     const tone = STATUS_TONE[r.status] || "--muted";
     const saved = r.suggest_size != null ? r.allowed - r.suggest_size : null;
     const change = r.status === "unused" ? `<strong>Remove</strong><div class="muted small">nothing matched it in ${num(r.days)} days</div>`
       : r.suggest.length ? `<code class="small">${r.suggest.slice(0, 8).map(esc).join("<br>")}${r.suggest.length > 8 ? `<br>… ${r.suggest.length - 8} more` : ""}</code><div class="muted small">${plural(r.suggest.length, "range")}, ${r.v6 ? `${big(r.suggest_size)} /64 subnet${r.suggest_size === 1 ? "" : "s"}` : r.suggest_size === 1 ? "1 IP address" : `${big(r.suggest_size)} IP addresses`}; ${big(saved)} fewer${r.unattributed ? `; keeps ${num(r.unattributed)} seen on deleted interfaces` : ""}</div>`
       : r.status === "open" ? `<div class="small">Let in by it: ${[...new Set(r.top.map((x) => x.name))].slice(0, 4).map(esc).join(", ") || "no one seen"}</div>` : "";
     const top = r.top.length ? `<details class="small"><summary>Who uses it (${num(r.here)})</summary>${r.top.map((x) => `<div><code>${esc(x.src)}</code> ${esc(x.name)} · ${num(x.flows)} flows</div>`).join("")}</details>` : "";
-    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}<div class="usebar" role="img" aria-label="${num(r.here + (r.unattributed || 0))} of ${big(r.allowed)} used this rule"><i style="width:${usedShare(r.allowed, r.here + (r.unattributed || 0))}%"></i></div></td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
+    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? (refs[r.note] ? `<div class="muted small" title="${esc(r.note)}">Reason ${refs[r.note]}</div>` : `<div class="muted small">${esc(r.note)}</div>`) : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}<div class="usebar" role="img" aria-label="${num(r.here + (r.unattributed || 0))} of ${big(r.allowed)} used this rule"><i style="width:${usedShare(r.allowed, r.here + (r.unattributed || 0))}%"></i></div></td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
   }
 
   function csv() {

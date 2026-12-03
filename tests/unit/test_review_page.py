@@ -128,3 +128,12 @@ def test_the_red_team_fixes_on_the_review_page():
     assert "showTab(tab);" in click, "the reader is left on Traffic after the PDF"
     assert '$("#verdictWin").textContent = `Time window: ' in click, "the summary says 'in this time window' and never names it"
     assert "body.print-summary .summary-only { display: block; }" in PAGE and ".summary-only { display: none; }" in PAGE
+
+
+def test_a_reason_shared_by_rules_is_written_once_and_no_reason_is_lost():
+    got = _js("noteRefs", ['noteRefs(["wide", "", "public", "wide", null, "alone", "public", "wide"])', 'noteRefs(["a", "b", ""])', "noteRefs([])"])
+    assert got == [{"wide": "A", "public": "B"}, {}, {}]
+    row = PAGE[PAGE.index("  function ruleRow(r, refs = {}) {"):PAGE.index("  function csv() {")]
+    assert '`<div class="muted small" title="${esc(r.note)}">Reason ${refs[r.note]}</div>` : `<div class="muted small">${esc(r.note)}</div>`' in row,         "a rule whose reason is not in the list above must still print it in full"
+    assert "rules.map((r) => ruleRow(r, refs))" in PAGE, "Array.map passes the row number as the second argument"
+    assert "const refs = noteRefs(rules.map((r) => r.note));" in PAGE, "the letters must come from the rows shown, or a row can point at a reason that is not listed"
