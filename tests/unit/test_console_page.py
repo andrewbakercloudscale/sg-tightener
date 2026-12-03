@@ -154,3 +154,25 @@ def test_a_whole_tab_pdf_carries_every_row_and_keeps_the_readers_place():
     click = PAGE[PAGE.index('const b = ev.target.closest("[data-tabpdf]");'):PAGE.index("  function printSection(")]
     assert "try { await TABPDF[id](); } finally { printAll = false; }" in click, "a failed redraw would leave every list unpaged"
     assert ", null, () => TABPDF[id]());" in click, "after the print the tab must go back to 50 rows a page"
+
+
+def test_a_change_request_says_what_it_does_and_never_misses_a_rule_opened_to_the_internet():
+    def add(src, d="in"):
+        return f'{{op: "add", rule: {{direction: "{d}", source: "{src}"}}}}'
+
+    rem = '{op: "remove", rule: {direction: "in", source: "0.0.0.0/0"}}'
+    got = _js(["whatItDoes"], [
+        f'whatItDoes([{rem}, {add("10.1.0.0/24")}, {add("10.2.0.0/24")}])',
+        f'whatItDoes([{rem}])',
+        f'whatItDoes([{add("203.0.113.0/24")}])',
+        f'whatItDoes([{add("0.0.0.0/0")}, {add("::/0")}, {add("0.0.0.0/0", "out")}])',
+        f'whatItDoes([{rem}, {add("::/0")}])',
+    ])
+    assert got == [
+        {"wide": 0, "text": "Removes 1 rule and adds 2 rules in their place."},
+        {"wide": 0, "text": "Removes 1 rule and adds none, so nothing new is let in or out."},
+        {"wide": 0, "text": "Adds 1 rule and removes none, so it only opens access."},
+        {"wide": 2, "text": "Adds 3 rules and removes none, so it only opens access. 2 added rules let in the whole internet (0.0.0.0/0 or ::/0)."},
+        {"wide": 1, "text": "Removes 1 rule and adds 1 rule in their place. 1 added rule lets in the whole internet (0.0.0.0/0 or ::/0)."},
+    ]
+    assert "whatItDoes(r.changes)" in PAGE

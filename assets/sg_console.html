@@ -74,6 +74,7 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
 .card.has-pdf { position: relative; }
 .card.has-pdf > .card-pdf { position: absolute; top: 12px; right: 14px; }
 .card-pdf { padding: 2px 10px !important; font-size: 12px !important; }
+.req-what { margin: 6px 0 0; font-size: 13.5px; } .req-what.wide { padding: 4px 8px; border-left: 3px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--surface)); }
 .fewbars { display: grid; gap: 6px; margin: 10px 0; }
 .fewbar { display: grid; grid-template-columns: minmax(120px, 22ch) 1fr max-content; gap: 10px; align-items: center; font: inherit; color: inherit; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; cursor: pointer; }
 .fewbar:hover, .fewbar[aria-pressed="true"] { border-color: var(--border); background: var(--surface-2); }
@@ -3697,6 +3698,9 @@ section.nodata .card:not(.empty-state) { display: none; }
   // ---- requests
   // an apply's answer names the requests it withdrew for being past the approval limit (none unless a limit is set)
   function withdrawn(res) { return res.expired?.length ? ` Request(s) ${res.expired.map((i) => "#" + i).join(", ")} were past the approval limit: withdrawn, not applied. Propose them again.` : ""; }
+  // One sentence on a request's rule changes, from counts alone: no claim about wider or narrower that the counts cannot carry.
+  // `wide` counts added inbound rules open to every address, the one thing an approver must not miss.
+  const whatItDoes = (changes) => { const n = (k, w = "rule") => `${k} ${w}${k === 1 ? "" : "s"}`, adds = changes.filter((c) => c.op === "add"), rem = changes.length - adds.length, wide = adds.filter((c) => c.rule.direction === "in" && ["0.0.0.0/0", "::/0"].includes(c.rule.source)).length; return {wide, text: (adds.length && rem ? `Removes ${n(rem)} and adds ${n(adds.length)} in their place.` : adds.length ? `Adds ${n(adds.length)} and removes none, so it only opens access.` : `Removes ${n(rem)} and adds none, so nothing new is let in or out.`) + (wide ? ` ${n(wide, "added rule")} ${wide === 1 ? "lets" : "let"} in the whole internet (0.0.0.0/0 or ::/0).` : "")}; };
   async function loadRequests() {
     if (!S) await loadState();
     const rows = await api(`/api/requests?status=${encodeURIComponent($("rStatus").value)}`);
@@ -3726,7 +3730,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         : r.status === "approved" ? `<button class="btn primary" data-applyreq="${esc(r.account)}|${esc(r.region)}">Apply in ${esc(r.region)}</button>` : "";
       return `<div class="card"><div class="tools" style="margin:0 0 6px"><b>#${r.id}</b><span class="pill" style="--p:${STATUS[r.status]}">${esc(r.status)}</span>
         <span>${esc(r.account)} · ${esc(r.region)}</span><span class="muted small">proposed by ${who(r.proposer)} at ${esc(when(r.at))}</span>${r.ticket ? `<code>${esc(r.ticket)}</code>` : ""}${r.status === "pending" && mine ? `<button class="btn danger sm" style="margin-left:auto" data-dec="cancel|${r.id}" title="Withdraw your request: nothing in AWS changes, and the audit trail records it">Cancel request</button>` : ""}</div>
-        <div>${esc(r.reason)}</div><ul>${changes}</ul>
+        <div>${esc(r.reason)}</div>${Array.isArray(r.changes) && r.changes.length ? ((w) => `<div class="req-what${w.wide ? " wide" : ""}"><b>What it does:</b> ${esc(w.text)}</div>`)(whatItDoes(r.changes)) : ""}<ul>${changes}</ul>
         ${r.decided_by ? `<div class="muted small">${esc(r.status === "cancelled" ? "withdrawn" : r.status === "rejected" ? "rejected" : "approved")} by ${who(r.decided_by)} at ${esc(when(r.decided_at))}${r.note ? `: ${esc(r.note)}` : ""}${r.applied_at ? ` · applied ${esc(when(r.applied_at))}` : ""}</div>` : ""}
         ${r.expires_at != null ? `<div class="muted small">${new Date(r.expires_at) > new Date() ? `The approval lasts until ${esc(when(r.expires_at))}; after that the request is withdrawn and must be proposed again.` : "Past the approval limit: the next read or apply withdraws it (unless AWS already holds part of it)."}</div>` : ""}
         <div class="tools">${buttons}</div></div>`;
