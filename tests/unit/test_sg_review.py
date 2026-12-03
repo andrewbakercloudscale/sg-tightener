@@ -607,6 +607,33 @@ def test_fit_model_gives_each_rule_its_sources_once_for_the_page():
     assert cat == "internal" and name.startswith("Payments prod") and rng == "10.40.0.0/16"
 
 
+def test_a_public_ipv4_range_of_a_16_or_wider_counts_as_open_on_every_page():
+    """The pages agree with the exposure finding: 41.0.0.0/8 is as open as 0.0.0.0/0, 41.0.0.0/17 is not."""
+    doc = demo_sg.build_doc(ACCT, time.time(), 7)
+    snap = doc["regions"][demo_sg.REGION]["snapshot"]
+    g = snap["groups"]["sg-0app0000000000001"]
+    g["rules"] += [{**g["rules"][0], "cidrs": [c], "cidrs6": [], "descs": {}} for c in ("41.0.0.0/8", "41.0.0.0/17")]
+    rep = sg_review.build(doc, internal=demo_sg.INTERNAL)
+    rules = {r["source"]: r for r in rep["rules"]}
+    assert "reach" in rules["41.0.0.0/8"] and "reach" not in rules["41.0.0.0/17"]
+    kinds = {r["source"]: r["kind"] for r in rep["fit"]["rules"]}
+    assert kinds["41.0.0.0/8"] == "open" and kinds.get("41.0.0.0/17", "") != "open"
+
+    row = {"region": "r", "group": "sg-1", "gname": "a", "ports": "tcp 22", "pc": {"risky": True, "svc": "SSH"}}
+    assert sg_review.macro_row(ACCT, "demo", {"rules": [{**row, "source": "41.0.0.0/8"},
+                                                        {**row, "source": "41.0.0.0/17"}]})["open"] == 1
+    enis = {"eni-1": {"region": "r", "groups": ["sg-1"]}}
+    (asset,) = sg_review._asset_rows(["eni-1"], {"eni-1": []}, enis, {"sg-1": {"name": "a"}}, {},
+                                     [{**row, "source": "41.0.0.0/8"}, {**row, "source": "41.0.0.0/17"}], set())
+    assert asset["open"] == 1
+    model = {"rules": [{**row, "proto": "6", "from": 22, "to": 22, "cls": "admin", "svc": "SSH", "risky": True,
+                        "cidrs": [c], "refs": []} for c in ("41.0.0.0/8", "41.0.0.0/17")], "assets": {}}
+    assert sg_review.reach(model, "41.0.0.5")["summary"]["open_to_all"] == 1
+    # the page works the reach out itself: each rule says which of its ranges are open
+    opens = {c: r["open"] for r in sg_review.reach_model(doc)["rules"] for c in r["cidrs"] if c.startswith("41.")}
+    assert opens == {"41.0.0.0/8": ["41.0.0.0/8"], "41.0.0.0/17": []}
+
+
 def test_page_carries_the_tighten_panel_and_its_plan_goes_through_propose():
     import sg_db
 
@@ -1486,29 +1513,3 @@ def test_coverage_measures_today_up_to_the_scan_not_up_to_now():
     assert by["111122223333"]["as_of"] == midnight + 11.5 * 3600 and got["as_of"] == by["111122223333"]["as_of"]
     assert by["999988887777"]["cells"][0] < 100 and by["999988887777"]["as_of"] is None, "no scan time: up to now"
 
-
-def test_a_public_ipv4_range_of_a_16_or_wider_counts_as_open_on_every_page():
-    """The pages agree with the exposure finding: 41.0.0.0/8 is as open as 0.0.0.0/0, 41.0.0.0/17 is not."""
-    doc = demo_sg.build_doc(ACCT, time.time(), 7)
-    snap = doc["regions"][demo_sg.REGION]["snapshot"]
-    g = snap["groups"]["sg-0app0000000000001"]
-    g["rules"] += [{**g["rules"][0], "cidrs": [c], "cidrs6": [], "descs": {}} for c in ("41.0.0.0/8", "41.0.0.0/17")]
-    rep = sg_review.build(doc, internal=demo_sg.INTERNAL)
-    rules = {r["source"]: r for r in rep["rules"]}
-    assert "reach" in rules["41.0.0.0/8"] and "reach" not in rules["41.0.0.0/17"]
-    kinds = {r["source"]: r["kind"] for r in rep["fit"]["rules"]}
-    assert kinds["41.0.0.0/8"] == "open" and kinds.get("41.0.0.0/17", "") != "open"
-
-    row = {"region": "r", "group": "sg-1", "gname": "a", "ports": "tcp 22", "pc": {"risky": True, "svc": "SSH"}}
-    assert sg_review.macro_row(ACCT, "demo", {"rules": [{**row, "source": "41.0.0.0/8"},
-                                                        {**row, "source": "41.0.0.0/17"}]})["open"] == 1
-    enis = {"eni-1": {"region": "r", "groups": ["sg-1"]}}
-    (asset,) = sg_review._asset_rows(["eni-1"], {"eni-1": []}, enis, {"sg-1": {"name": "a"}}, {},
-                                     [{**row, "source": "41.0.0.0/8"}, {**row, "source": "41.0.0.0/17"}], set())
-    assert asset["open"] == 1
-    model = {"rules": [{**row, "proto": "6", "from": 22, "to": 22, "cls": "admin", "svc": "SSH", "risky": True,
-                        "cidrs": [c], "refs": []} for c in ("41.0.0.0/8", "41.0.0.0/17")], "assets": {}}
-    assert sg_review.reach(model, "41.0.0.5")["summary"]["open_to_all"] == 1
-    # the page works the reach out itself: each rule says which of its ranges are open
-    opens = {c: r["open"] for r in sg_review.reach_model(doc)["rules"] for c in r["cidrs"] if c.startswith("41.")}
-    assert opens == {"41.0.0.0/8": ["41.0.0.0/8"], "41.0.0.0/17": []}
