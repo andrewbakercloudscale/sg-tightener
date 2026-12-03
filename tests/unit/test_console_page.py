@@ -88,3 +88,11 @@ def test_the_sign_in_card_folds_only_when_nobody_needs_it():
     ])
     assert got == [True, False, False, False]
     assert "ssoFoldDraw(signedIn);" in PAGE[PAGE.index("  async function loadSso() {"):PAGE.index("  async function loadSso() {") + 400]
+
+
+def test_start_here_is_read_before_the_chart_and_says_why():
+    """The list of accounts to act on is the answer; the chart is the evidence, so the list comes first."""
+    for card in ("mFocus", "mOwn"):
+        assert PAGE.index(f'<div id="{card}List"></div>') < PAGE.index(f'<div id="{card}"></div>'), f"{card}: the chart is above its list again"
+    assert "<th>Why it is critical</th>" in PAGE
+    assert "${why(i.accounts).join(\", \") || '<span class=\"muted\">nothing critical</span>'}" in PAGE
