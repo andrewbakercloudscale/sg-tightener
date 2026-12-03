@@ -62,6 +62,12 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
 .intro details > summary::-webkit-details-marker { display: none; }
 .intro details[open] > summary { margin-bottom: 6px; } .intro details > div { color: var(--ink-2); font-size: 12.5px; }
 @media print { .intro { break-inside: avoid; } .intro details > summary { display: none; } }
+/* An explanation the reader has hidden stays hidden on that tab or popup, on screen only: a PDF always carries it */
+.intro-toggle { float: right; margin: -2px 0 2px 10px; }
+@media screen { [data-intro-fold="1"] .intro > :not(.intro-toggle) { display: none; }
+  [data-intro-fold="1"] .intro { padding-block: 6px; overflow: hidden; } [data-intro-fold="1"] .intro-toggle { float: none; margin: 0; } }
+#toTop { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 20px; box-shadow: var(--shadow); }
+#toTop[hidden] { display: none; }
 .card.has-pdf { position: relative; }
 .card.has-pdf > .card-pdf { position: absolute; top: 12px; right: 14px; }
 .card-pdf { padding: 2px 10px !important; font-size: 12px !important; }
@@ -1311,6 +1317,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div id="fAttMore"></div></div>
   </section>
 </main>
+<button type="button" class="btn" id="toTop" hidden aria-label="Back to top">↑ Top</button>
 <dialog id="auditDlg" aria-labelledby="auditTitle">
       <div class="au-head"><div><div class="eyebrow">Audit</div><h2 id="auditTitle" style="margin:2px 0 4px">Before and after, rule by rule</h2>
         <p class="muted small" id="auditSub"></p></div>
@@ -5663,6 +5670,44 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   new MutationObserver(() => { clearTimeout(addCardPdf.t); addCardPdf.t = setTimeout(addCardPdf, 150); }).observe(document.querySelector("main"), {childList: true, subtree: true});
   addCardPdf();
+
+  // Explanations: read once, then hidden. Hide explanation folds every box on that tab or popup and is remembered
+  // in this browser; a new tab or popup still opens with its explanation showing. Print ignores it (see the CSS).
+  const introScopes = () => document.querySelectorAll("main > section[id], dialog[id]");
+  function introLabel(scope) {
+    const folded = scope.dataset.introFold === "1";
+    for (const b of scope.querySelectorAll(".intro-toggle")) { b.textContent = folded ? "Show explanation" : "Hide explanation"; b.setAttribute("aria-expanded", String(!folded)); }
+  }
+  function foldIntros() {
+    for (const scope of introScopes()) {
+      let fresh = false;
+      for (const box of scope.querySelectorAll(".intro")) {
+        if (box.querySelector(":scope > .intro-toggle")) continue;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn sm intro-toggle";
+        box.prepend(b); fresh = true;
+      }
+      if (fresh) introLabel(scope);
+    }
+  }
+  for (const scope of introScopes()) {
+    let saved = null;
+    try { saved = localStorage.getItem("sg-intro-" + scope.id); } catch (e) { /* storage off: explanations stay open */ }
+    scope.dataset.introFold = saved === "1" ? "1" : "0";
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".intro-toggle"), scope = b && b.closest("main > section[id], dialog[id]");
+    if (!scope) return;
+    scope.dataset.introFold = scope.dataset.introFold === "1" ? "0" : "1";
+    try { localStorage.setItem("sg-intro-" + scope.id, scope.dataset.introFold); } catch (e) { /* remembered for this page only */ }
+    introLabel(scope);
+  });
+  new MutationObserver(() => { clearTimeout(foldIntros.t); foldIntros.t = setTimeout(foldIntros, 150); }).observe(document.body, {childList: true, subtree: true});
+  foldIntros();
+
+  // Back to top: shown once the reader is more than a screen down. The print rules hide every button.
+  $("toTop").addEventListener("click", () => window.scrollTo({top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"}));
+  window.addEventListener("scroll", () => { $("toTop").hidden = window.scrollY < window.innerHeight; }, {passive: true});
 })();
 </script>
 </body>
