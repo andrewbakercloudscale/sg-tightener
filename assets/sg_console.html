@@ -61,7 +61,9 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
   border: 1px solid var(--btn-line); border-radius: 6px; background: var(--btn-bg); color: var(--btn-ink); font-size: 12px; font-weight: 600; }
 .intro details > summary::-webkit-details-marker { display: none; }
 .intro details[open] > summary { margin-bottom: 6px; } .intro details > div { color: var(--ink-2); font-size: 12.5px; }
-@media print { .intro { break-inside: avoid; } .intro details > summary { display: none; } }
+/* on paper an explanation is a note beside the figures, not a panel: every word stays, in smaller type and without the fill */
+@media print { .intro { break-inside: avoid; background: none; padding: 0 0 0 10px; font-size: 10.5px; line-height: 1.35; max-width: none; }
+  .intro dl.terms, .intro details > div { font-size: 10px; } .intro details > summary { display: none; } }
 /* An explanation the reader has hidden stays hidden on that tab or popup, on screen only: a PDF always carries it */
 .intro-toggle { float: right; margin: -2px 0 2px 10px; }
 @media screen { [data-intro-fold="1"] .intro > :not(.intro-toggle) { display: none; }
@@ -625,6 +627,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     body.print-card #cardPrint { display: block !important; }
     #cardPrint .scroll { overflow: visible !important; max-height: none !important; }
     #cardPrint tr { break-inside: avoid; }
+    #cardPrint > .card { border: 0; padding: 0; background: none; }  /* the page is the frame */
     body.print-fix > *:not(#fixPrint) { display: none !important; }
     body.print-fix #fixPrint { display: block !important; }
     #fixPrint table tr, #fixPrint .facts > div { break-inside: avoid; }

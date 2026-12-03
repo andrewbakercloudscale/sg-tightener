@@ -109,3 +109,11 @@ def test_every_pdf_gets_its_heading_from_one_place():
     assert got[1] == '<div class="pdf-head"><div class="eyebrow">Security Tightener · Risk overview</div><p class="muted small">Exported 2 Dec 2026, 10:00</p></div>'
     foot = _css_block("@page { margin: 12mm 12mm 15mm;")
     assert '@bottom-right { content: "Page " counter(page) " of " counter(pages);' in foot
+
+
+def test_a_printed_explanation_keeps_every_word():
+    """Paper gets the explanation as a compact note. It must not get less of it: only the Technical detail button goes."""
+    rule = _css_block("@media print { .intro {")
+    assert "font-size: 10.5px" in rule and "background: none" in rule
+    hidden = re.findall(r"([^{}]*)\{[^{}]*display: none", rule[len("@media print {"):])
+    assert [h.strip() for h in hidden] == [".intro details > summary"], f"print hides part of an explanation: {hidden}"
