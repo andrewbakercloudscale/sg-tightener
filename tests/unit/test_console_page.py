@@ -37,12 +37,12 @@ def test_each_tab_and_popup_remembers_its_own_explanations():
 def test_back_to_top_is_a_button_that_print_hides():
     assert '<button type="button" class="btn" id="toTop" hidden aria-label="Back to top">' in PAGE
     assert '$("toTop").hidden = window.scrollY < window.innerHeight' in PAGE
-    hidden = _css_block("@media print {\n    @page { margin: 12mm; }")
+    hidden = _css_block("@media print {\n    /* every PDF")
     assert re.search(r"header, .tools,[^{]*\bbutton\b[^{]*\{ display: none !important; \}", hidden), \
         "the print rules no longer hide buttons, so Back to top and Hide explanation would print"
 
 
-def _js(names: list[str], calls: list[str]) -> list:
+def _js(names: list[str], calls: list[str], before: str = "") -> list:
     """Run single-line `const name = ...;` helpers from the page in node and return each call's result."""
     import json
     import shutil
@@ -53,7 +53,7 @@ def _js(names: list[str], calls: list[str]) -> list:
     if not node:
         pytest.skip("node is not installed")
     lines = [re.search(rf"^  const {n} = .*;$", PAGE, re.M).group(0) for n in names]
-    js = "\n".join(lines) + f"\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
+    js = before + "\n" + "\n".join(lines) + f"\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
     r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
     return json.loads(r.stdout)
@@ -96,3 +96,16 @@ def test_start_here_is_read_before_the_chart_and_says_why():
         assert PAGE.index(f'<div id="{card}List"></div>') < PAGE.index(f'<div id="{card}"></div>'), f"{card}: the chart is above its list again"
     assert "<th>Why it is critical</th>" in PAGE
     assert "${why(i.accounts).join(\", \") || '<span class=\"muted\">nothing critical</span>'}" in PAGE
+
+
+def test_every_pdf_gets_its_heading_from_one_place():
+    """Twelve exports once built their own heading, and they drifted: date or time, stamp first or last."""
+    assert PAGE.count('class="eyebrow">Security Tightener ·') == 1, "a PDF heading is built by hand again: use pdfHead"
+    assert PAGE.count("pdfHead(") >= 12
+    got = _js(["pdfHead"], ['pdfHead("audit", "Rules", "last 30 days")', 'pdfHead("Risk overview", "", "")'],
+              before='const esc = (s) => String(s), when = () => "2 Dec 2026, 10:00";')
+    assert got[0] == ('<div class="pdf-head"><div class="eyebrow">Security Tightener · audit</div><h2 style="margin:2px 0 4px">Rules</h2>'
+                      '<p class="muted small">last 30 days</p><p class="muted small">Exported 2 Dec 2026, 10:00</p></div>')
+    assert got[1] == '<div class="pdf-head"><div class="eyebrow">Security Tightener · Risk overview</div><p class="muted small">Exported 2 Dec 2026, 10:00</p></div>'
+    foot = _css_block("@page { margin: 12mm 12mm 15mm;")
+    assert '@bottom-right { content: "Page " counter(page) " of " counter(pages);' in foot

@@ -484,7 +484,9 @@ section.nodata .card:not(.empty-state) { display: none; }
   .nvh-arrow { font-size: 22px; color: var(--muted); padding-bottom: 14px; }
   .print-only { display: none; }
   @media print {
-    @page { margin: 12mm; }
+    /* every PDF: the product on the left of each page's foot, the page number on the right */
+    @page { margin: 12mm 12mm 15mm; @bottom-left { content: "Security Tightener"; font: 8pt system-ui, sans-serif; color: #6b6a65; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt system-ui, sans-serif; color: #6b6a65; } }
+    .pdf-head { border-bottom: 1.5px solid var(--ink); padding-bottom: 6px; margin-bottom: 12px; }
     :root { --page: #fff; --surface: #fff; --surface-2: #f6f6f3; --ink: #0b0b0b; --ink-2: #3c3b38; --muted: #6b6a65;
             --grid: #e6e5df; --border: rgba(0,0,0,.14); --shadow: none; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -2560,7 +2562,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   $("aPdf").addEventListener("click", () => {
     const day = new Date().toISOString().slice(0, 10), what = AV.pick?.k === "owner" ? `owner ${AV.pick.v}` : (() => { const x = (M?.accounts || []).find((y) => y.account === AV.pick?.v); return x ? `${x.name || ""} ${x.account}`.trim() : "account"; })();
-    $("aPrintHead").innerHTML = `<div class="eyebrow">Security Tightener · ${AV.pick?.k === "owner" ? "owner report" : "account report"}</div><h2 style="margin:2px 0 4px">${esc(what)}</h2><p class="muted small">Exported ${esc(when(Date.now() / 1000))} · flow logs of the last month</p>`;
+    $("aPrintHead").innerHTML = `${pdfHead(`${AV.pick?.k === "owner" ? "owner report" : "account report"}`, `${esc(what)}`, `flow logs of the last month`)}`;
     printSection("tab-accounts", `Security Tightener - ${what} - ${day}`);
   });
 
@@ -3193,6 +3195,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("xPdf").onclick = () => exportFixPdf(name || p.account, p.account);
   }
   function logW(v, max) { return v <= 0 || max <= 0 ? 0 : Math.max(1, Math.min(100, (Math.log10(v + 1) / Math.log10(max + 1)) * 100)).toFixed(1); }
+  // One heading for every PDF: what it is, its subject, the window and filters, then when it was exported. The arguments are HTML.
+  const pdfHead = (kind, title, sub) => `<div class="pdf-head"><div class="eyebrow">Security Tightener · ${kind}</div>${title ? `<h2 style="margin:2px 0 4px">${title}</h2>` : ""}${sub ? `<p class="muted small">${sub}</p>` : ""}<p class="muted small">Exported ${esc(when(Date.now() / 1000))}</p></div>`;
   function printSection(id, title, before, after) {
     // Chrome names the PDF after the page title; only the chosen section prints (see @media print)
     const sec = $(id), t = document.title;
@@ -3212,8 +3216,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       $("fNew").checked && "new IP addresses only", $("fWhere").value && $("fWhere").selectedOptions[0].textContent].filter(Boolean);
     const scan = part === "scan";
     const title = scan ? "IPs of Interest: Scanning Assets" : att ? "Accounts that need attention" : "Rejected traffic: insights and graphs";
-    $("fPrintHead").innerHTML = `<div class="eyebrow">Security Tightener · rejected traffic</div><h2 style="margin:2px 0 4px">${esc(title)}</h2>
-      <p class="muted small">Exported ${esc(when(Date.now() / 1000))} · ${esc(att ? `${$("fRange").selectedOptions[0].textContent} · sorted by ${$("fSort").selectedOptions[0].textContent.toLowerCase()}` : filters.join(" · "))}</p>`;
+    $("fPrintHead").innerHTML = `${pdfHead(`rejected traffic`, `${esc(title)}`, `${esc(att ? `${$("fRange").selectedOptions[0].textContent} · sorted by ${$("fSort").selectedOptions[0].textContent.toLowerCase()}` : filters.join(" · "))}`)}`;
     printSection("tab-refused", `Security Tightener - ${title} - ${day}`,
       () => { document.body.classList.add(scan ? "print-scan" : att ? "print-att" : "print-ins"); if (att) { attAll = true; drawAttention(); } },
       () => { document.body.classList.remove("print-att", "print-ins", "print-scan");  if (att) { attAll = keepAll; drawAttention(); } });
@@ -3224,24 +3227,21 @@ section.nodata .card:not(.empty-state) { display: none; }
   $("fPdfWhy").addEventListener("click", () => { const h = $("fPdfHelp"); h.hidden = !h.hidden; $("fPdfWhy").setAttribute("aria-expanded", String(!h.hidden)); });
   function exportExtTopPdf() {
     const day = new Date().toISOString().slice(0, 10);
-    $("oPrintHead").innerHTML = `<div class="eyebrow">Security Tightener · external exposure</div><h2 style="margin:2px 0 4px">The 20 biggest external risks</h2>
-      <p class="muted small">Exported ${esc(when(Date.now() / 1000))} · ${esc($("oRange").selectedOptions[0].textContent)} · every account</p>`;
+    $("oPrintHead").innerHTML = `${pdfHead(`external exposure`, `The 20 biggest external risks`, `${esc($("oRange").selectedOptions[0].textContent)} · every account`)}`;
     printSection("tab-over", `Security Tightener - 20 biggest external risks - ${day}`,
       () => document.body.classList.add("print-extop"), () => document.body.classList.remove("print-extop"));
   }
   $("oExtPdf").addEventListener("click", exportExtTopPdf);
   function exportOverPdf() {
     const day = new Date().toISOString().slice(0, 10);
-    $("oPrintHead").innerHTML = `<div class="eyebrow">Security Tightener · over-provisioning report</div><h2 style="margin:2px 0 4px">Over-provisioning: every account, every asset</h2>
-      <p class="muted small">Exported ${day} · ${esc($("oRange").selectedOptions[0].textContent)} · ${esc($("oNote").textContent)}</p>`;
+    $("oPrintHead").innerHTML = `${pdfHead(`over-provisioning report`, `Over-provisioning: every account, every asset`, `${esc($("oRange").selectedOptions[0].textContent)} · ${esc($("oNote").textContent)}`)}`;
     printSection("tab-over", `Security Tightener - over-provisioning - ${day}`);
   }
   function exportFixPdf(name, account) {
     const day = new Date().toISOString().slice(0, 10);
     const P = fixPlan && fixPlan.account === account ? fixPlan : null;
     const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
-    $("xPrintHead").innerHTML = `<div class="eyebrow">Security Tightener · remediation report</div><h2 style="margin:2px 0 4px">${esc(name)} <span class="muted" style="font-weight:400">${esc(account)}</span></h2>
-      <p class="muted small">Exported ${day}${P && P.from != null ? ` · evidence ${ymd(P.from)} to ${ymd(P.to - 1)}` : ""}. Nothing here has been applied: each change needs a second person's approval.</p>`;
+    $("xPrintHead").innerHTML = `${pdfHead(`remediation report`, `${esc(name)} <span class="muted" style="font-weight:400">${esc(account)}</span>`, `${P && P.from != null ? `Evidence ${ymd(P.from)} to ${ymd(P.to - 1)}. ` : ""}Nothing here has been applied: each change needs a second person's approval.`)}`;
     const g = $("xGroups"), wasOpen = g && g.open;
     printSection("tab-fix", `Security Tightener - ${name} - ${day}`, () => { if (g) g.open = true; }, () => { if (g) g.open = wasOpen; });
   }
@@ -3436,8 +3436,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     let box = $("auditPrint");
     if (!box) { box = document.createElement("div"); box.id = "auditPrint"; document.body.appendChild(box); }
     auditAll = true; drawAudit();
-    box.innerHTML = `<div class="eyebrow">Security Tightener · audit</div><h2 style="margin:2px 0 4px">Before and after, rule by rule</h2>
-      <p class="muted small">Exported ${day} · ${$("auditSub").innerHTML}</p><p class="muted small">${esc($("auditCount").textContent)}${f ? ` · ${esc(f)}` : ""}</p>${$("auditBody").innerHTML}`;
+    box.innerHTML = `${pdfHead(`audit`, `Before and after, rule by rule`, `${$("auditSub").innerHTML}`)}<p class="muted small">${esc($("auditCount").textContent)}${f ? ` · ${esc(f)}` : ""}</p>${$("auditBody").innerHTML}`;
     auditAll = false; drawAudit();
     document.body.classList.add("print-audit");
     document.title = `Security Tightener - audit - ${P.name || P.account} - ${day}`;
@@ -4540,7 +4539,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     gdFull?.(body);
     body.querySelectorAll("button, input, select, label").forEach((x) => x.remove());
     body.querySelectorAll(".scroll").forEach((x) => { x.style.maxHeight = "none"; });
-    box.innerHTML = `<div class="eyebrow">Security Tightener · ${esc($("gdEye").textContent)}</div><h2 style="margin:2px 0 4px">${esc($("gdTitle").textContent)}</h2><p class="muted small">${esc($("gdSub").textContent)} · exported ${esc(when(Date.now() / 1000))}</p>${body.innerHTML}`;
+    box.innerHTML = `${pdfHead(`${esc($("gdEye").textContent)}`, `${esc($("gdTitle").textContent)}`, `${esc($("gdSub").textContent)}`)}${body.innerHTML}`;
     const t = document.title;
     document.title = `Security Tightener - ${$("gdTitle").textContent} - ${new Date().toISOString().slice(0, 10)}`;
     const done = () => { document.title = t; document.body.classList.remove("print-fix"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
@@ -4708,7 +4707,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const body = $("rdBody").cloneNode(true);
     body.querySelectorAll("button, input, select, label").forEach((x) => x.remove());
     body.querySelectorAll(".scroll").forEach((x) => { x.style.maxHeight = "none"; });
-    box.innerHTML = `<div class="eyebrow">Security Tightener · connection resets</div><h2 style="margin:2px 0 4px">${esc($("rdTitle").textContent)}</h2><p class="muted small">${esc($("rdSub").textContent)} · exported ${esc(when(Date.now() / 1000))}</p>${body.innerHTML}`;
+    box.innerHTML = `${pdfHead(`connection resets`, `${esc($("rdTitle").textContent)}`, `${esc($("rdSub").textContent)}`)}${body.innerHTML}`;
     const t = document.title;
     document.title = `Security Tightener - resets ${$("rdTitle").textContent} - ${new Date().toISOString().slice(0, 10)}`;
     const done = () => { document.title = t; document.body.classList.remove("print-fix"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
@@ -4726,8 +4725,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     body.querySelectorAll("button, input, select, label").forEach((x) => x.remove());
     body.querySelectorAll("details").forEach((x) => x.setAttribute("open", ""));
     body.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
-    box.innerHTML = `<div class="eyebrow">Security Tightener · outbound fixes</div><h2 style="margin:2px 0 4px">${esc($("ofixTitle").textContent)}</h2>
-      <p class="muted small">${esc($("ofixSub").textContent)} · exported ${esc(when(Date.now() / 1000))}</p>${body.innerHTML}`;
+    box.innerHTML = `${pdfHead(`outbound fixes`, `${esc($("ofixTitle").textContent)}`, `${esc($("ofixSub").textContent)}`)}${body.innerHTML}`;
     const t = document.title;
     document.title = `Security Tightener - outbound fixes ${$("ofixSub").textContent.split(" ")[0]} - ${day}`;
     const done = () => { document.title = t; document.body.classList.remove("print-fix"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
@@ -4748,8 +4746,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     body.querySelectorAll("button, input, select, label, .acts").forEach((x) => x.remove());
     body.querySelectorAll("details").forEach((x) => x.setAttribute("open", ""));
     body.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
-    box.innerHTML = `<div class="eyebrow">Security Tightener · resolve rejected traffic</div><h2 style="margin:2px 0 4px">${esc($("resolveTitle").textContent)}</h2>
-      <p class="muted small">${esc($("resolveSub").textContent)} · exported ${esc(when(Date.now() / 1000))}</p>${body.innerHTML}`;
+    box.innerHTML = `${pdfHead(`resolve rejected traffic`, `${esc($("resolveTitle").textContent)}`, `${esc($("resolveSub").textContent)}`)}${body.innerHTML}`;
     const t = document.title;
     document.title = `Security Tightener - ${$("resolveTitle").textContent.replace(/[\\/:*?"<>|]/g, "-")} - ${day}`;
     const done = () => { document.title = t; document.body.classList.remove("print-fix"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
@@ -4919,8 +4916,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     body.querySelectorAll("button, input, select, label, #fixMsg, .acts").forEach((x) => x.remove());
     body.querySelectorAll("details").forEach((x) => x.setAttribute("open", ""));
     body.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
-    box.innerHTML = `<div class="eyebrow">Security Tightener · rejected traffic</div><h2 style="margin:2px 0 4px">${esc($("fixTitle").textContent)}</h2>
-      <p class="muted small">${esc($("fixSub").textContent)} · exported ${esc(when(Date.now() / 1000))}</p>${body.innerHTML}`;
+    box.innerHTML = `${pdfHead(`rejected traffic`, `${esc($("fixTitle").textContent)}`, `${esc($("fixSub").textContent)}`)}${body.innerHTML}`;
     const t = document.title;
     document.title = `Security Tightener - rejected ${r.src} - ${day}`;
     const done = () => { document.title = t; document.body.classList.remove("print-fix"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
@@ -5671,7 +5667,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     c.querySelectorAll("details").forEach((d) => d.setAttribute("open", ""));
     c.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
     c.querySelectorAll("[hidden]").forEach((x) => { if (!x.matches("p.small, .small[hidden]")) x.removeAttribute("hidden"); });
-    box.innerHTML = `<div class="eyebrow">Security Tightener · ${esc(tab)}</div><p class="muted small">Exported ${esc(when(Date.now() / 1000))}</p>`;
+    box.innerHTML = pdfHead(esc(tab), "", "");
     box.appendChild(c);
     const t = document.title, day = new Date().toISOString().slice(0, 10);
     document.title = `Security Tightener - ${title} - ${day}`;
