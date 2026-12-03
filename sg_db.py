@@ -793,24 +793,28 @@ class Store:
         kept = {(c["group"], c["op"], _rule_tuple(c["rule"])) for q in approved
                 if q["kind"] == "rules" and q["id"] not in gone for c in q["changes"]}  # fmt: skip
         undone = gone | {q["id"] for q in self.requests("cancelled", account, region)}  # approvals that no longer stand
+        done = [(q["decided_at"], (c["group"], c["op"], _rule_tuple(c["rule"])))
+                for q in self.requests("applied", account, region) if q["kind"] == "rules" for c in q["changes"]]  # fmt: skip
         for r in going:
             why = f"request #{r['id']} expired: approved {r['decided_at']}, not applied within {days} day(s)"
             out = {"taken_out": [], "put_back": []}
             for gid in sorted({c["group"] for c in r["changes"]} & set(known)) if r["kind"] == "rules" else ():
-                made = [(reason, json.loads(detail)) for reason, detail in self.db.execute(
-                    "SELECT reason, detail FROM audit WHERE origin = 'approved' AND action = 'desired-changed' AND "
+                made = [(reason, at, json.loads(detail)) for reason, at, detail in self.db.execute(
+                    "SELECT reason, at, detail FROM audit WHERE origin = 'approved' AND action = 'desired-changed' AND "
                     "account = ? AND region = ? AND group_id = ? ORDER BY seq DESC", (account, region, gid))]  # fmt: skip
 
-                def by(op: str, t: Rule):
-                    """The request whose approval last made this change in desired (None: no approval did)."""
-                    for reason, was in made:
+                def lapsed(op: str, t: Rule) -> bool:
+                    """The approval that last made this change in desired no longer stands, and no request approved
+                    since and now applied asks for it too (an approval that changes nothing leaves no entry)."""
+                    for reason, at, was in made:
                         if any(_rule_tuple(x) == t for x in was["added" if op == "add" else "removed"]):
                             m = re.match(r"request #(\d+): ", reason)
-                            return int(m.group(1)) if m else None
-                    return None
+                            return (bool(m) and int(m.group(1)) in undone
+                                    and not any(when >= at and ask == (gid, op, t) for when, ask in done))  # fmt: skip
+                    return False
 
                 mine = [(c["op"], _rule_tuple(c["rule"])) for c in r["changes"] if c["group"] == gid]
-                mine = [(op, t) for op, t in mine if (gid, op, t) not in kept and by(op, t) in undone]
+                mine = [(op, t) for op, t in mine if (gid, op, t) not in kept and lapsed(op, t)]
                 have = self.rules(account, region, gid, "synced")
                 d = self.desire(account, region, gid, actor, why, r["ticket"], origin="expired",
                                 remove=[t for op, t in mine if op == "add"],

@@ -153,9 +153,33 @@ def test_expiry_takes_back_only_what_this_approval_changed(store):
         assert store.settle(ACCT, REGION) == [first]
         store.decide(second, BOB, True)
         store.observe(ACCT, REGION, {"sg-1": group(START), "sg-2": group({ALL_OUT: ""}, "db")}, "reader")  # removed by hand
+    age(store, first, 1)  # its approval time may read a moment before its audit entry: it still stands, being applied
     age(store, second, 15)
     assert sweep(store) == [second]
     assert SSH_NARROW in desired(store), "the rule was there before this approval: an outside removal is not accepted by expiry"
+
+
+def test_a_change_an_applied_request_also_asked_for_is_not_undone(store):
+    """Three requests remove the same rule. The first to be approved made the change and then expired; the second
+    was applied; someone put the rule back by hand. When the third expires, the rule must not come back into
+    desired on the strength of the first one's lapsed approval: the applied request stands behind its removal."""
+    limit(store)
+    with store:
+        p = store.propose(ACCT, REGION, ALICE, "drop wide ssh", "", [("sg-1", "remove", SSH_WIDE, "")])
+        q = store.propose(ACCT, REGION, ALICE, "drop wide ssh too", "", [("sg-1", "remove", SSH_WIDE, "")])
+        t = store.propose(ACCT, REGION, ALICE, "and a bastion", "", [("sg-1", "remove", SSH_WIDE, ""), ("sg-2", "add", SSH_NARROW, "")])
+        for rid in (p, q, t):
+            store.decide(rid, BOB, True)
+    age(store, p, 15)
+    assert sweep(store) == [p] and SSH_WIDE not in desired(store), "kept out for q and t"
+    aws_now_holds(store, "sg-1", {HTTPS_VPC: "vpc https", ALL_OUT: ""})
+    assert sweep(store) == [] and store._request(q)["status"] == "applied" and store._request(t)["status"] == "approved"
+    with store:  # put back by hand: an outside change, recorded and left for a person
+        store.observe(ACCT, REGION, {"sg-1": group(START), "sg-2": group({ALL_OUT: ""}, "db")}, "reader")
+    age(store, t, 15)
+    assert sweep(store) == [t]
+    assert SSH_WIDE not in desired(store), "the applied request removed it: expiry does not accept the outside change"
+    assert SSH_NARROW not in desired(store, "sg-2")
 
 
 def test_a_request_aws_already_holds_in_part_is_not_withdrawn(store):
@@ -313,3 +337,32 @@ def test_diff_says_which_changes_a_read_or_apply_will_withdraw(store, capsys):
     limit(store)
     sg_db.cmd_diff(args, store)
     assert f"request #{rid} is past the approval limit" in capsys.readouterr().out
+
+
+def test_a_request_applied_long_before_does_not_keep_a_later_expired_change(store):
+    """An old applied request once added the rule; it was removed since. A new request adds it again and expires:
+    the rule comes out, because the old request was approved before this change was made."""
+    limit(store)
+    old = approved(store, [("sg-1", "add", SSH_NARROW, "bastion")])
+    aws_now_holds(store, "sg-1", {**START, SSH_NARROW: "bastion"})
+    assert sweep(store) == []
+    gone = approved(store, [("sg-1", "remove", SSH_NARROW, "")])
+    aws_now_holds(store, "sg-1", START)
+    assert sweep(store) == [] and [store._request(i)["status"] for i in (old, gone)] == ["applied", "applied"]
+    age(store, old, 100)
+    again = approved(store, [("sg-1", "add", SSH_NARROW, "bastion")], days_ago=15)
+    assert sweep(store) == [again]
+    assert SSH_NARROW not in desired(store) and store.pending(ACCT, REGION) == []
+
+
+def test_a_rule_nobody_approved_into_desired_is_left_alone(store):
+    """The rule got into desired without an approval (a tool wrote it) while the request was pending, so the
+    request's approval changed nothing. Its expiry has nothing of its own to take back."""
+    limit(store)
+    with store:
+        rid = store.propose(ACCT, REGION, ALICE, "bastion", "", [("sg-1", "add", SSH_NARROW, "")])
+        store.desire(ACCT, REGION, "sg-1", "sg_extend", "break-glass", add={SSH_NARROW: "break-glass"})
+        store.decide(rid, BOB, True)
+    age(store, rid, 15)
+    assert sweep(store) == [rid]
+    assert desired(store)[SSH_NARROW] == "break-glass"
