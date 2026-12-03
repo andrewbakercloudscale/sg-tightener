@@ -963,7 +963,9 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
          ticket: str = "", strategy: str = "room", hits: dict | None = None) -> dict:  # fmt: skip
     """Make AWS match desired. Refuses if AWS changed outside the tool since it was last read (reconcile
     first, so a person has seen it). Refuses in surveillance mode, and before any change unless a DryRun
-    shows every call needed is allowed. Returns {"done": n, "failed": [...]}."""
+    shows every call needed is allowed. Once an add fails in a group, that group's later removes are not tried
+    (each is listed as failed), so no further rule in that group is taken away once one of its adds has failed;
+    its other adds still run. Returns {"done": n, "failed": [...]}."""
     store.require_enforce(account, "change security groups")
     groups = [gid] if gid else sorted(store.groups(account, region))
     ext = None
@@ -994,16 +996,22 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
     for g, op, rule, desc in todo:
         by_group.setdefault(g, []).append((op, rule, desc))
     for g, ops in by_group.items():
+        add_failed = False
         for op, rule, desc in ops:
+            if op == "remove" and add_failed:  # the rule it replaces is not in: removing this one could cut traffic
+                out["failed"].append(f"{g}: remove {rule_text(rule)}: not tried, an add in this group failed")
+                LOG.warning("%s: did not remove %s: an add in this group failed", g, rule_text(rule))
+                continue
             perm = to_permission(rule, "" if op == "remove" else desc)
             call = {("remove", IN): ec2.revoke_security_group_ingress, ("add", IN): ec2.authorize_security_group_ingress,
                     ("remove", OUT): ec2.revoke_security_group_egress, ("add", OUT): ec2.authorize_security_group_egress}[(op, rule[0])]  # fmt: skip
             try:
                 call(GroupId=g, IpPermissions=[perm])
                 out["done"] += 1
-            except Exception as exc:  # noqa: BLE001 - recorded; the rest still run
+            except Exception as exc:  # noqa: BLE001 - recorded; the group's adds still run, its removes stop
                 out["failed"].append(f"{g}: {op} {rule_text(rule)}: {exc}")
                 LOG.error("%s: could not %s %s: %s", g, op, rule_text(rule), exc)
+                add_failed = add_failed or op == "add"
         live_g = read_live(ec2, account, [g]).get(g)
         with store:
             store.synced(account, region, g, live_g, actor, "apply", "applied", reason, ticket)

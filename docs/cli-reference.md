@@ -119,6 +119,10 @@ Exit codes: `reconcile` 1 when AWS changed outside the tool or the database has 
 `approve`, `reject` and `cancel` exit with an error when the rule (a different person, a note) is not met;
 `check` 1 when a call would be refused and 2 when an account could not be reached.
 
+When an add fails part way through `apply` (throttling, a rule AWS rejects), the rest of that group's
+removes are not tried, so no further rule in that group is taken away once one of its adds has failed;
+they are listed as failed and run on the next `apply`. The group's other adds, and other groups, still go ahead.
+
 `sg_tightener apply`/`revert`, `sg_compact apply`/`revert` and `sg_extend` record every change in the
 database. `apply` refuses while AWS has changes not yet reviewed (`reconcile`) or the database has
 changes not applied; `revert` and `sg_extend` go ahead and warn.
