@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 5.69.0 - 2026-12-03
+
+- **Every screen explained in plain language**: each table, chart and popup opens with *What you are looking at*, *Why it matters* and *What to do*, the words it uses explained, and the earlier technical text behind a **Technical detail** button; each page says what it is for. Written for people who do not work in networking.
+- **Long tables in pages of 50**, with Previous and Next above and below: Every asset (was cut at 500), Largest external exposure (was the top 15), Flow log coverage, Change requests, Risk overview's owner, over-provisioned and blind-spot lists, an owner's accounts, Accounts that need attention, a resolved account's sources and a reset's hour by hour.
+- **Idle load balancers** on Over-provisioning: every ALB and NLB with no traffic in 14 days (CloudWatch), what it connects to (listeners, target groups, targets and their health), its security groups, last traffic in 90 days, monthly cost, account and owner, rated high, medium or low; captured in the background with progress and Stop. The IAM policies add `elasticloadbalancing:DescribeListeners`, `DescribeTargetGroups`, `DescribeTargetHealth` and `cloudwatch:GetMetricData`.
+- **Examine** beside internal sources in IPs of Interest: nmap from this computer (if installed) against one private address: common ports, service versions, reverse DNS, TLS certificate, web title, SSH and Windows names, and an operating-system hint; a proxy answering every port is said and set aside.
+- **A read waiting for your yes** shows in the Background panel with its accounts and cost, and **Review and start** takes you to it.
+- **Flow log coverage**: today is measured up to the newest hour each account's scan reached, labelled *As of <time> when scan was run*.
+- **The 20 biggest external risks PDF** prints landscape with every column on the page; **account owners** show under each account in By account, Biggest wins and Every asset.
+- **Faster report rebuilds after a read**: every view is brought up to date together, each account loaded once (each view used to reload every account).
+- **Database**: flow-log slices indexed by account and end, and times compared as whole seconds so the index is used (clean-up and coverage read the whole table before).
 - **Proposing a tightening works again from the console**: `POST /api/tighten` was listed twice in the console's routes, and the second entry (saving the narrowing settings) replaced the first, so a proposal sent there saved settings instead. Saving the settings is now `POST /api/tighten/prefs`. CI now runs `ruff check sg_*.py` for repeated dictionary keys and undefined names (`sg_store._stream` named `Iterable` without importing it).
 
 ## 5.68.0 - 2026-12-01

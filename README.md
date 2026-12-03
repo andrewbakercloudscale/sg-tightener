@@ -278,6 +278,7 @@ are listed in the plan under `skipped_groups` with the reason.
 
 | Version | Highlights |
 |---|---|
+| **5.69.0** | Every screen explained in plain language, long tables in pages of 50; idle load balancers; Examine (nmap) for internal addresses; faster rebuilds and a database index fix |
 | **5.68.0** | Common network issues found automatically (Valkey 6380, Kafka/STS churn, RDS idle resets, GitHub, late resets, Instana) with checks and fixes; report ranges 1.5-6x faster |
 | **5.67.0** | Approved scanners' scans hidden from Rejected traffic unless Show their scans is ticked |
 | **5.66.0** | Background panel with ETAs and Stop; builds count and keep each account as it finishes; Remediate and read cost never queue; 20 biggest external risks with PDF; By account paged |
