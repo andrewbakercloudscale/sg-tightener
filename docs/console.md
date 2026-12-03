@@ -208,8 +208,14 @@ the audit trail.
 3. Anyone applies (`sg_db.py apply --region R` or the console). The request is marked applied once AWS
    holds every change.
 
-"A different person" means a different AWS principal: the role session name for an assumed role
-(`AWSReservedSSO_Admin_…/alice` and `…/bob` differ), the user name for an IAM user.
+"A different person" means a different role session name for an assumed role, compared without regard
+to case and whatever the account and role: `AWSReservedSSO_Admin_…/alice` and `AWSReservedSSO_ReadOnly_…/alice`,
+in the same account or another, are one person, and `…/alice` and `…/bob` are two. Identity Center sets the
+session name to the user name, so for its permission sets this is exact. For any other role the caller chooses
+the session name, so there the check is only as good as how sessions are named. For an IAM user it is the user
+name in its account. Any other principal is compared as its whole ARN.
+
+The check is only as strong as access to the database: anyone with its DSN can write requests directly.
 
 While approval is on, `sg_tightener apply` and `sg_compact apply` refuse and say to propose the plan
 instead (`sg_db.py propose --plan plan.json --reason "…"`). `sg_extend` (break-glass) and `revert`
