@@ -626,7 +626,7 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
             total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in unsent)
     with open(state_path, "w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=1)
-    LOG.info("Security Hub: %d finding(s) sent, %d archived, %d not sent", total["sent"], total["archived"],
+    LOG.info("Security Hub: %d finding(s) sent, %d archived, %d may not have arrived", total["sent"], total["archived"],
              total["failed"])
     return total
 

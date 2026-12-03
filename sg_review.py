@@ -5341,7 +5341,7 @@ def watch_once(sess, args, now: float | None = None) -> dict:
     if getattr(args, "securityhub", False):
         res = push_hub(sess, account, hub_findings(account, rep), regions)
         out["hub"] = res
-        LOG.info("Security Hub: %d sent, %d archived, %d not sent", res["sent"], res["archived"], res["failed"])
+        LOG.info("Security Hub: %d sent, %d archived, %d may not have arrived", res["sent"], res["archived"], res["failed"])
     LOG.info("%s: %d slice(s) read (%s), %d item(s) need attention, %d new posted", account, out["read"],
              _gb(out["bytes"]), out["items"], out["posted"])  # fmt: skip
     return out
@@ -5476,7 +5476,7 @@ def cmd_securityhub(args) -> int:
         LOG.info("wrote %d finding(s) in ASFF to %s (nothing sent)", len(findings), args.out)
         return 0
     res = push_hub(_session(args.profile), account, findings, list(doc["regions"]))
-    LOG.info("Security Hub: %d finding(s) sent, %d archived (no longer open), %d not sent", res["sent"],
+    LOG.info("Security Hub: %d finding(s) sent, %d archived (no longer open), %d may not have arrived", res["sent"],
              res["archived"], res["failed"])  # fmt: skip
     return 1 if res["failed"] else 0
 
@@ -6591,7 +6591,7 @@ def cmd_org(args) -> int:
         if getattr(args, "securityhub", False):
             try:  # each account's findings go to its own Security Hub, sent with the role assumed in it
                 res = push_hub(s, a["Id"], hub_findings(a["Id"], data["ranges"][key]), regions)
-                LOG.info("%s: Security Hub %d sent, %d archived, %d not sent", a["Id"], res["sent"], res["archived"],
+                LOG.info("%s: Security Hub %d sent, %d archived, %d may not have arrived", a["Id"], res["sent"], res["archived"],
                          res["failed"])  # fmt: skip
             except (ClientError, BotoCoreError) as exc:
                 LOG.warning("%s: not sent to Security Hub: %s", a["Id"], describe_error(exc))
