@@ -305,12 +305,6 @@ def _rule_json(rule: Rule, description: str = "") -> dict:
 
 
 # ------------------------------------------------------------------------------------------ store
-def default_path() -> Path:
-    """Where sg.db was before the database moved to PostgreSQL (sg_store.py migrate copies it)."""
-    env = os.environ.get(DB_ENV)
-    return Path(env).expanduser() if env else Path.home() / ".sg-tightener" / "sg.db"
-
-
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 

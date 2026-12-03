@@ -1480,16 +1480,6 @@ def _rule_cover(
     return _Cover(_tolerance_blocks(xs, tolerance, within=original), kmax)
 
 
-def _replacements_within(
-    original: ipaddress.IPv4Network,
-    ips: list[str],
-    max_rules: int,
-    tolerance: float,
-) -> list[ipaddress.IPv4Network]:
-    """Collapse ``ips`` (all inside ``original``) into at most ``max_rules`` CIDRs inside it."""
-    return _rule_cover(original, ips, max_rules, tolerance).blocks(max_rules)
-
-
 # Security-group protocol names -> the IANA numbers flow logs record.
 _PROTOCOL_NUMBERS = {"tcp": "6", "udp": "17", "icmp": "1", "icmpv6": "58"}
 
