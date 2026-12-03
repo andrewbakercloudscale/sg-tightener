@@ -53,6 +53,7 @@ def test_no_public_address_or_no_igw_route_or_a_nacl_deny_is_latent_not_exposed(
     g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
     private = posture_findings(doc(g, {"eni-1": eni(["sg-1"])}))
     assert keys(private) == [("latent-open", "low")] and "no public IP address" in private[0]["reason"]
+    assert "Widening the network ACL" not in private[0]["reason"] and "later exposes it" in private[0]["reason"]
     unrouted = posture_findings(doc(g, {"eni-1": eni(["sg-1"], subnet="subnet-app", public="198.51.100.9")}))
     assert "internet gateway" in unrouted[0]["reason"] and unrouted[0]["key"] == "latent-open"
     nacl = {"subnet-pub": {"id": "acl-1", "entries": [
@@ -353,3 +354,25 @@ def test_the_acl_answer_is_not_carried_into_another_region():
     assert got == [("eu-west-1", "latent-open"), ("eu-west-2", "exposed")]
     (latent,) = [it for it in posture_findings(a) if it["key"] == "latent-open"]
     assert "Widening the network ACL exposes it" in latent["reason"]
+
+
+def test_a_latent_rule_names_the_interface_one_acl_edit_away():
+    shut = {"subnet-pub": {"id": "acl-1", "entries": [
+        {"n": 1, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    enis = {"eni-1": eni(["sg-1"]), "eni-2": eni(["sg-1"], public="198.51.100.9")}  # eni-1: no public address
+    (it,) = posture_findings(doc(g, enis, nacls=shut))
+    assert it["key"] == "latent-open" and "network ACL acl-1" in it["reason"]
+    assert "Widening the network ACL exposes it" in it["reason"]
+
+
+def test_two_acls_without_an_id_are_not_taken_for_one():
+    acl = lambda allow: {"id": "", "entries": [{"n": 1, "proto": "-1", "allow": allow, "cidr": "0.0.0.0/0",
+                                                "from": 0, "to": 65535}]}
+    routes = {"read": True, "main": {}, "subnets": {s: {"igw4": True, "igw6": True, "table": "rtb-1"}
+                                                    for s in ("subnet-a", "subnet-b")}}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    enis = {"eni-1": eni(["sg-1"], subnet="subnet-a", public="198.51.100.9"),
+            "eni-2": eni(["sg-1"], subnet="subnet-b", public="198.51.100.10")}
+    (it,) = posture_findings(doc(g, enis, routes=routes, nacls={"subnet-a": acl(False), "subnet-b": acl(True)}))
+    assert it["key"] == "exposed" and it["interfaces"] == ["eni-2"]

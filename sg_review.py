@@ -3755,7 +3755,7 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str 
     if not v6:
         nacl = (snap.get("nacls") or {}).get(eni.get("subnet", ""))
         if nacl:
-            key = (nacl.get("id"), src, str(rule["proto"]), rule["from"], rule["to"])
+            key = (nacl.get("id") or id(nacl), src, str(rule["proto"]), rule["from"], rule["to"])
             got = (memo or {}).get(key) or _acl_opening(nacl, src, str(rule["proto"]), rule["from"], rule["to"])
             if memo is not None:
                 memo[key] = got
@@ -3859,7 +3859,8 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                             extra={"interfaces": [e for e, _ in live][:20], "source": c, "v6": v6}))
                     elif pc["risky"] or pc["cls"] == "all":
                         why = (f"{len(unknown)} interface(s) could not be checked" if unknown else
-                               paths[0][2] if paths else "no interface uses the group yet")
+                               next((w for _, _, w in paths if "network ACL" in w), paths[0][2]) if paths else
+                               "no interface uses the group yet")  # one ACL edit away is the nearest to exposed
                         out.append(_pt_item(
                             "ipv6" if v6 else "exposure", "latent-open", "medium" if v6 and mine else "low",
                             "Open, not reachable yet",
