@@ -172,7 +172,9 @@ def _slim(f: dict) -> dict:
 
 def send(session, region: str, findings: list[dict]) -> dict:
     """BatchImportFindings in batches of 100: {"sent", "failed", "errors", "unsent"} (every Id refused, or not sent
-    because a batch raised: it and the batches after it are not sent, the ones before it did arrive)."""
+    because a batch raised: the batches before it arrived, the ones after it were not sent. The one that raised was
+    not applied if AWS answered with an error; otherwise (a timeout, say) it may have been, so the ACTIVE findings in
+    it are not listed: forgetting one that did arrive would leave it ACTIVE for good)."""
     out = {"sent": 0, "failed": 0, "errors": [], "unsent": []}
     if not findings:
         return out
@@ -182,10 +184,13 @@ def send(session, region: str, findings: list[dict]) -> dict:
         try:
             res = hub.batch_import_findings(Findings=part)
         except Exception as exc:  # noqa: BLE001 - keep what the batches before it sent
+            from botocore.exceptions import ClientError
             rest = findings[i:]
             out["failed"] += len(rest)
             out["errors"].append(f"{region}: {len(rest)} not sent: {exc}")
-            out["unsent"] += [f["Id"] for f in rest]
+            maybe = not isinstance(exc, ClientError)
+            out["unsent"] += [f["Id"] for j, f in enumerate(rest)
+                              if not (maybe and j < len(part) and f["RecordState"] == "ACTIVE")]
             return out
         out["sent"] += int(res.get("SuccessCount", 0))
         out["failed"] += int(res.get("FailedCount", 0))

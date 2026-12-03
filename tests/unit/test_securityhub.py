@@ -3,6 +3,7 @@
 import time
 
 import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 import sg_ipintel as ipintel
 import sg_review
@@ -80,9 +81,9 @@ HUB_ACCT, HUB_REGION = "111122223333", "eu-west-1"
 
 
 class _Hub:
-    """batch_import_findings answering from a script, one entry per call: "ok", "raise", "refuse" (every finding
-    in FailedFindings) or "refuse-active" (only the ACTIVE ones); "no-client" makes the next client() raise.
-    Records what each call was sent."""
+    """batch_import_findings answering from a script, one entry per call: "ok", "raise" (AWS answers with an
+    error), "timeout" (it arrives, but no answer comes back), "refuse" (every finding in FailedFindings) or
+    "refuse-active" (only the ACTIVE ones); "no-client" makes the next client() raise. Records what arrived."""
 
     def __init__(self, script):
         self.script, self.calls = list(script), []
@@ -96,8 +97,10 @@ class _Hub:
     def batch_import_findings(self, Findings):
         what = self.script.pop(0) if self.script else "ok"
         if what == "raise":
-            raise RuntimeError("AccessDeniedException")
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "BatchImportFindings")
         self.calls.append([(f["Id"], f["RecordState"]) for f in Findings])
+        if what == "timeout":
+            raise ReadTimeoutError(endpoint_url="https://securityhub")
         bad = [f for f in Findings if what == "refuse" or (what == "refuse-active" and f["RecordState"] == "ACTIVE")]
         return {"SuccessCount": len(Findings) - len(bad), "FailedCount": len(bad),
                 "FailedFindings": [{"Id": f["Id"], "ErrorCode": "x"} for f in bad]}
@@ -119,7 +122,7 @@ def _ou_send(rows, script, path):
     return h, res
 
 
-@pytest.mark.parametrize("failure", ["raise", "refuse", "no-client"])
+@pytest.mark.parametrize("failure", ["raise", "timeout", "refuse", "no-client"])
 def test_ou_report_archives_later_what_a_failed_send_did_not(failure, tmp_path):
     path = str(tmp_path / "s.json")
     _ou_send([_ou_row(22)], ["ok"], path)
@@ -132,12 +135,23 @@ def test_ou_report_archives_later_what_a_failed_send_did_not(failure, tmp_path):
 def test_ou_report_keeps_an_archive_in_a_batch_that_failed_after_one_that_arrived(tmp_path, monkeypatch):
     monkeypatch.setattr(hub, "BATCH", 1)
     path = str(tmp_path / "s.json")
-    first, _ = _ou_send([_ou_row(80)], ["ok"], path)
-    (port80,) = [fid for fid, _ in _sent(first)]
-    second, _ = _ou_send([_ou_row(22)], ["ok", "raise"], path)  # port 22 arrives, then port 80's archive fails
+    first, _ = _ou_send([_ou_row(80), _ou_row(443)], ["ok", "ok"], path)
+    gone = [fid for fid, _ in _sent(first)]
+    # port 22 arrives, the next archive fails, and the one after it is never sent
+    second, _ = _ou_send([_ou_row(22)], ["ok", "raise"], path)
     (port22,) = [fid for fid, _ in _sent(second)]
     again, _ = _ou_send([], [], path)  # port 22 is gone too
-    assert _sent(again) == sorted([(port22, "ARCHIVED"), (port80, "ARCHIVED")])
+    assert _sent(again) == sorted([(port22, "ARCHIVED")] + [(fid, "ARCHIVED") for fid in gone])
+
+
+def test_a_new_finding_whose_send_timed_out_is_archived_later(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "BATCH", 1)
+    path = str(tmp_path / "s.json")
+    # the first arrives but no answer comes back, so the second is never sent
+    first, _ = _ou_send([_ou_row(22), _ou_row(80)], ["timeout"], path)
+    (arrived,) = [fid for fid, _ in _sent(first)]
+    later, _ = _ou_send([], ["ok"], path)
+    assert _sent(later) == [(arrived, "ARCHIVED")], "only the one that may be ACTIVE in Security Hub"
 
 
 def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
