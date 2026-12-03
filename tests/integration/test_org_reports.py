@@ -135,3 +135,24 @@ def test_reachability_note_wide_ipv6_and_default_group(org, tmp_path):
     assert by[("SG", hidden, "0.0.0.0/0")]["note"].startswith("not reachable today")
     assert any(f["cidr"] == "2c0f:fb50::/32" and f["severity"] == "HIGH" for f in report["findings"])
     assert ("SG (default, in use)", dflt, "default group") in by
+
+
+def test_securityhub_keeps_findings_open_in_a_region_whose_scan_failed(org, monkeypatch, tmp_path):
+    import sg_securityhub
+    prod, _dev = org
+    _open_rule(prod, 22, "0.0.0.0/0")
+    sent = []
+    monkeypatch.setattr(sg_securityhub, "send",
+                        lambda sess, region, todo: sent.extend(todo) or {"sent": len(todo), "failed": 0})
+    argv = ["--regions", REGION, "--accounts", prod, "--securityhub", "--securityhub-state", str(tmp_path / "s.json"),
+            "--json", str(tmp_path / "r.json"), "--out", str(tmp_path / "r.xlsx")]
+    sg_ou_report.main(argv)
+    assert sent and {f["RecordState"] for f in sent} == {"ACTIVE"}
+    sent.clear()
+
+    def boom(*a, **k):
+        raise RuntimeError("throttled")
+
+    monkeypatch.setattr(sg_ou_report, "_scan_region", boom)
+    assert sg_ou_report.main(argv) == 2
+    assert not any(f["RecordState"] == "ARCHIVED" for f in sent)
