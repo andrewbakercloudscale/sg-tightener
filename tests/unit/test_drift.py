@@ -72,6 +72,8 @@ def test_severity_by_range_and_port():
 def test_narrow_or_old_or_removed_changes():
     assert drift_findings(_doc([_ev([["6", 22, 22, "41.0.0.0/24"]])], []), NOW) == []
     assert drift_findings(_doc([_ev([["6", 443, 443, "10.0.0.0/8"]])], []), NOW) == []
+    # shared address space (carrier-grade NAT) is private here, on every Python version
+    assert drift_findings(_doc([_ev([["6", 22, 22, "100.64.0.0/10"]])], []), NOW) == []
     assert drift_findings(_doc([_ev([["6", 22, 22, "0.0.0.0/0"]], t=NOW - 2 * 86400)], []), NOW) == []
     (gone,) = drift_findings(_doc([_ev([["6", 22, 22, "0.0.0.0/0"]])], []), NOW)
     assert gone["sev"] == "low" and not gone["still"] and gone["cli"] == ""

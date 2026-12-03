@@ -911,6 +911,10 @@ class TestOrgReports:
         sgs = [{"IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
                                    "Ipv6Ranges": [{"CidrIpv6": "::/0"}]}]}]
         assert sg_transfer_audit._open_to_world_ports(sgs, {(22, 22)}) == [(22, 22)]
+        wide = lambda c: [{"IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                                              "IpRanges": [{"CidrIp": c}]}]}]
+        assert sg_transfer_audit._open_to_world_ports(wide("41.0.0.0/8"), {(22, 22)}) == [(22, 22)]
+        assert sg_transfer_audit._open_to_world_ports(wide("41.0.0.0/17"), {(22, 22)}) == []
 
     def test_failed_and_unscanned_accounts_are_listed_and_fail_the_gate(self):
         import sg_ou_report

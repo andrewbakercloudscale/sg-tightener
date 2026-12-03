@@ -15,6 +15,8 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
+import sg_tightener
+
 IDLE_DAYS = 14
 LOOKBACK = 90  # days of daily traffic asked for: says when an idle one was last used
 HOURLY_USD = 0.0225  # the fixed hourly charge of an ALB or NLB in us-east-1; most regions charge a little more
@@ -103,11 +105,11 @@ def _name_target(t: dict, kind: str, snap: dict) -> dict:
 
 
 def _open_ports(groups: list[str], snap: dict) -> list[str]:
-    """The ports these security groups open to the whole internet (0.0.0.0/0 or ::/0)."""
+    """The ports these security groups open to the whole internet (0.0.0.0/0, ::/0 or a public IPv4 /16 or wider)."""
     out = []
     for gid in groups:
         for r in ((snap.get("groups") or {}).get(gid) or {}).get("rules") or []:
-            if "0.0.0.0/0" in (r.get("cidrs") or []) or "::/0" in (r.get("cidrs6") or []) or r.get("any6"):
+            if any(map(sg_tightener.wide_public_v4, r.get("cidrs") or [])) or "::/0" in (r.get("cidrs6") or []) or r.get("any6"):
                 p = "all" if r.get("proto") == "-1" else str(r["from"]) if r.get("from") == r.get("to") else f"{r.get('from')}-{r.get('to')}"
                 if p not in out:
                     out.append(p)

@@ -53,6 +53,7 @@ def test_no_public_address_or_no_igw_route_or_a_nacl_deny_is_latent_not_exposed(
     g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
     private = posture_findings(doc(g, {"eni-1": eni(["sg-1"])}))
     assert keys(private) == [("latent-open", "low")] and "no public IP address" in private[0]["reason"]
+    assert "Widening the network ACL" not in private[0]["reason"] and "later exposes it" in private[0]["reason"]
     unrouted = posture_findings(doc(g, {"eni-1": eni(["sg-1"], subnet="subnet-app", public="198.51.100.9")}))
     assert "internet gateway" in unrouted[0]["reason"] and unrouted[0]["key"] == "latent-open"
     nacl = {"subnet-pub": {"id": "acl-1", "entries": [
@@ -215,12 +216,14 @@ def test_the_worst_external_rules_come_first():
         return {"gname": src, "group": "sg-1", "region": "eu-west-1", "ports": "tcp 22", "source": src,
                 "never_ext": never_ext, "enis": enis, "pc": {"risky": risky, "svc": "SSH" if risky else ""}}
 
-    rules = [rule("100.0.0.0/8", 12_582_912, enis=6), rule("0.0.0.0/0", 0), rule("10.0.0.0/8", 0),
-             rule("0.0.0.0/0", 0, risky=True), rule("13.0.0.0/8", 16_777_216, enis=2)]
+    rules = [rule("100.0.0.0/17", 12_582, enis=6), rule("0.0.0.0/0", 0), rule("10.0.0.0/8", 0),
+             rule("0.0.0.0/0", 0, risky=True), rule("13.0.0.0/17", 16_777, enis=2)]
     got = sg_review._external_rules(rules)
     assert [(x["source"], x["risky"]) for x in got] == [("0.0.0.0/0", True), ("0.0.0.0/0", False),
-                                                        ("100.0.0.0/8", False), ("13.0.0.0/8", False)]
-    assert got[0]["open"] and got[0]["service"] == "SSH"
+                                                        ("100.0.0.0/17", False), ("13.0.0.0/17", False)]
+    assert got[0]["open"] and got[0]["service"] == "SSH" and not got[2]["open"]
+    (wide,) = sg_review._external_rules([rule("41.0.0.0/8", 0)])
+    assert wide["open"], "a public /16 or wider is as open as 0.0.0.0/0"
 
 
 def _posture_doc(perm, entries):
@@ -267,3 +270,109 @@ def test_a_range_is_exposed_between_ports_the_acl_denies():
            {"n": 32767, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]
     perm = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 3389, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
     assert _exposure(_posture_doc(perm, acl)) == [("exposed", "critical")]
+
+
+def test_a_public_ipv4_range_of_a_16_or_wider_is_as_open_as_0_0_0_0_0():
+    def found(cidrs, public="198.51.100.9", members=True):
+        g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=cidrs)]}}
+        return keys(posture_findings(doc(g, {"eni-1": eni(["sg-1"] if members else [], public=public)})))
+
+    assert found(["0.0.0.0/1", "128.0.0.0/1"]) == [("exposed", "critical")] * 2  # the whole internet, in halves
+    assert found(["41.0.0.0/8"]) == found(["41.0.0.0/16"]) == [("exposed", "critical")]
+    assert found(["41.0.0.0/8"], public="") == [("latent-open", "low")]
+    # narrower than a /16, or never on the internet: no exposure
+    for c in ("41.0.0.0/17", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "198.18.0.0/15", "224.0.0.0/4"):
+        assert found([c]) == [], c
+    assert found(["0.0.0.0/1"], members=False) == [("latent-open", "low"), ("unused-open", "low")]
+    assert found(["100.64.0.0/10"], members=False) == []
+
+
+def test_the_acl_is_checked_for_an_address_the_wide_rule_lets_in():
+    def found(cidr, *entries):
+        acl = {"subnet-pub": {"id": "acl-1", "entries": [
+            {"n": n, "proto": "-1", "allow": allow, "cidr": c, "from": 0, "to": 65535} for n, allow, c in entries]}}
+        g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=[cidr])]}}
+        return keys(posture_findings(doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")}, nacls=acl)))
+
+    # 8.8.8.8 is outside both ranges: the ACL is asked about an address the rule lets in
+    assert found("41.0.0.0/8", (10, True, "41.0.0.0/8"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
+    assert found("41.0.0.0/8", (10, False, "41.0.0.0/8"), (100, True, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("128.0.0.0/1", (10, False, "0.0.0.0/1"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]
+    # a deny on part of the range leaves the rest let in
+    assert found("41.0.0.0/8", (5, False, "41.0.0.0/24"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]
+    assert found("0.0.0.0/0", (5, False, "8.8.8.0/24"), (100, True, "0.0.0.0/0")) == [("exposed", "critical")]
+    # what the ACL lets in must be on the internet: private space is not, 11.0.0.0/8 is
+    assert found("0.0.0.0/0", (10, True, "10.0.0.0/8"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("0.0.0.0/0", (10, True, "10.0.0.0/7"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
+    # an ACL letting in an office's address, or anything short of a /16 of the internet, is not the internet
+    assert found("0.0.0.0/0", (10, True, "203.0.113.7/32"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("0.0.0.0/0", (10, True, "41.0.0.0/17"), (100, False, "0.0.0.0/0")) == [("latent-open", "low")]
+    assert found("0.0.0.0/0", (10, True, "41.0.0.0/16"), (100, False, "0.0.0.0/0")) == [("exposed", "critical")]
+
+
+def test_the_acl_reason_names_what_it_lets_in_or_every_rule_refusing():
+    def why(*entries):
+        acl = {"subnet-pub": {"id": "acl-1", "entries": [
+            {"n": n, "proto": "-1", "allow": allow, "cidr": c, "from": 0, "to": 65535} for n, allow, c in entries]}}
+        snap = doc({}, {}, nacls=acl)["regions"]["eu-west-1"]["snapshot"]
+        return internet_path(snap, eni([], public="198.51.100.9"), rule(cidrs=["0.0.0.0/0"]))
+    assert why((5, False, "0.0.0.0/1"), (6, False, "128.0.0.0/1")) == (
+        False, "network ACL acl-1 rules 5, 6 refuse the internet")
+    assert why((10, True, "203.0.113.7/32"), (100, False, "0.0.0.0/0")) == (
+        False, "network ACL acl-1 lets in only 1 public IP address(es) of 0.0.0.0/0")
+
+
+def test_the_acl_is_worked_out_once_for_every_interface_behind_it(monkeypatch):
+    calls = []
+    real = sg_review._acl_opening
+    monkeypatch.setattr(sg_review, "_acl_opening", lambda *a: calls.append(a) or real(*a))
+    acl = {"subnet-pub": {"id": "acl-1", "entries": [
+        {"n": 100, "proto": "-1", "allow": True, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    enis = {f"eni-{i}": eni(["sg-1"], public=f"198.51.100.{i}") for i in range(3)}
+    assert keys(posture_findings(doc(g, enis, nacls=acl))) == [("exposed", "critical")]
+    assert len(calls) == 1
+
+
+def test_the_internet_sources_counted_are_the_ones_in_the_rules_range():
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["41.0.0.0/8"])]}}
+    d = doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")})
+    (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4"}})
+    assert "No internet source connected" in it["reason"], "1.2.3.4 came in by another rule"
+    (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4", "41.1.1.1", "not-an-address"}})
+    assert "1 internet source(s) connected" in it["reason"]
+
+
+def test_the_acl_answer_is_not_carried_into_another_region():
+    shut = {"id": "acl-1", "entries": [{"n": 1, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}
+    wide = {"id": "acl-1", "entries": [{"n": 1, "proto": "-1", "allow": True, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    a = doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")}, nacls={"subnet-pub": shut})
+    b = doc(g, {"eni-2": eni(["sg-1"], public="198.51.100.10")}, nacls={"subnet-pub": wide})
+    a["regions"]["eu-west-2"] = b["regions"]["eu-west-1"]  # read after eu-west-1, the same ACL id
+    got = sorted((it["region"], it["key"]) for it in posture_findings(a))
+    assert got == [("eu-west-1", "latent-open"), ("eu-west-2", "exposed")]
+    (latent,) = [it for it in posture_findings(a) if it["key"] == "latent-open"]
+    assert "Widening the network ACL exposes it" in latent["reason"]
+
+
+def test_a_latent_rule_names_the_interface_one_acl_edit_away():
+    shut = {"subnet-pub": {"id": "acl-1", "entries": [
+        {"n": 1, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    enis = {"eni-1": eni(["sg-1"]), "eni-2": eni(["sg-1"], public="198.51.100.9")}  # eni-1: no public address
+    (it,) = posture_findings(doc(g, enis, nacls=shut))
+    assert it["key"] == "latent-open" and "network ACL acl-1" in it["reason"]
+    assert "Widening the network ACL exposes it" in it["reason"]
+
+
+def test_two_acls_without_an_id_are_not_taken_for_one():
+    acl = lambda allow: {"id": "", "entries": [{"n": 1, "proto": "-1", "allow": allow, "cidr": "0.0.0.0/0",
+                                                "from": 0, "to": 65535}]}
+    routes = {"read": True, "main": {}, "subnets": {s: {"igw4": True, "igw6": True, "table": "rtb-1"}
+                                                    for s in ("subnet-a", "subnet-b")}}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    enis = {"eni-1": eni(["sg-1"], subnet="subnet-a", public="198.51.100.9"),
+            "eni-2": eni(["sg-1"], subnet="subnet-b", public="198.51.100.10")}
+    (it,) = posture_findings(doc(g, enis, routes=routes, nacls={"subnet-a": acl(False), "subnet-b": acl(True)}))
+    assert it["key"] == "exposed" and it["interfaces"] == ["eni-2"]

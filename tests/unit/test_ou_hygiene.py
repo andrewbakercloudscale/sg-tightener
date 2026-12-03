@@ -53,3 +53,18 @@ def test_unreadable_reachability_is_an_optional_error():
     out, errors = scan_reach_and_hygiene(Broken(), [], [], "111", "a", "eu-west-1")
     assert out == [] and errors[0]["optional"] is True
     assert sg_ou_report.account_status([{"Id": "111"}], errors) == {"111": "ok"}
+
+
+def test_a_public_ipv4_range_of_a_16_or_wider_is_rated_like_0_0_0_0_0():
+    for c in ("0.0.0.0/1", "128.0.0.0/1", "41.0.0.0/8", "41.0.0.0/16"):
+        assert (classify_sg_rule(c, 22, 22), classify_sg_rule(c, 443, 443)) == ("CRITICAL", "HIGH"), c
+        assert sg_ou_report.classify_nacl_rule(c, None) == "HIGH", c
+    for c in ("41.0.0.0/17", "100.64.0.0/10", "169.254.0.0/16", "198.18.0.0/15", "224.0.0.0/4"):
+        assert classify_sg_rule(c, 22, 22) is None and sg_ou_report.classify_nacl_rule(c, None) is None, c
+    half = Finding("111", "a", "eu-west-1", "SG", "sg-2", "128.0.0.0/1", "22", "CRITICAL")
+    enis = [{"Groups": [{"GroupId": "sg-2"}], "SubnetId": "subnet-1", "VpcId": "vpc-1",
+             "Association": {"PublicIp": "1.2.3.4"}}]
+    tables = [{"VpcId": "vpc-1", "Routes": [{"GatewayId": "igw-1", "DestinationCidrBlock": "0.0.0.0/0"}],
+               "Associations": [{"Main": True}]}]
+    scan_reach_and_hygiene(FakeEC2(enis, tables), [], [half], "111", "a", "eu-west-1")
+    assert half.note.startswith("reachable from the internet")

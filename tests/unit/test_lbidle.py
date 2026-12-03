@@ -109,3 +109,10 @@ def test_ip_target_named_from_interface():
     t = sg_lbidle._name_target({"Id": "10.0.0.9"}, "ip", _snap())
     assert t["name"] == "web-1" and t["what"] == "EC2 instance"
     assert sg_lbidle._name_target({"Id": "192.0.2.1"}, "ip", _snap())["what"].startswith("IP outside")
+
+
+def test_a_public_ipv4_range_of_a_16_or_wider_is_open_like_0_0_0_0_0():
+    snap = {"groups": {"sg-1": {"rules": [
+        {"proto": "6", "from": 443, "to": 443, "cidrs": ["41.0.0.0/8"]},
+        {"proto": "6", "from": 8443, "to": 8443, "cidrs": ["41.0.0.0/17"]}]}}}
+    assert sg_lbidle._open_ports(["sg-1"], snap) == ["443"]
