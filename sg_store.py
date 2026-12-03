@@ -175,7 +175,9 @@ CREATE TABLE IF NOT EXISTS review_regions (
 CREATE TABLE IF NOT EXISTS review_slices (
   id BIGSERIAL PRIMARY KEY, account TEXT NOT NULL REFERENCES review_accounts ON DELETE CASCADE,
   region TEXT NOT NULL, s BIGINT NOT NULL, e BIGINT NOT NULL, data JSONB NOT NULL);
-CREATE INDEX IF NOT EXISTS review_slices_account ON review_slices (account, region, s);
+-- every per-account query is by account and end (load, save, prune), none by region or start
+DROP INDEX IF EXISTS review_slices_account;
+CREATE INDEX IF NOT EXISTS review_slices_account_end ON review_slices (account, e);
 CREATE INDEX IF NOT EXISTS review_slices_end ON review_slices (e);
 -- each slice without its flow-log rows: a load that needs no traffic reads this, not the whole slice
 ALTER TABLE review_slices ADD COLUMN IF NOT EXISTS meta JSONB;
@@ -430,7 +432,7 @@ def slice_spans(since: float, schema: str | None = None) -> list[tuple]:
     light copy (no rows), and (account, region, None, None, None) once for every region ever read: coverage."""
     d = db(schema)
     out = [tuple(r) for r in d.execute(
-        "SELECT account, region, s, e, COALESCE(meta->>'st', data->>'st') FROM review_slices WHERE e > ?", (since,))]
+        "SELECT account, region, s, e, COALESCE(meta->>'st', data->>'st') FROM review_slices WHERE e > ?", (int(since),))]
     out += [(a, r, None, None, None) for a, r in d.execute("SELECT DISTINCT account, region FROM review_slices")]
     return out
 
@@ -474,7 +476,7 @@ def review_load(account: str, schema: str | None = None, doc_schema: int = 1, ro
     """An account's read. Without ``rows`` each slice comes without its flow-log rows (what was read, when, and
     its state only): a fraction of the memory, for reports that need no traffic."""
     d = db(schema)
-    cutoff = time.time() - RETENTION
+    cutoff = int(time.time() - RETENTION)  # whole seconds: a float compared with e (bigint) casts e, and no index is used
     seen: dict = {}
     with d.transaction():  # one consistent picture while a read is saving
         row = d.execute("SELECT name, mode, meta FROM review_accounts WHERE account = ?", (account,)).fetchone()
@@ -565,7 +567,7 @@ def review_save(doc: dict, schema: str | None = None) -> None:
                    mine=None if mine is None else mine["chunks"], same=_same_slice)  # fmt: skip
         _sync_rows(d, "review_reads", account, doc["reads"], lambda r: (float(r.get("at") or 0),), "at",
                    mine=None if mine is None else mine["reads"])  # fmt: skip
-        d.execute("DELETE FROM review_slices WHERE account = ? AND e < ?", (account, cutoff))
+        d.execute("DELETE FROM review_slices WHERE account = ? AND e < ?", (account, int(cutoff)))
         d.execute("DELETE FROM review_reads WHERE account = ? AND at < ?", (account, cutoff))
     _region_hash.update(hashes)  # only once it is committed: a save that failed has written no region
     doc["saved"] = _saved(doc)
@@ -643,7 +645,7 @@ def prune(schema: str | None = None, now: float | None = None) -> dict:
     cutoff = (now or time.time()) - RETENTION
     d = db(schema)
     with d.transaction():
-        s = d.execute("DELETE FROM review_slices WHERE e < ?", (cutoff,)).rowcount
+        s = d.execute("DELETE FROM review_slices WHERE e < ?", (int(cutoff),)).rowcount
         r = d.execute("DELETE FROM review_reads WHERE at < ?", (cutoff,)).rowcount
     return {"slices": s, "reads": r}
 
