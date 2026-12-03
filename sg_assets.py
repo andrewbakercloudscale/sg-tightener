@@ -127,14 +127,6 @@ def list_assets(store: sg_db.Store, account: str, region: str) -> list[dict]:
         f"SELECT {', '.join(cols)} FROM assets WHERE account = ? AND region = ? ORDER BY instance, eni", (account, region))]  # noqa: S608 - column names are fixed
 
 
-def read_assets(store: sg_db.Store, ec2, account: str, region: str, actor: str) -> list[dict]:
-    """Read every asset from AWS and record it (and any change of groups). Returns the assets."""
-    assets = describe_assets(ec2)
-    with store:
-        observe_assets(store, account, region, assets, actor)
-    return assets
-
-
 def asset_history(store: sg_db.Store, eni: str = "", instance: str = "") -> list[dict]:
     """Every audit entry about this interface (or every interface of this instance), oldest first."""
     needle = eni or instance
