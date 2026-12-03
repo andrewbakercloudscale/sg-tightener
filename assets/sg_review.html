@@ -186,7 +186,9 @@ details.xr-fold > summary { margin: 0 0 10px; }
   .card { padding: 14px; }
   .chart-box { height: 240px; }
 }
-@media print { .chips, .tools, .no-print { display: none !important; } body { background: #fff; } }
+#toTop { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 20px; box-shadow: var(--shadow); }
+#toTop[hidden] { display: none; }
+@media print { .chips, .tools, .no-print, #toTop { display: none !important; } body { background: #fff; } }
 </style>
 </head>
 <body>
@@ -322,6 +324,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
   </section>
   <footer id="footer"></footer>
 </main>
+<button type="button" class="btn" id="toTop" hidden aria-label="Back to top">↑ Top</button>
 <dialog class="xr" id="xr" aria-labelledby="xrTitle"><div class="xr-head"><div><div class="eyebrow">Extract rule</div><h2 id="xrTitle">New inbound rules for the refused sources</h2><div class="scope" id="xrScope"></div></div><button type="button" class="btn" id="xrClose">Close</button></div><div class="xr-body" id="xrBody"></div></dialog>
 <script type="application/json" id="data">{{DATA}}</script>
 <script>/*{{CHART_JS}}*/</script>
@@ -1702,6 +1705,9 @@ details.xr-fold > summary { margin: 0 0 10px; }
   $("#netQ").addEventListener("input", networks);
   $("#netShow").addEventListener("change", networks);
   showTab(location.hash.slice(1));
+  // Back to top: shown once the reader is more than a screen down, and never printed
+  $("#toTop").addEventListener("click", () => window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  window.addEventListener("scroll", () => { $("#toTop").hidden = window.scrollY < window.innerHeight; }, { passive: true });
 })();
 </script>
 </body>
