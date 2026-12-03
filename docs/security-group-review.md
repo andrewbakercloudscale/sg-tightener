@@ -217,7 +217,7 @@ The sixth section checks the configuration itself, whatever traffic flowed. Filt
 
 | Area | Finding | Severity |
 |---|---|---|
-| Exposure | **Reachable from the internet**: a rule lets in `0.0.0.0/0`, `::/0`, or a public IPv4 range of `/16` or wider (`0.0.0.0/1` and `128.0.0.0/1` together are the whole internet), and at least one interface using the group has a public address, in a subnet routed to an internet gateway, with network ACLs that let the traffic in | Critical on a risky port or all traffic, high on another port, low on 80/443. A load balancer on a web port is left out |
+| Exposure | **Reachable from the internet**: a rule lets in `0.0.0.0/0`, `::/0`, or a public IPv4 range of `/16` or wider (`0.0.0.0/1` and `128.0.0.0/1` together are the whole internet), and at least one interface using the group has a public address, in a subnet routed to an internet gateway, with network ACLs that let in at least a `/16`'s worth of the rule's public addresses (an ACL letting in only an office's range leaves it "Open, not reachable today") | Critical on a risky port or all traffic, high on another port, low on 80/443. A load balancer on a web port is left out |
 | Exposure | **Open, not reachable today**: the same rule, but no interface is reachable (private subnets, no public address). One change away | Low |
 | IPv6 | **Wide IPv6 range**: a global range of `/32` or wider (`::/0` is treated as `0.0.0.0/0` throughout) | Medium; low when no interface has an IPv6 address |
 | Outbound | **Connected to Tor, a VPN or a scanner**: an interface connected out to one (needs `read --egress`) | High |

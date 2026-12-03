@@ -340,3 +340,16 @@ def test_the_internet_sources_counted_are_the_ones_in_the_rules_range():
     assert "No internet source connected" in it["reason"], "1.2.3.4 came in by another rule"
     (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4", "41.1.1.1", "not-an-address"}})
     assert "1 internet source(s) connected" in it["reason"]
+
+
+def test_the_acl_answer_is_not_carried_into_another_region():
+    shut = {"id": "acl-1", "entries": [{"n": 1, "proto": "-1", "allow": False, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}
+    wide = {"id": "acl-1", "entries": [{"n": 1, "proto": "-1", "allow": True, "cidr": "0.0.0.0/0", "from": 0, "to": 65535}]}
+    g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["0.0.0.0/0"])]}}
+    a = doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")}, nacls={"subnet-pub": shut})
+    b = doc(g, {"eni-2": eni(["sg-1"], public="198.51.100.10")}, nacls={"subnet-pub": wide})
+    a["regions"]["eu-west-2"] = b["regions"]["eu-west-1"]  # read after eu-west-1, the same ACL id
+    got = sorted((it["region"], it["key"]) for it in posture_findings(a))
+    assert got == [("eu-west-1", "latent-open"), ("eu-west-2", "exposed")]
+    (latent,) = [it for it in posture_findings(a) if it["key"] == "latent-open"]
+    assert "Widening the network ACL exposes it" in latent["reason"]

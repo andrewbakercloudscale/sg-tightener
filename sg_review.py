@@ -3813,9 +3813,9 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
     inet_in = inet_in or {}
     out: list[dict] = []
     account = doc.get("account", "")
-    acl_memo: dict = {}
     for region, x in sorted(doc["regions"].items()):
         snap = x.get("snapshot") or {}
+        acl_memo: dict = {}  # per region: ACL ids are only unique within one
         groups = snap.get("groups") or {}
         enis = snap.get("enis") or {}
         members: dict[str, list[str]] = {}
@@ -3867,6 +3867,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                             f"The rule allows {c} on {pc['svc']}; {why}. "
                             + ("Turning on IPv6 for the subnet, or giving an interface an IPv6 address, exposes it "
                                "at once, and reviews that look only at IPv4 miss it." if v6 else
+                               "Widening the network ACL exposes it at once." if "network ACL" in why else
                                "A public IP address or a route to an internet gateway later exposes it at once."),
                             "Remove the rule now, while nothing depends on it.", region, gname,
                             _revoke_cli(region, gid, rule, c), group=gid, target=ports, extra={"source": c, "v6": v6}))
