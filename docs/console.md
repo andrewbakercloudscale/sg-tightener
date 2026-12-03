@@ -224,23 +224,24 @@ Signed in with AWS SSO on the page, the console acts as that sign-in, with the r
 account. Otherwise it acts as the AWS identity it runs as (`--profile`, `AWS_PROFILE`), read again for
 every change, exactly like `sg_db.py`. To approve, the second person runs their own console (or
 `sg_db.py approve`) with **their** credentials against the **same database**: point both at one PostgreSQL
-(`SG_TIGHTENER_PG_DSN`), or run sg-tightener on one shared host (a bastion or a container with a volume), each person signing in with their own
-SSO profile.
+(`SG_TIGHTENER_PG_DSN`). Each person runs their console on a computer only they log in to (see
+[Security model](#security-model)): a shared host such as a bastion can hold the database, but not a console.
 
 To apply or reconcile in another account, the console assumes `--role-name` (default
 `OrganizationAccountAccessRole`) there, as `sg_db.py --ou-id` does.
 
 ## Security model
 
-- **Localhost only.** It listens on `127.0.0.1`. To reach it from a laptop, use an SSH tunnel
-  (`ssh -L 8765:127.0.0.1:8765 bastion`), never a public bind.
+- **Localhost only.** It listens on `127.0.0.1`. To reach it from a laptop, use an SSH tunnel to the
+  computer it runs on (`ssh -L 8765:127.0.0.1:8765 your-host`), never a public bind.
 - **No sign-in of its own.** AWS SSO (or the profile it runs as) is the sign-in; the page opens at
-  `http://127.0.0.1:8765/` with no token. Anyone who can use your login on this computer can use it, as
-  they could your `~/.aws` credentials, so don't run it on a computer other people log in to.
+  `http://127.0.0.1:8765/` with no token. Any account on this computer can use it, not only yours:
+  every account can reach `127.0.0.1`, and the page the console serves holds the key below. So don't run
+  it on a computer other people log in to.
 - **No cross-site changes.** Every change (POST) needs a key that only the console's own page holds,
   in an `X-SG-Token` header, and a JSON body; another web page can send neither and cannot read the
-  page to learn the key. The key is kept in `~/.sg-tightener/console-token` (`0600`) so an open page
-  keeps working across restarts; `serve --new-token` replaces it.
+  page to learn the key. The key is kept in the database, so anyone who can read the database can read
+  it too, and an open page keeps working across restarts; `serve --new-token` replaces it.
 - **No cross-site reads.** Requests to `/api/` that the browser marks as coming from another site
   (`Sec-Fetch-Site`) or with a foreign `Origin` are refused, and no response allows cross-origin reads.
 - **No DNS rebinding.** Requests whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` are refused.
@@ -249,8 +250,8 @@ To apply or reconcile in another account, the console assumes `--role-name` (def
   The review page served at `/review` gets the same nonce on its scripts and loads nothing from
   outside.
 - **The database is the boundary.** The console adds no privileges: AWS still decides what the
-  identity may do, and the database still refuses a self-approval. The database file is `0600` in a
-  `0700` directory.
+  identity may do, and the database still refuses a self-approval. Who can read or change the database
+  is up to PostgreSQL: its roles and passwords, and who can connect to it.
 
 ## Risk overview: every account
 
