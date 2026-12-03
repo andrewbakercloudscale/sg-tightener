@@ -57,6 +57,9 @@ python sg_store.py restore FILE --yes     # put a backup back (replaces everythi
 ```
 
 `SG_TIGHTENER_PG_DSN` names another PostgreSQL; `SG_TIGHTENER_PG_SCHEMA` another schema.
+`SG_TIGHTENER_LOCK_WAIT` is how many seconds a read or an apply waits for another one on the same
+account and region before it is refused (60; `0` waits without limit):
+[concurrency](database.md#running-it).
 
 ---
 
@@ -86,6 +89,7 @@ python sg_db.py approve   ID [--note "…"]
 python sg_db.py reject    ID --note "…"
 python sg_db.py cancel    ID
 python sg_db.py approvals on|off --reason "…"
+python sg_db.py approval-expiry [DAYS | off] --reason "…"   # how long an approval lasts; no limit by default
 python sg_db.py mode      [show|surveillance|enforce] (--account ID | --all) --reason "…" [--anyway]
 python sg_db.py check     --regions R [--ou-id OU | --org | --accounts IDS] [--assets] [--sample N]
 python sg_db.py assets    --region R [--account ID] [--json]

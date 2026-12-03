@@ -455,7 +455,7 @@ class Console:
             return {"me": me, "me_principal": sg_db.principal(me), "account": me_account,
                     "service": self.service.status() if self.service else None,
                     "sso": bool(self.sso), "jobs": self.job_list(), "batch": self.batch_status(),
-                    "approvals": st.approvals(), "db": str(st.path),
+                    "approvals": st.approvals(), "approval_max_age_days": st.approval_max_age(), "db": str(st.path),
                     "apply_strategy": st.meta_get("apply_strategy", "room") or "room",
                     "network": {**_network(), "wifi_only": bool(st.meta_get("wifi_only", True))},
                     "verify": {"ok": ok, "entries": n, "why": why}, "accounts": list(accounts.values()),
@@ -1162,7 +1162,7 @@ class Console:
 
         st = self.store()
         try:
-            approvals = st.approvals()
+            approvals, max_age = st.approvals(), st.approval_max_age()
             strategy = st.meta_get("apply_strategy", "room") or "room"
             data_use = {"wifi_only": bool(st.meta_get("wifi_only", True)), "keep_prices": bool(st.meta_get("keep_prices", True)),
                         "resume_after_restart": bool(st.meta_get("resume_after_restart", False))}
@@ -1185,7 +1185,8 @@ class Console:
             "performance": {"procs": REPORT_PROCS, "auto": _report_procs(), "cores": os.cpu_count(),
                             "memory_gb": round(_mem_bytes() / 2**30), "from_env": bool(os.environ.get("SG_REPORT_PROCS")),
                             "builds": {k: self.build_status(*k.split("|")) for k in list(self._builds)}},
-            "approvals": approvals, "service": self.service.status() if self.service else None,
+            "approvals": approvals, "approval_max_age_days": max_age,
+            "service": self.service.status() if self.service else None,
             "data_use": {**data_use, "network": _network(fresh=True)},
             "database": {"dsn": _mask_dsn(dsn), "from_env": bool(os.environ.get(sg_store.DSN_ENV)),
                          "file": str(sg_store.dsn_file()), **sg_store.server_status()},
@@ -3499,6 +3500,25 @@ class Console:
         finally:
             st.close()
 
+    def set_approval_expiry(self, body: dict) -> dict:
+        """How many days an approval lasts before its request is withdrawn and must be proposed again (audited).
+        0, the default, is no limit."""
+        try:
+            days = int(body.get("days") or 0)
+        except (TypeError, ValueError):
+            raise ConsoleError(400, "days is a whole number; 0 is no limit")
+        reason = str(body.get("reason") or "").strip() or (f"approvals last {days} day(s), set from the console" if days > 0
+                                                           else "approvals do not expire, set from the console")  # fmt: skip
+        st = self.store()
+        try:
+            with st:
+                st.set_approval_max_age(days, self.actor(), reason)
+            return {"days": st.approval_max_age(), "overdue": [r["id"] for r in st.overdue()]}
+        except sg_db.Refused as exc:
+            raise ConsoleError(400, str(exc))
+        finally:
+            st.close()
+
     def _ec2(self, account: str, region: str):
         t = self.targets(fresh=True)
         return t, t.session(account).client("ec2", region_name=region)
@@ -3547,6 +3567,7 @@ class Console:
                 for g in a["groups"]:
                     on.setdefault(g, []).append(a)
             asked = st.requests("approved", account, region)
+            overdue = [r["id"] for r in st.overdue(account, region)]  # Apply withdraws these: none of their changes are made
             wanted = {g: st.rules(account, region, g, "desired") for g in {c[0] for c in todo}}
             mode = st.mode(account)
         finally:
@@ -3578,7 +3599,7 @@ class Console:
                 c["flows"] = hit[0]
             changes.append(c)
         enis = {a["eni"] for g in {c["group"] for c in changes} for a in on.get(g, [])}
-        return {"account": account, "region": region, "mode": mode, "changes": changes, "over_limit": over,
+        return {"account": account, "region": region, "mode": mode, "changes": changes, "over_limit": over, "overdue": overdue,
                 "strategy": str(body.get("strategy") or "room"), "limit": sg_db.rule_limit(),
                 "summary": {"add": sum(c["op"] == "add" for c in changes), "remove": sum(c["op"] == "remove" for c in changes),
                             "groups": len({c["group"] for c in changes}), "interfaces": len(enis),
@@ -4108,7 +4129,7 @@ def make_handler(console: Console, token: str, port: int):
                 return self._json(400, {"error": f"bad JSON: {exc}"})
             if not isinstance(body, dict):
                 return self._json(400, {"error": "bad JSON: an object is expected"})
-            route = {"/api/propose": console.propose, "/api/tighten": console.tighten, "/api/remediate": console.remediate, "/api/group-detail": console.group_detail, "/api/merge-apply": console.merge_apply, "/api/block": console.block_propose, "/api/block-apply": console.block_apply, "/api/decide": console.decide, "/api/approvals": console.set_approvals, "/api/apply": console.apply, "/api/apply-preview": console.apply_preview, "/api/refused-fix": console.fix_refused,
+            route = {"/api/propose": console.propose, "/api/tighten": console.tighten, "/api/remediate": console.remediate, "/api/group-detail": console.group_detail, "/api/merge-apply": console.merge_apply, "/api/block": console.block_propose, "/api/block-apply": console.block_apply, "/api/decide": console.decide, "/api/approvals": console.set_approvals, "/api/approval-expiry": console.set_approval_expiry, "/api/apply": console.apply, "/api/apply-preview": console.apply_preview, "/api/refused-fix": console.fix_refused,
                      "/api/reconcile": console.reconcile, "/api/adopt": console.adopt, "/api/check": console.check,
                      "/api/profile": lambda body: console.profile(_need(body, "account"), read=True),
                      "/api/asset-apply": console.asset_apply, "/api/asset-revert": console.asset_revert,
@@ -4165,7 +4186,7 @@ QUIET_POSTS = {"/api/net-check", "/api/group-detail"}  # asked by the page on it
 ACTION_NAMES = {
     "/api/propose": "proposed a change", "/api/tighten": "tighten plan", "/api/tighten/prefs": "saved the narrowing settings", "/api/remediate": "remediation plan", "/api/group-detail": "opened a group's details",
     "/api/merge-apply": "merged and applied", "/api/block": "proposed a block", "/api/block-apply": "applied a block",
-    "/api/decide": "decided a change request", "/api/approvals": "two-person approval switched",
+    "/api/decide": "decided a change request", "/api/approvals": "two-person approval switched", "/api/approval-expiry": "approval limit changed",
     "/api/apply": "applied changes in AWS", "/api/apply-preview": "previewed an apply",
     "/api/refused-fix": "let rejected traffic in", "/api/reconcile": "reconciled with AWS", "/api/adopt": "adopted AWS's rules",
     "/api/check": "checked permissions", "/api/profile": "read an account's profile", "/api/asset-apply": "changed an interface's groups",

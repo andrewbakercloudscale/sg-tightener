@@ -447,5 +447,5 @@ held when last read or changed). `pending` is desired minus synced (adds) and sy
 written to the audit trail and taken as synced, while desired stays, so `apply` would put it back.
 sg_tightener, sg_compact and sg_extend write through `TrackedEC2`, a wrapper around the EC2 client that
 checks the region before the first write and, after each authorize or revoke, reads the group back and
-records it as desired and synced. The audit table is append-only (SQLite triggers) and each row carries
+records it as desired and synced. The audit table is append-only (PostgreSQL triggers) and each row carries
 the SHA-256 of itself and the row before it. See [the database](database.md).

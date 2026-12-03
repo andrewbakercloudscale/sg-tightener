@@ -272,12 +272,19 @@ def _perms(rules: list[dict]) -> list[dict]:
 
 
 def apply(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
-    """Carry out an approved asset request: create the group, give it the rules, swap the interface onto it."""
+    """Carry out an approved asset request: create the group, give it the rules, swap the interface onto it.
+    Under the region's lock, and the request is read inside it: a second apply of the same request waits for
+    the first and then finds it applied."""
+    with sg_db.applying(store, account, rid, actor):
+        return _apply(store, ec2, account, rid, actor)
+
+
+def _apply(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     r = store._request(rid)
     if r.get("kind") != "asset":
         raise AssetError(f"request #{rid} is not an asset request: sg_db.py apply applies rule changes")
     if r["status"] != "approved":
-        raise AssetError(f"request #{rid} is {r['status']}: it must be approved by a second person first")
+        raise AssetError(f"request #{rid} is {r['status']}" + sg_db.why_not_approved(r))
     region, plan = r["region"], r["changes"]
     store.require_enforce(account, "change an asset's security groups")
     ext = sg_db.ensure_current(store, ec2, account, region, actor)
@@ -350,6 +357,11 @@ def revert(store: sg_db.Store, ec2, account: str, region: str, eni: str, actor: 
     """Put the interface back on the groups it had before the last swap. Allowed in any mode (an undo)."""
     if not reason.strip():
         raise AssetError("a reason is required: it goes in the audit trail")
+    with store.region_lock(account, region):
+        return _revert(store, ec2, account, region, eni, actor, reason)
+
+
+def _revert(store: sg_db.Store, ec2, account: str, region: str, eni: str, actor: str, reason: str) -> dict:
     swaps = [e for e in asset_history(store, eni=eni) if e["action"] == "asset-swapped"]
     if not swaps:
         raise AssetError(f"sg-tightener never swapped {eni}'s groups")

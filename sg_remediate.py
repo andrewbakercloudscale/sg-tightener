@@ -513,12 +513,18 @@ def apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> 
     once. The ACL entries can be deleted in AWS to undo it (each one is in the audit trail, recorded as it is
     added: a later ACL's create may fail, and the earlier entries are in AWS by then). An entry whose record
     could not be written is noted by the next apply that reaches its ACL; until one does, the entry stays in
-    AWS with only the request itself on record."""
+    AWS with only the request itself on record. Under the region's lock, with the request read inside it: a
+    second apply of the same request waits for the first."""
+    with sg_db.applying(store, account, rid, actor):
+        return _apply_block(store, ec2, account, rid, actor)
+
+
+def _apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     r = store._request(rid)
     if r.get("kind") != "block":
         raise RemediateError(f"request #{rid} is not a block")
     if r["status"] != "approved":
-        raise RemediateError(f"request #{rid} is {r['status']}: it must be approved by a second person first")
+        raise RemediateError(f"request #{rid} is {r['status']}" + sg_db.why_not_approved(r))
     region, b = r["region"], r["changes"]
     store.require_enforce(account, "block a source at the network ACL")
     acls = ec2.describe_network_acls(Filters=[{"Name": "association.subnet-id", "Values": b["subnets"]}]).get("NetworkAcls", [])
@@ -569,14 +575,18 @@ def apply_merge(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> 
     """Carry out an approved merge: the target must already hold every rule the members need (apply the rule
     request first); then each member's interfaces carry the target instead. The emptied groups are left in place
     (on no interface, they protect nothing) for deleting later; each move can be undone from the interface's
-    History."""
+    History. Under the region's lock, with the request read inside it: a second apply of the same request waits
+    for the first."""
+    with sg_db.applying(store, account, rid, actor):
+        return _apply_merge(store, ec2, account, rid, actor)
+
+
+def _apply_merge(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     r = store._request(rid)
     if r.get("kind") != "merge":
         raise RemediateError(f"request #{rid} is not a merge")
     if r["status"] != "approved":
-        raise RemediateError(f"request #{rid} is {r['status']}" + (": it must be approved by a second person first"
-                                                                   if r["status"] == "pending" else f": {r['note']}"
-                                                                   if r["note"] else ""))  # fmt: skip
+        raise RemediateError(f"request #{rid} is {r['status']}" + sg_db.why_not_approved(r))
     region, m = r["region"], r["changes"]
     store.require_enforce(account, "merge security groups")
     ext = sg_db.ensure_current(store, ec2, account, region, actor)

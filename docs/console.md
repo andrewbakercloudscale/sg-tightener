@@ -218,6 +218,18 @@ still go through, flagged in the audit trail, so an outage is never waiting for 
 One person running a lab can turn it off: `sg_db.py approvals off --reason "single operator"`
 (audited). Requests are then approved by the proposer at once.
 
+An approval can be given a limit: **Settings → Approvals and running → An approval lasts N day(s)**
+(or `sg_db.py approval-expiry N --reason "…"`; 0, the default, is no limit). An approved request not
+applied within that time is withdrawn at the next read or apply, with what its approval changed put
+back, and has to be proposed and approved again. Change requests shows until when each approval
+lasts, and the apply preview names the requests Apply will withdraw
+([how long an approval lasts](database.md#how-long-an-approval-lasts)).
+
+Two people pressing Apply for the same region, or for the same asset, merge or block request, do not
+run at once: the second waits for the first (up to a minute), then finds nothing left to do or is told
+the request is already applied. A scheduled read waits for an apply in the same region in the same way
+([concurrency](database.md#running-it)).
+
 ## Who you are
 
 Signed in with AWS SSO on the page, the console acts as that sign-in, with the role chosen for each

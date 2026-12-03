@@ -835,6 +835,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <p><b>Who runs the queries</b>: the account named here (usually Log Archive), with the role chosen on Overview. That role needs Athena, Glue (read) and S3 read on the bucket, and write to the results location. <b>Test and save</b> runs one small query on the newest hour. The guide: <code>docs/flow-logs-s3.md</code>.</p></div></div>
     <div class="card" id="stAccess"><div class="card-head"><h3 style="margin:0">Approvals and running</h3></div>
       <div class="acts"><label class="switch"><input type="checkbox" id="stTwo" role="switch"> Two-person approval</label></div>
+      <div class="acts"><label class="small" title="0: approvals do not expire (the default). With a number of days, an approved request not applied within that time is withdrawn at the next read or apply, what its approval changed is put back, and it must be proposed and approved again. A request AWS already holds part of is not withdrawn. Each change is recorded in the audit trail.">An approval lasts <input type="number" id="stMaxAge" min="0" max="3650" step="1" style="width:5em" aria-label="Days an approval lasts; 0 for no limit"> day(s) <span class="muted">(0: approvals do not expire)</span></label></div>
       <div class="intro" style="margin:4px 0 10px"><p><span class="k">What this does:</span> <b>Two-person approval</b> on means a different person must approve each change request before it can be applied. <b>Always running</b>, where shown, keeps the console running in the background, so scheduled reads happen.</p><p><span class="k">Why it matters:</span> a second pair of eyes catches mistakes and stops one person (or one stolen sign-in) changing firewalls alone. Auditors usually expect it.</p><p><span class="k">When to change it:</span> keep two-person approval on for any shared or production use. Turn it off only when one person runs the console on their own laptop; each switch is recorded in the audit trail.</p><details><summary>Technical detail</summary><div>On: a different person must approve each change request before it can be applied. Off suits one person running the console on their own laptop.</div></details></div>
     <div id="svcCard" hidden>
       <label class="switch"><input type="checkbox" id="svcOn" role="switch"> Always running</label>
@@ -2598,7 +2599,7 @@ section.nodata .card:not(.empty-state) { display: none; }
           const out = [];
           for (const region of [...new Set(chosen.map((r) => r.region))]) for (const g of [...new Set(chosen.filter((r) => r.region === region).map((r) => r.group))]) {
             const res = await api("/api/apply", {account, region, group: g, strategy: S?.apply_strategy || "room"});
-            out.push(`${g}: ${res.done} change(s)${res.failed.length ? `, <b style="color:var(--bad)">${res.failed.length} failed</b>` : ""}`);
+            out.push(`${g}: ${res.done} change(s)${res.failed.length ? `, <b style="color:var(--bad)">${res.failed.length} failed</b>` : ""}${withdrawn(res)}`);
           }
           $("actOut").insertAdjacentHTML("beforeend", `<div class="impact ok" style="margin-top:8px"><b>Applied in AWS.</b> ${out.join("; ")}. Anything that breaks shows on Rejected traffic after the next read.</div>`);
           e2.target.disabled = true; await loadState();
@@ -2664,6 +2665,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const B = Object.entries(P.builds || {}).filter(([, b]) => b);
     $("stBuilds").innerHTML = B.length ? `<p style="margin:8px 0 0">Latest builds: ${B.map(([k, b]) => `${esc(k.replace("|", " "))} ${b.running ? `running, ${b.done} of ${b.todo}` : `${b.done} of ${b.todo} in ${Math.round((b.finished - b.started) / 60)} min`}${b.failed ? `, <span style="color:var(--bad)">${b.failed} failed</span>` : ""}`).join(" · ")}</p>` : "";
     $("stTwo").checked = !!SET.approvals;
+    $("stMaxAge").value = SET.approval_max_age_days || 0;
     const U = SET.data_use, N = U.network || {};
     $("stWifi").checked = !!U.wifi_only;
     $("stKeep").checked = !!U.keep_prices;
@@ -2685,6 +2687,12 @@ section.nodata .card:not(.empty-state) { display: none; }
   $("stApplySave").addEventListener("click", (e) => act(e.target, async () => { await api("/api/settings", {strategy: $("stStrategy").value}); $("gStrategy").value = $("stStrategy").value; $("stApplyNote").textContent = "Saved."; }));
   $("stPerfSave").addEventListener("click", (e) => act(e.target, async () => { await api("/api/settings", {procs: Number($("stProcs").value)}); await loadSettings(); $("stPerfNote").textContent += " · saved"; }));
   $("stTwo").addEventListener("change", (e) => act(e.target, async () => { await api("/api/approvals", {on: e.target.checked}); await loadState(); }));
+  $("stMaxAge").addEventListener("change", (e) => act(e.target, async () => {
+    const res = await api("/api/approval-expiry", {days: Math.max(0, Math.floor(+e.target.value || 0))});
+    e.target.value = res.days;
+    flash(res.days ? `An approval now lasts ${res.days} day(s).${res.overdue.length ? ` ${res.overdue.length} approved request(s) are already past that (${res.overdue.map((i) => "#" + i).join(", ")}): the next read or apply withdraws them.` : ""}` : "Approvals do not expire.");
+    await loadState();
+  }));
   $("stWifi").addEventListener("change", (e) => act(e.target, async () => { await api("/api/settings", {wifi_only: e.target.checked}); await loadSettings(); await loadState(); }));
   $("stKeep").addEventListener("change", (e) => act(e.target, async () => { await api("/api/settings", {keep_prices: e.target.checked}); await loadSettings(); }));
   $("stResume").addEventListener("change", (e) => act(e.target, async () => { await api("/api/settings", {resume_after_restart: e.target.checked}); await loadSettings(); }));
@@ -2978,7 +2986,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     };
     const lost = P.changes.filter((c) => c.evidence?.lost.length).length;
     const overN = (P.over_limit || []).length;
-    box.innerHTML = `${overN ? `<div class="flash err" style="margin:0 0 8px"><b>Apply will refuse this: ${overN} group${overN === 1 ? "" : "s"} would go over the rule limit</b>, and AWS would turn away the rules past it after the rest were made. ${P.over_limit.map((x) => `<div class="small"><code>${esc(x)}</code></div>`).join("")}<div class="small">Narrow the plan (Remediate → Narrowing settings) or raise the quota with AWS and the limit there.</div></div>` : ""}<h3 style="margin:0 0 4px">What Apply will change in AWS</h3>${intro({
+    box.innerHTML = `${(P.overdue || []).length ? `<div class="flash err" style="margin:0 0 8px"><b>Request(s) ${P.overdue.map((i) => "#" + i).join(", ")} are past the approval limit.</b> Apply withdraws them and makes none of their changes listed below; propose them again.</div>` : ""}${overN ? `<div class="flash err" style="margin:0 0 8px"><b>Apply will refuse this: ${overN} group${overN === 1 ? "" : "s"} would go over the rule limit</b>, and AWS would turn away the rules past it after the rest were made. ${P.over_limit.map((x) => `<div class="small"><code>${esc(x)}</code></div>`).join("")}<div class="small">Narrow the plan (Remediate → Narrowing settings) or raise the quota with AWS and the limit there.</div></div>` : ""}<h3 style="margin:0 0 4px">What Apply will change in AWS</h3>${intro({
         what: "the exact firewall changes Apply would make, one row per rule added or removed, in the order they are made. <b>Impact</b> says, from the flow logs, whether anything that really connected would be turned away; <b>Asked for by</b> is the approved change request behind it.",
         why: "this is the last look before AWS is changed. A removal that cuts off a source the flow logs saw can break a working application the moment it is applied.",
         todo: `read the box under the totals first: green means nothing seen is cut off. If it is not green, check each red <b>will be refused</b> row with the application owner before pressing <b>Apply</b>${P.mode === "enforce" ? "" : " (this account is in surveillance mode, so nothing can be applied yet)"}. If something does break afterwards, it shows on <b>Rejected traffic</b>, where <b>Fix…</b> lets it in again.`,
@@ -3005,7 +3013,7 @@ section.nodata .card:not(.empty-state) { display: none; }
           what: `the result of the apply: how many firewall changes AWS now holds${res.failed.length ? ", and the ones AWS turned down, each with AWS's reason" : ""}.`,
           why: res.failed.length ? "a failed change means AWS is only part way to the approved rules: some wide rules may still be open, or a new rule may be missing." : "the tighter rules are now live. Anything rare the flow logs never saw (a monthly job) is now refused.",
           todo: `${res.failed.length ? "give the failures to an engineer: fix the cause (often a permission or the rule limit) and press <b>Apply approved changes</b> again; changes already made are not repeated. " : ""}After the next read, open <b>Rejected traffic</b> for this account and check nothing wanted is being turned away.`})}
-        <p style="margin:0 0 8px"><b>${res.done}</b> change(s) made in AWS${res.settled?.length ? `; request(s) ${res.settled.map((i) => "#" + i).join(", ")} now applied` : ""}.</p>
+        <p style="margin:0 0 8px"><b>${res.done}</b> change(s) made in AWS${res.settled?.length ? `; request(s) ${res.settled.map((i) => "#" + i).join(", ")} now applied` : ""}.${withdrawn(res)}</p>
         ${res.failed.length ? `<div class="impact"><b>${res.failed.length} failed:</b><br>${res.failed.map(esc).join("<br>")}</div>` : ""}
         <div class="impact ok">Watch <b>Rejected traffic</b> for ${esc(w.account)} after the next read: anything these changes cut off shows there, with <b>Fix…</b> to let it in again.</div>
         <div class="acts"><button class="btn" id="gWatch">Open Rejected traffic for this account</button></div>`;
@@ -3629,6 +3637,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     window.scrollTo(0, 0);
   });
   // ---- requests
+  // an apply's answer names the requests it withdrew for being past the approval limit (none unless a limit is set)
+  function withdrawn(res) { return res.expired?.length ? ` Request(s) ${res.expired.map((i) => "#" + i).join(", ")} were past the approval limit: withdrawn, not applied. Propose them again.` : ""; }
   async function loadRequests() {
     if (!S) await loadState();
     const rows = await api(`/api/requests?status=${encodeURIComponent($("rStatus").value)}`);
@@ -3660,6 +3670,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <span>${esc(r.account)} · ${esc(r.region)}</span><span class="muted small">proposed by ${who(r.proposer)} at ${esc(when(r.at))}</span>${r.ticket ? `<code>${esc(r.ticket)}</code>` : ""}${r.status === "pending" && mine ? `<button class="btn danger sm" style="margin-left:auto" data-dec="cancel|${r.id}" title="Withdraw your request: nothing in AWS changes, and the audit trail records it">Cancel request</button>` : ""}</div>
         <div>${esc(r.reason)}</div><ul>${changes}</ul>
         ${r.decided_by ? `<div class="muted small">${esc(r.status === "cancelled" ? "withdrawn" : r.status === "rejected" ? "rejected" : "approved")} by ${who(r.decided_by)} at ${esc(when(r.decided_at))}${r.note ? `: ${esc(r.note)}` : ""}${r.applied_at ? ` · applied ${esc(when(r.applied_at))}` : ""}</div>` : ""}
+        ${r.expires_at != null ? `<div class="muted small">${new Date(r.expires_at) > new Date() ? `The approval lasts until ${esc(when(r.expires_at))}; after that the request is withdrawn and must be proposed again.` : "Past the approval limit: the next read or apply withdraws it (unless AWS already holds part of it)."}</div>` : ""}
         <div class="tools">${buttons}</div></div>`;
     }).join("") || '<p class="muted">No change requests here.</p>';
     pagerAfter($("requestList"), rqp.bar);
@@ -3693,7 +3704,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       if (!confirmInline(b)) return;
       const [account, region] = b.dataset.applyreq.split("|");
       const res = await api("/api/apply", {account, region, strategy: $("gStrategy").value});
-      flash(`${res.done} change(s) made in AWS${res.failed.length ? `, ${res.failed.length} failed` : ""}.`, res.failed.length > 0);
+      flash(`${res.done} change(s) made in AWS${res.failed.length ? `, ${res.failed.length} failed` : ""}.${withdrawn(res)}`, res.failed.length > 0);
       await loadState(); await loadRequests();
     }));
   }
