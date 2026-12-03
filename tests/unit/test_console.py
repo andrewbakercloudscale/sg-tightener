@@ -660,7 +660,7 @@ def test_change_request_has_a_cancel_button_at_the_top_for_its_proposer():
     head = page[page.index("proposed by ${who(r.proposer)}"):]
     head = head[:head.index("<ul>${changes}</ul>")]
     assert 'data-dec="cancel|${r.id}"' in head and ">Cancel request</button>" in head
-    assert "Show all ${r.changes.length.toLocaleString()} changes" in page
+    assert "Show all ${r.changes.length.toLocaleString(LOC)} changes" in page
     assert 'confirmInline(b, `Press again to cancel #${id}`)' in page
 
 

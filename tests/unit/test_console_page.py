@@ -53,7 +53,7 @@ def _js(names: list[str], calls: list[str], before: str = "") -> list:
     if not node:
         pytest.skip("node is not installed")
     lines = [re.search(rf"^  const {n} = .*;$", PAGE, re.M).group(0) for n in names]
-    js = before + "\n" + "\n".join(lines) + f"\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
+    js = 'const LOC = "en-GB";\n' + before + "\n" + "\n".join(lines) + f"\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
     r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
     return json.loads(r.stdout)
@@ -139,7 +139,7 @@ def test_a_whole_tab_pdf_carries_every_row_and_keeps_the_readers_place():
     if not node:
         pytest.skip("node is not installed")
     fn = _css_block("  function page(key, n, again) {")
-    js = ("const PAGE = 50, pageAt = {}, pageN = {}, redraw = {}; let printAll = false;\n" + fn + """
+    js = ("const LOC = 'en-GB', PAGE = 50, pageAt = {}, pageN = {}, redraw = {}; let printAll = false;\n" + fn + """
       const out = [];
       page("k", 120, null); pageAt.k = 1;
       out.push(page("k", 120, null));           // on screen: the second fifty
@@ -200,3 +200,15 @@ def test_a_tab_pdf_prints_what_the_filter_row_would_have_hidden():
     rule = "#requestList .card > .tools:first-child { display: flex !important; }"
     assert rule in _css_block("@media print {\n    /* every PDF"), "a printed request loses its number, status, account and proposer"
     assert 'id="rTwo" data-setting' in PAGE and "input:not([data-setting])" in PAGE, "Two-person approval is a setting, not a filter"
+
+
+def test_counts_print_in_one_locale_and_a_risk_level_has_one_pill():
+    """A browser set to German printed 1.234 and one set to South African English 1 234, in the same PDF pack as the review page's 1,234."""
+    bare = [m.start() for m in re.finditer(r"\.toLocaleString\(\)", PAGE)]
+    assert all("new Date(" in PAGE[max(0, at - 60):at] for at in bare), "a count is printed in the browser's locale: use toLocaleString(LOC)"
+    assert len(bare) == 3 and PAGE.count('const LOC = "en-GB";') == 1 and PAGE.count(".toLocaleString(LOC)") > 150
+    assert PAGE.count("const ymd = ") == 1
+    assert PAGE.count('["low", "medium", "high", "critical"]') == 1, "a level's pill is built by hand again: use lvlPill"
+    got = _js(["lvlPill"], ["lvlPill(3)", "lvlPill(0)"], before='const LCOL = ["var(--sev-low)", "m", "h", "var(--sev-critical)"], LNAME = ["low", "medium", "high", "critical"];')
+    assert got == ['<span class="pill" style="--p:var(--sev-critical)">critical</span>', '<span class="pill" style="--p:var(--sev-low)">low</span>']
+    assert ":root { --sev-low: var(--good); --sev-medium: var(--warn); --sev-high: var(--high); --sev-critical: var(--bad); }" in PAGE

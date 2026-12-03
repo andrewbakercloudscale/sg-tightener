@@ -51,6 +51,7 @@ h2 { font-size: 19px; margin: 0 0 6px; }
 h3 { font-size: 15px; margin: 18px 0 6px; }
 .lede { color: var(--ink-2); margin: 0 0 14px; max-width: 90ch; }
 /* the plain-language introduction above every table and chart: what you are looking at, why it matters, what to do */
+:root { --sev-low: var(--good); --sev-medium: var(--warn); --sev-high: var(--high); --sev-critical: var(--bad); }
 .intro { margin: 4px 0 12px; padding: 10px 14px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0;
   background: color-mix(in srgb, var(--accent) 6%, var(--surface)); color: var(--ink); font-size: 13.5px; line-height: 1.45; max-width: 120ch; }
 .intro p { margin: 0 0 5px; } .intro p:last-child { margin-bottom: 0; }
@@ -1392,6 +1393,9 @@ section.nodata .card:not(.empty-state) { display: none; }
 <script nonce="{{NONCE}}">
 (() => {
   "use strict";
+  // Counts print the same on every computer and in every PDF, and the same as the review page: 1,234, never 1.234 or 1 234.
+  const LOC = "en-GB";
+  const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
   // a poll's next look, held while this tab is in the background and taken when it is shown again: a tab left
   // open behind others asked the console for megabytes every few seconds for nothing
   function later(fn, ms) {
@@ -1451,7 +1455,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const last = Math.max(0, Math.ceil(n / PAGE) - 1), p = Math.max(0, Math.min(pageAt[key] || 0, last));
     pageAt[key] = p;
     const a = p * PAGE, b = Math.min(n, a + PAGE);
-    const bar = n > PAGE ? `<div class="pager" data-pager="${key}"><button class="btn sm" data-pg="-1"${p ? "" : " disabled"}>‹ Previous</button><span>${(a + 1).toLocaleString()}–${b.toLocaleString()} of ${n.toLocaleString()}</span><button class="btn sm" data-pg="1"${p < last ? "" : " disabled"}>Next ›</button></div>` : "";
+    const bar = n > PAGE ? `<div class="pager" data-pager="${key}"><button class="btn sm" data-pg="-1"${p ? "" : " disabled"}>‹ Previous</button><span>${(a + 1).toLocaleString(LOC)}–${b.toLocaleString(LOC)} of ${n.toLocaleString(LOC)}</span><button class="btn sm" data-pg="1"${p < last ? "" : " disabled"}>Next ›</button></div>` : "";
     return {a, b, bar};
   }
   function pagerAfter(el, bar) {
@@ -1654,16 +1658,16 @@ section.nodata .card:not(.empty-state) { display: none; }
     const isEmpty = (r) => !r.groups && !r.rules && !r.assets && !r.pending;
     const nEmpty = allRegions.filter(isEmpty).length;
     const regions = showEmptyRegions ? allRegions : allRegions.filter((r) => !isEmpty(r));
-    const nf = (n) => typeof n === "number" ? n.toLocaleString() : n;
+    const nf = (n) => typeof n === "number" ? n.toLocaleString(LOC) : n;
     $("oSay").textContent = overviewLine({accounts: S.accounts.length, outside: sum("pending"), requests: S.pending_requests, auditOk: S.verify.ok});
     $("oSay").hidden = false;
     $("stats").innerHTML = [
-      [new Set(allRegions.filter((r) => !isEmpty(r)).map((r) => r.account)).size, `accounts with groups in use, of ${S.accounts.length.toLocaleString()}`, "--accent"], [sum("groups"), "security groups in use", "--kind-dc"], [sum("rules"), "rules", "--kind-cdn"],
+      [new Set(allRegions.filter((r) => !isEmpty(r)).map((r) => r.account)).size, `accounts with groups in use, of ${S.accounts.length.toLocaleString(LOC)}`, "--accent"], [sum("groups"), "security groups in use", "--kind-dc"], [sum("rules"), "rules", "--kind-cdn"],
       [sum("pending"), "rules changed in AWS outside this tool: open the region to keep or revert", sum("pending") ? "--warn" : "--good"], [S.pending_requests, "requests waiting for approval", S.pending_requests ? "--warn" : "--good"],
-      [S.verify.ok ? `${S.verify.entries.toLocaleString()} ✓` : "BROKEN", S.verify.ok ? "audit entries, chain intact" : S.verify.why, S.verify.ok ? "--good" : "--bad"],
+      [S.verify.ok ? `${S.verify.entries.toLocaleString(LOC)} ✓` : "BROKEN", S.verify.ok ? "audit entries, chain intact" : S.verify.why, S.verify.ok ? "--good" : "--bad"],
     ].map(([n, l, c]) => `<div class="card stat mtile" style="--c:var(${c})"><b>${esc(nf(n))}</b><span>${esc(l)}</span></div>`).join("");
     $("regionsEmpty").hidden = !nEmpty;
-    $("regionsEmpty").innerHTML = nEmpty ? `${nEmpty.toLocaleString()} region${nEmpty === 1 ? "" : "s"} with no security group in use ${showEmptyRegions ? "shown" : "hidden"} (nothing there is attached to a network interface). <button class="btn sm quiet" id="regionsEmptyBtn">${showEmptyRegions ? "Hide them" : "Show them"}</button>` : "";
+    $("regionsEmpty").innerHTML = nEmpty ? `${nEmpty.toLocaleString(LOC)} region${nEmpty === 1 ? "" : "s"} with no security group in use ${showEmptyRegions ? "shown" : "hidden"} (nothing there is attached to a network interface). <button class="btn sm quiet" id="regionsEmptyBtn">${showEmptyRegions ? "Hide them" : "Show them"}</button>` : "";
     if (nEmpty) $("regionsEmptyBtn").addEventListener("click", () => { showEmptyRegions = !showEmptyRegions; loadState().catch((e) => flash(e.message, true)); });
     const rp = page("regions", regions.length, loadState);
     $("regions").innerHTML = regions.map((r, i) => `<tr><td>${esc(r.name || r.account)}<div class="muted small"><code>${esc(r.account)}</code></div></td>
@@ -1735,7 +1739,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (b === "ou") drawOu(); else drawAccounts();
   }
   // What the Overview says first: is anything waiting on the reader. Counts come from /api/state.
-  const overviewLine = ({accounts, outside, requests, auditOk}) => { const n = (v, one, many) => `${Number(v).toLocaleString()} ${v === 1 ? one : many}`, need = [!auditOk && "the audit record is broken", requests && `${n(requests, "change request is", "change requests are")} waiting for approval`, outside && `${n(outside, "rule was", "rules were")} changed in AWS outside this tool`].filter(Boolean); return !accounts ? "No account has been read yet. Sign in below and read your accounts." : need.length ? `${need.length === 1 ? "One thing needs" : `${need.length} things need`} you: ${need.join(", and ")}.` : `Nothing is waiting on you. ${n(accounts, "account", "accounts")} in the database, and the audit record is intact.`; };
+  const overviewLine = ({accounts, outside, requests, auditOk}) => { const n = (v, one, many) => `${Number(v).toLocaleString(LOC)} ${v === 1 ? one : many}`, need = [!auditOk && "the audit record is broken", requests && `${n(requests, "change request is", "change requests are")} waiting for approval`, outside && `${n(outside, "rule was", "rules were")} changed in AWS outside this tool`].filter(Boolean); return !accounts ? "No account has been read yet. Sign in below and read your accounts." : need.length ? `${need.length === 1 ? "One thing needs" : `${need.length} things need`} you: ${need.join(", and ")}.` : `Nothing is waiting on you. ${n(accounts, "account", "accounts")} in the database, and the audit record is intact.`; };
   // The sign-in card folds to one line when nobody needs it: accounts are already in the database, nobody is signed
   // in and no sign-in is under way. The reader's own choice, once made, wins until the page is reloaded.
   let ssoFoldChoice = null;
@@ -2124,7 +2128,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const mo = (n) => n == null ? "spend not known" : `${money(n)} a month`;
     const own = [...owners.values()].sort((x, y) => (y.spend || 0) - (x.spend || 0) || y.n - x.n || x.v.localeCompare(y.v)).map((x) => ({...x, label: x.v, sub: `${mo(x.spend)} · ${x.tag} · ${x.n} account${x.n === 1 ? "" : "s"}`}));
     const acc = [...A].filter((a) => hit(`${a.name} ${a.account}`)).sort((x, y) => (y.spend || 0) - (x.spend || 0) || points(y) - points(x))
-      .map((a) => ({k: "account", v: a.account, label: a.name || a.account, sub: `${mo(a.spend)} · ${points(a).toLocaleString()} pts · ${a.account}`}));
+      .map((a) => ({k: "account", v: a.account, label: a.name || a.account, sub: `${mo(a.spend)} · ${points(a).toLocaleString(LOC)} pts · ${a.account}`}));
     return {acc, own};
   }
   // One search box fills two dropdowns: the matching accounts, and the matching owners; choosing from either
@@ -2132,9 +2136,9 @@ section.nodata .card:not(.empty-state) { display: none; }
   function drawAList() {
     const q = $("acQ").value.toLowerCase().trim(), {acc, own} = aItems(q);
     const lim = 500;
-    $("acAcct").innerHTML = `<option value="">${acc.length ? `${acc.length.toLocaleString()} account${acc.length === 1 ? "" : "s"}${q ? " match" : ""}: choose one…` : "No account matches"}</option>`
+    $("acAcct").innerHTML = `<option value="">${acc.length ? `${acc.length.toLocaleString(LOC)} account${acc.length === 1 ? "" : "s"}${q ? " match" : ""}: choose one…` : "No account matches"}</option>`
       + acc.slice(0, lim).map((x) => `<option value="${esc(x.v)}">${esc(x.label)} · ${esc(x.sub)}</option>`).join("");
-    $("acOwner").innerHTML = `<option value="">${own.length ? `${own.length.toLocaleString()} owner${own.length === 1 ? "" : "s"}${q ? " match" : ""}: choose one…` : "No owner matches"}</option>`
+    $("acOwner").innerHTML = `<option value="">${own.length ? `${own.length.toLocaleString(LOC)} owner${own.length === 1 ? "" : "s"}${q ? " match" : ""}: choose one…` : "No owner matches"}</option>`
       + own.slice(0, lim).map((x, i) => `<option value="${i}">${esc(x.label)} · ${esc(x.sub)}</option>`).join("");
     $("acOwner")._own = own;
     if (AV.pick?.k === "account") { $("acAcct").value = AV.pick.v; $("acOwner").value = ""; }
@@ -2177,8 +2181,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     const allowed = x.allowed || cidrSize(x.source);
     if (x.status === "unused") return `no traffic that fits it was seen${x.days ? ` in ${x.days} days` : ""}: removing it cuts ${big(allowed || x.never || 0)} addresses`;
     if (x.here == null) return `${big(x.never || 0)} of the ${big(allowed)} addresses it allows were never seen: keep the ones seen`;
-    const keep = x.suggest_n ? `keep ${x.suggest_n.toLocaleString()} range${x.suggest_n === 1 ? "" : "s"} covering ${big(x.suggest_size || 0)} address${x.suggest_size === 1 ? "" : "es"}` : `keep those ${x.here.toLocaleString()}`;
-    return `${x.here.toLocaleString()} source address${x.here === 1 ? "" : "es"} seen (${big(x.flows || 0)} flows) of ${big(allowed)} allowed: ${keep}, cut ${big(x.never || 0)}`;
+    const keep = x.suggest_n ? `keep ${x.suggest_n.toLocaleString(LOC)} range${x.suggest_n === 1 ? "" : "s"} covering ${big(x.suggest_size || 0)} address${x.suggest_size === 1 ? "" : "es"}` : `keep those ${x.here.toLocaleString(LOC)}`;
+    return `${x.here.toLocaleString(LOC)} source address${x.here === 1 ? "" : "es"} seen (${big(x.flows || 0)} flows) of ${big(allowed)} allowed: ${keep}, cut ${big(x.never || 0)}`;
   }
   // "16.8M (100%)": never-seen addresses and their share of what the rule allows
   const cidrSize = (c) => { const m = /^\d+\.\d+\.\d+\.\d+\/(\d+)$/.exec(c || ""); return m ? 2 ** (32 - +m[1]) : 0; };
@@ -2277,9 +2281,9 @@ section.nodata .card:not(.empty-state) { display: none; }
       todo: "Press <b>View fixes</b>: it lists every too-wide rule with the servers that use it and what it should be, for the account's engineers to change. Start with internet rules, and rules on databases. Nothing to do if it says no outbound rule reaches outside the account.",
       terms: [["Too wide", "The rule allows every kind of traffic, a range of ports rather than one, or more addresses than one destination needs."], ["Interfaces", "Network connections on servers, databases or load balancers that carry the rule."]]})}`;
     if (!e || e.error || e.by == null) return head + `<p class="small muted">${e?.error ? esc(e.error) : "Not worked out yet for this account."}</p>`;
-    const tiles = Object.entries(OCLS).map(([k, [n, c]]) => { const b = e.by[k] || {rules: 0, wide: 0, groups: 0}; return `<div><span class="muted small">${esc(n)}</span><b style="color:${b.wide ? c : ""}">${b.wide.toLocaleString()} rules too wide</b><span class="muted small">of ${b.rules.toLocaleString()} outbound rule(s) on ${b.groups} group(s)${b.allow_all ? ` · ${b.allow_all} the allow-all default` : ""}</span></div>`; }).join("");
+    const tiles = Object.entries(OCLS).map(([k, [n, c]]) => { const b = e.by[k] || {rules: 0, wide: 0, groups: 0}; return `<div><span class="muted small">${esc(n)}</span><b style="color:${b.wide ? c : ""}">${b.wide.toLocaleString(LOC)} rules too wide</b><span class="muted small">of ${b.rules.toLocaleString(LOC)} outbound rule(s) on ${b.groups} group(s)${b.allow_all ? ` · ${b.allow_all} the allow-all default` : ""}</span></div>`; }).join("");
     const rows = e.rules || [];
-    return head + `<div class="facts">${tiles}</div>${rows.length ? `<div class="scroll"><table class="small"><thead><tr><th>Reaches</th><th>Group</th><th>Ports</th><th>Destination</th><th class="num">Interfaces</th><th>Why too wide</th></tr></thead><tbody>${rows.map((r) => { const g = nOf("o:" + r.cls); return oRow(r, null, g.n ? [nxRow(g.n, g.sev), nxBadge(g.n, g.sev)] : ""); }).join("")}</tbody></table></div>${e.total > rows.length ? `<p class="muted small">The ${rows.length} riskiest of ${e.total.toLocaleString()}: View fixes lists them all, with what each should be.</p>` : ""}` : '<p class="small" style="color:var(--good)">No outbound rule reaches outside the account.</p>'}${e.unattached ? `<p class="muted small">${e.unattached} more outbound rule(s) on groups no interface uses: not counted.</p>` : ""}`;
+    return head + `<div class="facts">${tiles}</div>${rows.length ? `<div class="scroll"><table class="small"><thead><tr><th>Reaches</th><th>Group</th><th>Ports</th><th>Destination</th><th class="num">Interfaces</th><th>Why too wide</th></tr></thead><tbody>${rows.map((r) => { const g = nOf("o:" + r.cls); return oRow(r, null, g.n ? [nxRow(g.n, g.sev), nxBadge(g.n, g.sev)] : ""); }).join("")}</tbody></table></div>${e.total > rows.length ? `<p class="muted small">The ${rows.length} riskiest of ${e.total.toLocaleString(LOC)}: View fixes lists them all, with what each should be.</p>` : ""}` : '<p class="small" style="color:var(--good)">No outbound rule reaches outside the account.</p>'}${e.unattached ? `<p class="muted small">${e.unattached} more outbound rule(s) on groups no interface uses: not counted.</p>` : ""}`;
   }
   // An account filter like Rejected traffic's: type a name or number, pick from the list (busiest first);
   // empty is every account. Returns {get, set}.
@@ -2292,9 +2296,9 @@ section.nodata .card:not(.empty-state) { display: none; }
       const t = q.value.toLowerCase().trim(), c = label(cur).toLowerCase(), all = items();
       const hit = (t && t !== c ? all.filter((a) => (a.name + " " + a.id).toLowerCase().includes(t)) : all).sort((x, y) => y.n - x.n || x.name.localeCompare(y.name));
       at = hit.length && t && t !== c ? 0 : -1;
-      list.innerHTML = `<div class="co" role="option" data-v=""><span>Every account</span><span class="n">${all.length.toLocaleString()}</span></div>`
+      list.innerHTML = `<div class="co" role="option" data-v=""><span>Every account</span><span class="n">${all.length.toLocaleString(LOC)}</span></div>`
         + (hit.length ? `<div class="cg">${t && t !== c ? `${hit.length} matching` : `Accounts, most ${unit} first`}</div>` : `<div class="cg">No account matches "${esc(t)}"</div>`)
-        + hit.slice(0, 200).map((a, j) => `<div class="co${j === at ? " act" : ""}" role="option" data-v="${esc(a.id)}"><span>${esc(a.name || a.id)} <span class="muted small">${esc(a.id)}</span></span><span class="n">${a.n.toLocaleString()} ${esc(unit)}</span></div>`).join("");
+        + hit.slice(0, 200).map((a, j) => `<div class="co${j === at ? " act" : ""}" role="option" data-v="${esc(a.id)}"><span>${esc(a.name || a.id)} <span class="muted small">${esc(a.id)}</span></span><span class="n">${a.n.toLocaleString(LOC)} ${esc(unit)}</span></div>`).join("");
       list.hidden = false; q.setAttribute("aria-expanded", "true");
     }
     const close = () => { if (list.hidden) return; list.hidden = true; q.setAttribute("aria-expanded", "false"); sync(); };
@@ -2335,8 +2339,8 @@ section.nodata .card:not(.empty-state) { display: none; }
       for (const [w, n] of Object.entries(b.why || {})) tot[k].why[w] = (tot[k].why[w] || 0) + n;
     }
     const whyText = (t) => [["all", "allow all traffic"], ["ports", "open a range of ports"], ["addresses", "reach more addresses than one destination needs"], ["accounts", "reach several accounts"]]
-      .filter(([w]) => t.why[w]).map(([w, n]) => `${t.why[w].toLocaleString()} ${n}`).join(" · ");
-    $("oFacts").innerHTML = Object.entries(OCLS).map(([k, [n, c]]) => `<div title="A rule is too wide when it allows every protocol, a range of ports, or more addresses than one destination needs"><span class="muted small">${esc(n)}</span><b style="color:${tot[k].wide ? c : ""}">${tot[k].wide.toLocaleString()} rules too wide</b><span class="muted small">of ${tot[k].rules.toLocaleString()} outbound security group rules · ${tot[k].accts} account(s)</span>${whyText(tot[k]) ? `<span class="muted small">${esc(whyText(tot[k]))}</span>` : ""}${tot[k].allow_all ? `<span class="muted small">${tot[k].allow_all.toLocaleString()} of them the allow-all rule AWS puts on every new group</span>` : ""}</div>`).join("");
+      .filter(([w]) => t.why[w]).map(([w, n]) => `${t.why[w].toLocaleString(LOC)} ${n}`).join(" · ");
+    $("oFacts").innerHTML = Object.entries(OCLS).map(([k, [n, c]]) => `<div title="A rule is too wide when it allows every protocol, a range of ports, or more addresses than one destination needs"><span class="muted small">${esc(n)}</span><b style="color:${tot[k].wide ? c : ""}">${tot[k].wide.toLocaleString(LOC)} rules too wide</b><span class="muted small">of ${tot[k].rules.toLocaleString(LOC)} outbound security group rules · ${tot[k].accts} account(s)</span>${whyText(tot[k]) ? `<span class="muted small">${esc(whyText(tot[k]))}</span>` : ""}${tot[k].allow_all ? `<span class="muted small">${tot[k].allow_all.toLocaleString(LOC)} of them the allow-all rule AWS puts on every new group</span>` : ""}</div>`).join("");
     const w = (a, k) => a.egress.by[k]?.wide || 0;
     const accts = [...A].sort((x, y) => w(y, "internet") - w(x, "internet") || w(y, "saas") - w(x, "saas") || w(y, "datacentre") - w(x, "datacentre") || w(y, "account") - w(x, "account"));
     const cell = (a, k) => { const b = a.egress.by[k] || {rules: 0, wide: 0}; return `<td class="num" title="${b.wide} of this account's ${b.rules} outbound security group rule(s) to ${esc(OCLS[k][0])} are too wide${b.allow_all ? ` (${b.allow_all} the allow-all default)` : ""}"><b style="color:${b.wide ? OCLS[k][1] : "var(--muted)"}">${b.wide}</b> <span class="muted">of ${b.rules} rules</span></td>`; };
@@ -2347,7 +2351,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       && (!q || `${r.gname} ${r.group} ${r.dest} ${r.name} ${r.ports} ${r.region}`.toLowerCase().includes(q)));
     const rank = {internet: 0, saas: 1, datacentre: 2, account: 3}, sv = {high: 0, medium: 1, low: 2};
     rows.sort((x, y) => rank[x.r.cls] - rank[y.r.cls] || sv[x.r.sev] - sv[y.r.sev] || (y.r.db - x.r.db) || y.r.enis - x.r.enis);
-    $("obN").textContent = `${rows.length.toLocaleString()} shown${pickA ? "" : ` in ${A.length} accounts`}${dflt ? "" : " (default all-traffic rules hidden)"}; up to 20 per account`;
+    $("obN").textContent = `${rows.length.toLocaleString(LOC)} shown${pickA ? "" : ` in ${A.length} accounts`}${dflt ? "" : " (default all-traffic rules hidden)"}; up to 20 per account`;
     const rp = page("outR", rows.length, drawOutbound);
     $("oRows").innerHTML = rows.slice(rp.a, rp.b).map(({r, a}) => oRow(r, a)).join("") || '<tr><td colspan="7" class="muted">Nothing matches.</td></tr>';
     pagerAfter($("oRows"), rp.bar);
@@ -2366,16 +2370,16 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (!rs || !rs.read) return head + `<p class="small muted">${rs?.slices ? "Not counted yet: the flow logs read so far were read before resets were counted, or their format has no <code>tcp-flags</code>. The next read (Read more data above) counts them." : "No flow logs read in this window."}</p>${lbmHtml()}`;
     const ts = rs.bins, rows = ts.map((_, i) => ({in: rs.series.in[i] || 0, out: rs.series.out[i] || 0}));
     const chart = svgLines(ts, rows, ["in", "out"], {in: "var(--bad)", out: "var(--warn)"}, {in: "Reset by the source", out: "Reset by your side"}, 180, null, "Connections reset");
-    const lbs = rs.lbs.length ? `<div class="scroll"><table class="small"><thead><tr><th>Load balancer</th><th class="num">Reset by the source</th><th class="num">Reset by it</th><th class="num">Sources</th></tr></thead><tbody>${rs.lbs.map((l) => `<tr><td>${esc(l.name)} <span class="pill" style="--p:var(--accent)">${l.type === "net" ? "network" : l.type === "app" ? "application" : esc(l.type)}</span>${l.public ? ' <span class="pill" style="--p:var(--warn)">internet-facing</span>' : ""}<div class="muted">${esc(l.region)} · ${esc(l.vpc)}</div></td><td class="num">${big(l.in)}</td><td class="num">${big(l.out)}</td><td class="num">${l.srcs.toLocaleString()}</td></tr>`).join("")}</tbody></table></div>` : "";
+    const lbs = rs.lbs.length ? `<div class="scroll"><table class="small"><thead><tr><th>Load balancer</th><th class="num">Reset by the source</th><th class="num">Reset by it</th><th class="num">Sources</th></tr></thead><tbody>${rs.lbs.map((l) => `<tr><td>${esc(l.name)} <span class="pill" style="--p:var(--accent)">${l.type === "net" ? "network" : l.type === "app" ? "application" : esc(l.type)}</span>${l.public ? ' <span class="pill" style="--p:var(--warn)">internet-facing</span>' : ""}<div class="muted">${esc(l.region)} · ${esc(l.vpc)}</div></td><td class="num">${big(l.in)}</td><td class="num">${big(l.out)}</td><td class="num">${l.srcs.toLocaleString(LOC)}</td></tr>`).join("")}</tbody></table></div>` : "";
     const src = rs.sources.length ? `<div class="scroll"><table class="small"><thead><tr><th>Source</th><th>Who</th><th>Where</th><th class="num">Resets (source · your side)</th><th class="num">Share of its connections</th><th>Last seen</th><th>What to do</th></tr></thead><tbody>${rs.sources.map((x) => { const [rc, rb] = rowOf("x:" + x.src); return `<tr${rc}><td>${rb}<code>${esc(x.src)}</code>${x.cc ? ` <span class="muted">${esc(x.cc)}</span>` : ""}</td>
       <td>${esc(x.name && x.name !== x.src ? x.name : "unknown")}${x.type && x.type !== x.cat ? ` <span class="pill" style="--p:${["scanner", "anon", "threat"].includes(x.type) ? "var(--bad)" : "var(--muted)"}">${esc(x.type)}</span>` : ""}</td>
       <td>${x.lbs.length ? esc(x.lbs.map((l) => l.split("/")[1] || l).join(", ")) : esc(x.kind || x.eni)}${x.port != null ? ` <code>${esc(x.proto === "6" ? "tcp" : x.proto === "17" ? "udp" : x.proto)} ${x.port}</code>` : ""}<div class="muted">${esc(x.region)} · ${x.subnets.length} subnet(s)</div></td>
       <td class="num"><b>${big(x.resets)}</b><div class="muted">${big(x.in)} · ${big(x.out)}</div></td>
       <td class="num">${x.share == null ? '<span class="muted">not known</span>' : `<b style="color:${x.share >= 0.5 ? "var(--bad)" : ""}">${Math.round(x.share * 100)}%</b>`}<div class="muted">${big(x.flows)} connections</div></td>
       <td>${esc(when(x.last))}</td>
-      <td><span class="pill" style="--p:${ACTCOL[x.action]}">${esc(x.action)}</span> <span class="muted">${esc(x.why)}</span><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" type="button" data-rdetail="${esc(JSON.stringify({a: a.account, s: x.src}))}">View details</button>${blockBtn(a, x)}</div></td></tr>`; }).join("")}</tbody></table></div>${rs.total.sources > rs.sources.length ? `<p class="muted small">The ${rs.sources.length} that matter most of ${rs.total.sources.toLocaleString()} sources reset.</p>` : ""}` : '<p class="small" style="color:var(--good)">No internet source and nothing at a load balancer was reset.</p>';
-    const cov = rs.read < rs.slices ? ` Counted in ${rs.read.toLocaleString()} of ${rs.slices.toLocaleString()} slices read: read again to count the rest.` : "";
-    return head + `<p class="small" style="margin:0 0 6px">${big(rs.total.in)} reset by sources and ${big(rs.total.out)} by your side, from ${rs.total.sources.toLocaleString()} source(s)${rs.block ? `; <b style="color:var(--bad)">${rs.block} to block</b>` : ""}.${cov}</p>${chart}${lbs}${src}${lbmHtml()}`;
+      <td><span class="pill" style="--p:${ACTCOL[x.action]}">${esc(x.action)}</span> <span class="muted">${esc(x.why)}</span><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" type="button" data-rdetail="${esc(JSON.stringify({a: a.account, s: x.src}))}">View details</button>${blockBtn(a, x)}</div></td></tr>`; }).join("")}</tbody></table></div>${rs.total.sources > rs.sources.length ? `<p class="muted small">The ${rs.sources.length} that matter most of ${rs.total.sources.toLocaleString(LOC)} sources reset.</p>` : ""}` : '<p class="small" style="color:var(--good)">No internet source and nothing at a load balancer was reset.</p>';
+    const cov = rs.read < rs.slices ? ` Counted in ${rs.read.toLocaleString(LOC)} of ${rs.slices.toLocaleString(LOC)} slices read: read again to count the rest.` : "";
+    return head + `<p class="small" style="margin:0 0 6px">${big(rs.total.in)} reset by sources and ${big(rs.total.out)} by your side, from ${rs.total.sources.toLocaleString(LOC)} source(s)${rs.block ? `; <b style="color:var(--bad)">${rs.block} to block</b>` : ""}.${cov}</p>${chart}${lbs}${src}${lbmHtml()}`;
   }
   const lbmHtml = () => `<div class="acts" style="margin:8px 0 0;align-items:center"><button class="btn sm" type="button" id="avLbm">Load balancer reset counts (CloudWatch, 7 days)</button>${helpBtn("lbmHelp")}<span class="small muted" id="avLbmNote"></span></div>
       <p class="small muted" id="lbmHelp" hidden style="margin:4px 0 0">Reads each load balancer's own counts from CloudWatch, hourly for the last 7 days (free within normal use, nothing read until pressed). <b>Network</b> load balancers: resets sent by clients, by the load balancer itself and by its targets. <b>Application</b> load balancers: connections rejected (at its connection limit), failed TLS handshakes and its own 5xx errors. CloudWatch says how many and when but not who: the table above (from the flow logs) says which sources to block.</p><div id="avLbmBody"></div>`;
@@ -2415,12 +2419,12 @@ section.nodata .card:not(.empty-state) { display: none; }
         why: "This is the page to go through with the account's owner. It says how this account compares with the rest and lists, in order, what to fix.",
         todo: "Read the boxes, then work through <b>Your next 5</b> below. If <b>Flow logs</b> is under 100%, press <b>Read more data</b> first so the figures cover the whole month: a rule can look unused only because its traffic was not read. The account is in <b>" + esc(a.mode || "surveillance") + "</b> mode: in surveillance it is only reported on; in enforce, approved changes can be applied.",
         terms: [["Risk points", "100 for each critical problem, 10 for each high, 1 for each medium. Open \"Where its risk points come from\" below for the breakdown."], ["Open to everyone (0.0.0.0/0)", "Rules any computer on the internet can use."], ["Never-seen addresses allowed", "Addresses its rules let in that never connected: unlocked doors nobody uses."], ["Rejected (24 h)", "Connections the rules refused in the last day: mostly the firewall working, but it shows who is knocking."]]})}
-      <div class="facts">${cell("Risk points", P.toLocaleString(), `rank ${r} of ${peers.length}: riskier than ${pctBelow(r, peers.length)}% of accounts`, P >= 100 ? "var(--bad)" : P >= 10 ? "var(--high)" : "")}
+      <div class="facts">${cell("Risk points", P.toLocaleString(LOC), `rank ${r} of ${peers.length}: riskier than ${pctBelow(r, peers.length)}% of accounts`, P >= 100 ? "var(--bad)" : P >= 10 ? "var(--high)" : "")}
         ${cell("Among the owner's", `${rMine} of ${mine.length}`, esc(owner))}
         ${cell("Critical · high", `${a.attention?.critical || 0} · ${a.attention?.high || 0}`, "findings in its review", a.attention?.critical ? "var(--bad)" : "")}
         ${cell("Open to everyone (0.0.0.0/0)", `${a.open || 0}`, `${a.open_risky || 0} on risky ports`, a.open_risky ? "var(--bad)" : "")}
         ${cell("Never-seen addresses allowed", big(a.over_now || 0), `${a.tighten || 0} rules to tighten, ${a.unused || 0} unused`)}
-        ${cell("Rejected (24 h)", ref.length.toLocaleString(), `${ref.filter((x) => x.scan).length} scanning · ${ref.filter((x) => x.internal).length} internal`)}
+        ${cell("Rejected (24 h)", ref.length.toLocaleString(LOC), `${ref.filter((x) => x.scan).length} scanning · ${ref.filter((x) => x.internal).length} internal`)}
         ${cell("Flow logs", `${Math.round((a.covered || 0) * 100)}%`, a.not_logged ? `${a.not_logged} interfaces not logged` : "of the month read")}</div>
       <div class="acts" style="margin:10px 0 0;align-items:center;flex-wrap:wrap"><label class="small">Read its flow logs for the last <select id="avDays">${[1, 7, 30, 90].map((d) => `<option value="${d}"${d === 30 ? " selected" : ""}>${d === 1 ? "24 hours" : d + " days"}</option>`).join("")}</select></label>
         <button class="btn primary sm" type="button" id="avRead">Read more data</button><button class="btn sm" type="button" id="avReadWhy" aria-expanded="false">Explain</button><span class="small" id="avReadNote"></span></div>
@@ -2431,15 +2435,15 @@ section.nodata .card:not(.empty-state) { display: none; }
         todo: "Work from number 1. <b>Fix this rule</b> or <b>Fix these now</b> shows the tighter rules and lets you propose them as a change request, which a second person approves before it is applied (when two-person approval is on). <b>Resolve rejected traffic</b> deals with refused connections; <b>Open review</b> opens the account's full review.",
         terms: [["Critical / high / medium", "Act now / act soon / tighten when you can."]],
         more: "The five things to do next, most urgent first. Rows in the tables below with the same number and colour are the ones to work on."})}${all.length ? nextList(next, all.slice(5)) : '<p class="small" style="color:var(--good)">Nothing urgent: keep reading its flow logs.</p>'}
-      ${dims.length ? `<details class="more-x"><summary>Where its ${P.toLocaleString()} risk points come from</summary><p class="muted small" style="margin:0 0 6px">Each kind of risk scores by its level: <b>critical 100</b>, <b>high 10</b>, <b>medium 1</b>, so one critical outweighs nine highs. The points add up to the account's ${P.toLocaleString()}.</p><table class="small"><thead><tr><th>Kind of risk</th><th>Now</th><th class="num">Points</th><th>What it counts</th></tr></thead><tbody>${dims.map((d) => `<tr><td><span class="pill" style="--p:${LCOL[d[2]]}">${["low", "medium", "high", "critical"][d[2]]}</span> ${esc(d[0])}</td><td>${d[1]}</td><td class="num"><b>${POINTS[d[2]].toLocaleString()}</b></td><td class="muted">${esc(d[3])}</td></tr>`).join("")}<tr><td colspan="2"><b>Total</b></td><td class="num"><b>${P.toLocaleString()}</b></td><td></td></tr></tbody></table></details>` : ""}
+      ${dims.length ? `<details class="more-x"><summary>Where its ${P.toLocaleString(LOC)} risk points come from</summary><p class="muted small" style="margin:0 0 6px">Each kind of risk scores by its level: <b>critical 100</b>, <b>high 10</b>, <b>medium 1</b>, so one critical outweighs nine highs. The points add up to the account's ${P.toLocaleString(LOC)}.</p><table class="small"><thead><tr><th>Kind of risk</th><th>Now</th><th class="num">Points</th><th>What it counts</th></tr></thead><tbody>${dims.map((d) => `<tr><td>${lvlPill(d[2])} ${esc(d[0])}</td><td>${d[1]}</td><td class="num"><b>${POINTS[d[2]].toLocaleString(LOC)}</b></td><td class="muted">${esc(d[3])}</td></tr>`).join("")}<tr><td colspan="2"><b>Total</b></td><td class="num"><b>${P.toLocaleString(LOC)}</b></td><td></td></tr></tbody></table></details>` : ""}
       ${ext.length ? `<h3>Rules that let in internet addresses</h3>${intro({
         what: "Up to 8 of this account's firewall rules that let in addresses on the public internet. One row per rule: the security group, the door (port), the addresses it lets in, how many outside computers actually used it, how many were turned away at the same door in the last day, and how many of the internet addresses it allows never connected.",
         why: "The internet is where attacks come from. A rule marked <b>everyone</b> lets any computer in the world knock on that door; one with ⚠ is on a door (remote login, database, Windows, containers) that attackers specifically look for.",
         todo: "Look first at rows marked <b>everyone</b> or ⚠, and at numbered rows (they are in <b>Your next 5</b>). If <b>Let in</b> is small and <b>Never seen</b> is large, the rule can be narrowed to the callers that were seen: use the matching item in Your next 5 to propose it. Nothing to do on rows where nearly everything allowed was used.",
         terms: [["Let in", "Outside computers the flow logs saw this rule accept."], ["Refused (24 h)", "Computers turned away at the same door in the last day: what the rule kept out."], ["Never seen", "Internet addresses the rule allows that never connected, and their share of all it allows."], ["Interfaces", "Network connections on servers and services that carry this rule."]],
         more: "Let in: the sources the flow logs saw this rule accept. Refused: sources turned away at the same interfaces and port in the last 24 hours (what the rule did not let in). Never seen: the internet addresses it allows that never connected, and their share of everything the rule allows."})}<div class="scroll"><table class="small"><thead><tr><th>Group</th><th>Ports</th><th>Source</th><th class="num">Let in</th><th class="num">Refused (24 h)</th><th class="num">Never seen</th><th class="num">Interfaces</th></tr></thead><tbody>${ext.map((x) => { const f = refusedAt(a.account, x); const [rc, rb] = rowOf("r:" + rKey(x)); return `<tr${rc}><td>${rb}${esc(x.group)}<div class="muted">${esc(x.region)}${x.desc ? " · " + esc(x.desc) : ""}</div></td><td><code>${esc(x.ports)}</code>${x.risky ? " ⚠" : ""}</td><td><code>${esc(x.source)}</code>${x.open ? ' <span class="pill" style="--p:var(--bad)">everyone</span>' : ""}</td>
-        <td class="num"><b style="color:${x.here ? "var(--good)" : "var(--muted)"}">${(x.here || 0).toLocaleString()}</b> source${x.here === 1 ? "" : "s"}<div class="muted">${x.last_used ? "last " + esc(when(x.last_used)) : "never used"}</div></td>
-        <td class="num"><b style="color:${f.srcs ? "var(--bad)" : "var(--muted)"}">${f.srcs.toLocaleString()}</b> source${f.srcs === 1 ? "" : "s"}<div class="muted">${f.flows.toLocaleString()} flows</div></td>
+        <td class="num"><b style="color:${x.here ? "var(--good)" : "var(--muted)"}">${(x.here || 0).toLocaleString(LOC)}</b> source${x.here === 1 ? "" : "s"}<div class="muted">${x.last_used ? "last " + esc(when(x.last_used)) : "never used"}</div></td>
+        <td class="num"><b style="color:${f.srcs ? "var(--bad)" : "var(--muted)"}">${f.srcs.toLocaleString(LOC)}</b> source${f.srcs === 1 ? "" : "s"}<div class="muted">${f.flows.toLocaleString(LOC)} flows</div></td>
         <td class="num">${neverPct(x.never_ext, x.allowed)}</td><td class="num">${x.enis}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
       ${top.length ? `<h3>Biggest rules to tighten</h3>${intro({
         what: "Up to 8 rules in this account that let in the most addresses that never once connected. One row per rule: the security group, the door (port), the addresses it allows, and how many of those never connected (with the share of the whole rule).",
@@ -2452,7 +2456,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         why: "From the internet this is normal background noise and shows the firewall working. But a computer marked <b>internal</b> is one of our own machines scanning its neighbours, which is a classic sign that it has been hacked and someone is looking for the next target.",
         todo: "Nothing to do for outside scanners that were refused. For any row marked <b>internal</b>, act now: ask the account's team what runs on that machine and isolate it if nothing there should scan. Use <b>Resolve rejected traffic</b> in Your next 5 for the details.",
         terms: [["Flows", "Connections recorded in the flow logs."]],
-        more: "Addresses that tried many ports or many of our IP addresses in the last day and were refused: the security groups stopped them. Nothing to fix unless the source is <b>internal</b> (one of our hosts scanning) or you expected it to get in."})}<div class="scroll"><table class="small"><thead><tr><th>Source</th><th class="num">Ports</th><th class="num">Addresses</th><th class="num">Flows</th><th>Verdict</th></tr></thead><tbody>${scans.map((x) => { const [rc, rb] = rowOf("s:" + x.src); return `<tr${rc}><td>${rb}<code>${esc(x.src)}</code> ${x.internal ? '<span class="pill" style="--p:var(--bad)">internal</span>' : ""}<div class="muted">${esc(x.name || "")}</div></td><td class="num">${x.ports || 1}</td><td class="num">${x.dsts || 1}</td><td class="num">${Number(x.flows).toLocaleString()}</td><td>${esc(x.title || x.verdict)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
+        more: "Addresses that tried many ports or many of our IP addresses in the last day and were refused: the security groups stopped them. Nothing to fix unless the source is <b>internal</b> (one of our hosts scanning) or you expected it to get in."})}<div class="scroll"><table class="small"><thead><tr><th>Source</th><th class="num">Ports</th><th class="num">Addresses</th><th class="num">Flows</th><th>Verdict</th></tr></thead><tbody>${scans.map((x) => { const [rc, rb] = rowOf("s:" + x.src); return `<tr${rc}><td>${rb}<code>${esc(x.src)}</code> ${x.internal ? '<span class="pill" style="--p:var(--bad)">internal</span>' : ""}<div class="muted">${esc(x.name || "")}</div></td><td class="num">${x.ports || 1}</td><td class="num">${x.dsts || 1}</td><td class="num">${Number(x.flows).toLocaleString(LOC)}</td><td>${esc(x.title || x.verdict)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
       ${outboundHtml(a, nOf)}
       ${resetsHtml(a, rowOf)}
       <div class="acts" style="margin-top:10px">${go.fix}${go.resolve}${go.review}</div></div>`;
@@ -2489,22 +2493,22 @@ section.nodata .card:not(.empty-state) { display: none; }
           why: "It shows how this person's estate compares with their peers, which is the fair way to start the conversation, and how much of the organisation's risk sits with them.",
           todo: "Read the boxes, then work through <b>Their next</b> list below. Use <b>Export PDF</b> at the top to send them a copy.",
           terms: [["Risk points", "100 for each critical problem, 10 for each high, 1 for each medium, added across their accounts."], ["Per account", "Their risk points divided by their number of accounts, so owners with many accounts are compared fairly."]]})}
-        <div class="facts"><div><span class="muted small">Risk points</span><b style="color:${me.pts >= 100 ? "var(--bad)" : ""}">${me.pts.toLocaleString()}</b><span class="muted small">rank ${r} of ${all.length} owners: riskier than ${pctBelow(r, all.length)}%</span></div>
-          <div><span class="muted small">Per account</span><b>${Math.round(avg).toLocaleString()}</b><span class="muted small">median owner ${Math.round(med).toLocaleString()}: ${avg > med ? "worse than most" : "better than most"}</span></div>
+        <div class="facts"><div><span class="muted small">Risk points</span><b style="color:${me.pts >= 100 ? "var(--bad)" : ""}">${me.pts.toLocaleString(LOC)}</b><span class="muted small">rank ${r} of ${all.length} owners: riskier than ${pctBelow(r, all.length)}%</span></div>
+          <div><span class="muted small">Per account</span><b>${Math.round(avg).toLocaleString(LOC)}</b><span class="muted small">median owner ${Math.round(med).toLocaleString(LOC)}: ${avg > med ? "worse than most" : "better than most"}</span></div>
           <div><span class="muted small">Critical findings</span><b>${me.crit}</b></div><div><span class="muted small">Open to internet, risky ports</span><b>${me.open}</b></div>
           <div><span class="muted small">Never-seen addresses allowed</span><b>${big(me.over)}</b></div></div>
         <div class="card-head" style="margin-top:14px"><h3 style="margin:0">Their next ${Math.min(N, oAll.length) || N}</h3><span class="tools" style="margin:0"><label class="small">Show <select id="oNextN" aria-label="How many next things to show">${[20, 50, 100, 200].map((n) => `<option value="${n}"${n === N ? " selected" : ""}>${n}</option>`).join("")}</select></label><button class="btn sm" type="button" data-ahelp="oNextHelp" aria-expanded="false">Explain</button></span></div>
         <p class="muted small" id="oNextHelp" hidden style="margin:0 0 4px">Every finding across their accounts, most urgent first (critical, then high, then medium; riskier accounts first within each). <b>Show</b> picks how many to list: 20, 50, 100 or 200. Each one is numbered; the <b>Next items</b> column in <i>Their accounts</i> below lists the numbers that sit in each account, so you can work account by account. <b>View account</b> opens the account with the details and the fix.</p>
         ${intro({
-          what: `The ${Math.min(N, oAll.length) || N} things to do next across all of ${esc(owner)}'s accounts, most urgent first${oAll.length > N ? `, of ${oAll.length.toLocaleString()} in all` : ""}, numbered. Each line names the account, what is wrong and what to do. <b>Show</b> picks how many to list.`,
+          what: `The ${Math.min(N, oAll.length) || N} things to do next across all of ${esc(owner)}'s accounts, most urgent first${oAll.length > N ? `, of ${oAll.length.toLocaleString(LOC)} in all` : ""}, numbered. Each line names the account, what is wrong and what to do. <b>Show</b> picks how many to list.`,
           why: "One person may own many accounts. This puts their work in one ordered list, so the most dangerous problems get fixed first whichever account they are in.",
           todo: "Work from number 1. Press <b>View account</b> to open that account, with the details and the button to fix it. The <b>Next items</b> column in <i>Their accounts</i> further down shows which numbers sit in each account, if you would rather go account by account.",
-          terms: [["Critical / high / medium", "Act now / act soon / tighten when you can."]]})}${oNext.length ? oList(oNext, true) + (oAll.length > N ? `<p class="muted small">${(oAll.length - N).toLocaleString()} more after these${N < 200 ? ": show more above" : ": open each account"}.</p>` : "") : '<p class="small" style="color:var(--good)">Nothing urgent across these accounts.</p>'}
+          terms: [["Critical / high / medium", "Act now / act soon / tighten when you can."]]})}${oNext.length ? oList(oNext, true) + (oAll.length > N ? `<p class="muted small">${(oAll.length - N).toLocaleString(LOC)} more after these${N < 200 ? ": show more above" : ": open each account"}.</p>` : "") : '<p class="small" style="color:var(--good)">Nothing urgent across these accounts.</p>'}
         <h3>Risk points: ${esc(owner)} against every other ${esc(tag || "owner")}</h3>${intro({
           what: `Each bar is one person named as <b>${esc(tag || "owner")}</b>, with the risk points of all their accounts added up, most first; the top ${peers.length} of ${all.length} are shown. <b>${esc(owner)}</b> is in bold with ◀: rank <b>${r}</b> of ${all.length}, riskier than ${pctBelow(r, all.length)}% of them.`,
           why: "A long bar can mean one very risky account or many moderately risky ones. Either way it shows where this person stands, in a way that is hard to argue with.",
           todo: "Nothing to do on the chart itself. Use it to agree priorities with the owner, then work through their list above.",
-          more: `Risk points: critical finding 100, high 10, medium 1, added across the accounts tagged to each ${esc(tag || "owner")}.`})}<table class="small"><thead><tr><th>${esc(tag || "Owner")}</th><th>Risk points, longest bar = most</th><th class="num">Points · accounts</th></tr></thead><tbody>${peers.map((x) => `<tr${x.o === owner ? ' style="font-weight:700"' : ""}><td style="width:30%">${esc(x.o)}${x.o === owner ? " ◀" : ""}</td><td style="width:50%"><div class="bar-track" style="margin:0"><div class="bar-fill" style="width:${(100 * x.pts / maxp).toFixed(1)}%;background:${x.o === owner ? "var(--accent)" : "var(--muted)"}"></div></div></td><td class="num">${x.pts.toLocaleString()} pts · ${x.n} acct</td></tr>`).join("")}${peers.some((x) => x.o === owner) ? "" : `<tr style="font-weight:700"><td>${esc(owner)} ◀</td><td></td><td class="num">${me.pts.toLocaleString()} pts · rank ${r}</td></tr>`}</tbody></table>
+          more: `Risk points: critical finding 100, high 10, medium 1, added across the accounts tagged to each ${esc(tag || "owner")}.`})}<table class="small"><thead><tr><th>${esc(tag || "Owner")}</th><th>Risk points, longest bar = most</th><th class="num">Points · accounts</th></tr></thead><tbody>${peers.map((x) => `<tr${x.o === owner ? ' style="font-weight:700"' : ""}><td style="width:30%">${esc(x.o)}${x.o === owner ? " ◀" : ""}</td><td style="width:50%"><div class="bar-track" style="margin:0"><div class="bar-fill" style="width:${(100 * x.pts / maxp).toFixed(1)}%;background:${x.o === owner ? "var(--accent)" : "var(--muted)"}"></div></div></td><td class="num">${x.pts.toLocaleString(LOC)} pts · ${x.n} acct</td></tr>`).join("")}${peers.some((x) => x.o === owner) ? "" : `<tr style="font-weight:700"><td>${esc(owner)} ◀</td><td></td><td class="num">${me.pts.toLocaleString(LOC)} pts · rank ${r}</td></tr>`}</tbody></table>
         <h3>Remediation over time, their accounts</h3>${intro({
           what: "How many unused addresses were taken away in each period by narrowing or removing firewall rules on their accounts, coloured by account, with the accounts that did the most listed underneath.",
           why: "It shows whether this person's teams are actually fixing things, and gives credit where they have. A flat line on a risky estate means nothing is being done.",
@@ -2515,7 +2519,7 @@ section.nodata .card:not(.empty-state) { display: none; }
           todo: "Start at the top row. Press <b>Open</b> to see that account's own page with its next five things to do. Accounts with no <b>Next items</b> have nothing in the list above.",
           terms: [["Next items", "The numbers from the list above that are in this account."], ["Open (risky)", "Rules open to any internet address; in brackets, those on remote login, database, Windows or container doors."], ["Never-seen allowed", "Addresses let in that never connected."]],
           more: "<b>Next items</b>: the numbers of the next things to do above that are in this account. 50 accounts to a page."})}${mp.bar}<div class="scroll"><table class="small"><thead><tr><th>Account</th><th>Next items</th><th class="num">Spend a month</th><th class="num">Risk points</th><th class="num">Critical · high</th><th class="num">Open (risky)</th><th class="num">Never-seen allowed</th><th class="num">Rules to tighten</th><th></th></tr></thead><tbody>${mine.slice(mp.a, mp.b).map((a) => { const g = oNum.get(a.account) || []; const nums = g.map(([n]) => n), tip = nums.length ? `Next things to do numbered ${nums.join(", ")} in the list above are in this account` : "None of the next things to do listed above is in this account";
-          return `<tr${g.length ? nxRow(1, g[0][1]) : ""}><td><b>${esc(a.name || a.account)}</b> <code>${esc(a.account)}</code></td><td title="${esc(tip)}">${nums.length ? `<span class="pill" style="--p:${SEVCOL[g[0][1]]}">${nums.length} item${nums.length === 1 ? "" : "s"}</span> <span class="muted">#${nums.slice(0, 6).join(", #")}${nums.length > 6 ? ` +${nums.length - 6}` : ""}</span>` : '<span class="muted">—</span>'}</td><td class="num">${a.spend == null ? "—" : money(a.spend)}</td><td class="num">${points(a).toLocaleString()}</td><td class="num">${a.attention?.critical || 0} · ${a.attention?.high || 0}</td><td class="num">${a.open || 0} (${a.open_risky || 0})</td><td class="num">${big(a.over_now || 0)}</td><td class="num">${(a.tighten || 0) + (a.unused || 0)}</td><td><button class="btn sm" data-aacct="${esc(a.account)}">Open</button></td></tr>`; }).join("")}</tbody></table></div></div>`;
+          return `<tr${g.length ? nxRow(1, g[0][1]) : ""}><td><b>${esc(a.name || a.account)}</b> <code>${esc(a.account)}</code></td><td title="${esc(tip)}">${nums.length ? `<span class="pill" style="--p:${SEVCOL[g[0][1]]}">${nums.length} item${nums.length === 1 ? "" : "s"}</span> <span class="muted">#${nums.slice(0, 6).join(", #")}${nums.length > 6 ? ` +${nums.length - 6}` : ""}</span>` : '<span class="muted">—</span>'}</td><td class="num">${a.spend == null ? "—" : money(a.spend)}</td><td class="num">${points(a).toLocaleString(LOC)}</td><td class="num">${a.attention?.critical || 0} · ${a.attention?.high || 0}</td><td class="num">${a.open || 0} (${a.open_risky || 0})</td><td class="num">${big(a.over_now || 0)}</td><td class="num">${(a.tighten || 0) + (a.unused || 0)}</td><td><button class="btn sm" data-aacct="${esc(a.account)}">Open</button></td></tr>`; }).join("")}</tbody></table></div></div>`;
       pagerAfter([...$("aBody").querySelectorAll("table")].pop(), mp.bar);
     }
     for (const b of $("aBody").querySelectorAll("[data-aacct]")) b.addEventListener("click", () => { pickAccount(b.dataset.aacct); drawAccountView(); window.scrollTo({top: 0, behavior: "smooth"}); });
@@ -2676,13 +2680,13 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (D) {
       const hit = D.cache_hit == null ? null : D.cache_hit * 100, maxB = Math.max(1, ...D.tables.map((t) => t.bytes));
       h += `<h4 style="margin:0 0 4px">Database</h4><div class="facts">${f("Size on disk", bSize(D.db_bytes), `${bSize(D.schema_bytes)} in this console's tables`)}
-        ${f("Rows", D.rows.toLocaleString(), `in ${D.tables.length} tables`)}
+        ${f("Rows", D.rows.toLocaleString(LOC), `in ${D.tables.length} tables`)}
         ${f("Connections", `${D.connections} of ${D.max_connections}`, `${D.active} busy now`, D.connections > D.max_connections * 0.8 ? "var(--bad)" : "")}
         ${f("Cache hit", hit == null ? "—" : `${hit.toFixed(1)}%`, "reads answered from memory", hit != null && hit < 95 ? "var(--warn)" : "")}
         ${f("Running for", up(D.started), `PostgreSQL ${esc(D.version)}`)}
-        ${f("Transactions", D.commits.toLocaleString(), `${D.rollbacks.toLocaleString()} rolled back · ${D.deadlocks} deadlock${D.deadlocks === 1 ? "" : "s"}`)}</div>
+        ${f("Transactions", D.commits.toLocaleString(LOC), `${D.rollbacks.toLocaleString(LOC)} rolled back · ${D.deadlocks} deadlock${D.deadlocks === 1 ? "" : "s"}`)}</div>
         <p class="muted small" style="margin:4px 0 8px">Memory settings: shared buffers ${esc(D.settings.shared_buffers || "?")} · work memory ${esc(D.settings.work_mem || "?")} · cache size assumed ${esc(D.settings.effective_cache_size || "?")}</p>
-        <div class="scroll"><table class="small"><thead><tr><th>Table</th><th class="num">Rows</th><th class="num">Storage</th><th class="num">Of which indexes</th><th style="width:30%">Share of storage</th></tr></thead><tbody>${D.tables.map((t) => `<tr><td><code>${esc(t.name)}</code></td><td class="num">${t.rows.toLocaleString()}</td><td class="num">${bSize(t.bytes)}</td><td class="num">${bSize(t.index_bytes)}</td><td><div class="bar-track"><div class="bar-fill" style="width:${(100 * t.bytes / maxB).toFixed(1)}%"></div></div></td></tr>`).join("")}</tbody></table></div>`;
+        <div class="scroll"><table class="small"><thead><tr><th>Table</th><th class="num">Rows</th><th class="num">Storage</th><th class="num">Of which indexes</th><th style="width:30%">Share of storage</th></tr></thead><tbody>${D.tables.map((t) => `<tr><td><code>${esc(t.name)}</code></td><td class="num">${t.rows.toLocaleString(LOC)}</td><td class="num">${bSize(t.bytes)}</td><td class="num">${bSize(t.index_bytes)}</td><td><div class="bar-track"><div class="bar-fill" style="width:${(100 * t.bytes / maxB).toFixed(1)}%"></div></div></td></tr>`).join("")}</tbody></table></div>`;
     }
     if (C) h += `<h4 style="margin:12px 0 4px">Database container (Docker on this Mac)</h4><div class="facts">${f("CPU", esc(C.CPUPerc), "of one core")}${f("Memory", esc(C.MemPerc), esc(C.MemUsage))}${f("Disk read / written", esc(C.BlockIO), "since it started")}${f("Network in / out", esc(C.NetIO), "since it started")}${f("Processes", esc(C.PIDs))}</div>`;
     if (K) h += `<h4 style="margin:12px 0 4px">Console</h4><div class="facts">${f("Memory", bSize(K.rss), `of ${bSize(K.memory)} on this computer`)}${f("CPU", K.cpu == null ? "—" : `${K.cpu.toFixed(1)}%`, "of one core, averaged")}${f("Threads", K.threads)}${f("Computer load", K.load ? K.load.map((x) => x.toFixed(1)).join(" · ") : "—", `1, 5 and 15 min · ${K.cores} cores`, K.load && K.load[0] > K.cores ? "var(--warn)" : "")}</div>`;
@@ -2761,7 +2765,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const r = await api("/api/athena", {...s3Body(), test});
     drawS3(r);
     const T = r.test;
-    $("s3Note").innerHTML = !T ? "Saved." : T.ok ? `<span style="color:var(--good)">Athena answered in ${T.seconds} s: ${T.flows.toLocaleString()} flows in the newest hour of ${esc(T.account)} ${esc(T.region)}, ${bSize(T.bytes)} scanned.</span>` : `<span style="color:var(--bad)">Saved, but the test failed: ${esc(T.error)}</span>`;
+    $("s3Note").innerHTML = !T ? "Saved." : T.ok ? `<span style="color:var(--good)">Athena answered in ${T.seconds} s: ${T.flows.toLocaleString(LOC)} flows in the newest hour of ${esc(T.account)} ${esc(T.region)}, ${bSize(T.bytes)} scanned.</span>` : `<span style="color:var(--bad)">Saved, but the test failed: ${esc(T.error)}</span>`;
   });
   $("s3Save").addEventListener("click", s3Go(false));
   $("s3Test").addEventListener("click", s3Go(true));
@@ -2814,7 +2818,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       ? `<th class="d today" title="Today is measured up to the newest hour each account's last read reached, not up to now: hours since are not missing yet"><span class="v">${esc(d)}</span><span class="asof">As of ${esc(clock(COV.as_of))} when scan was run</span></th>`
       : `<th class="d">${esc(d)}</th>`).join("");
     const cp = page("cov", rows.length, drawCoverage);
-    const body = rows.slice(cp.a, cp.b).map((a) => `<tr><td><b>${esc(a.name || a.account)}</b><br><span class="muted small">${esc(a.account)} · ${a.regions.length} region(s)</span></td><td class="num">${a.gap_hours.toLocaleString()} h</td>${a.cells.map((p, i) => {
+    const body = rows.slice(cp.a, cp.b).map((a) => `<tr><td><b>${esc(a.name || a.account)}</b><br><span class="muted small">${esc(a.account)} · ${a.regions.length} region(s)</span></td><td class="num">${a.gap_hours.toLocaleString(LOC)} h</td>${a.cells.map((p, i) => {
       const fh = a.failed[i];
       const upto = i === lastI && a.as_of ? `, up to ${clock(a.last)} (the newest hour readable when its scan ran at ${clock(a.as_of)})` : "";
       const tip = p === null ? "not yet" : `${COV.days[i]}: ${p}% read${upto} over ${a.regions.join(", ")}${fh ? `; ${fh} h failed and not read since` : ""}`;
@@ -2866,7 +2870,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   const PN = {"6": "tcp", "17": "udp", "1": "icmp", "-1": "all"};
   const openGroups = new Set();
   let planCache = {read: false, rules: [], groups: {}};
-  const fmtN = (n) => n >= 1e15 ? n.toExponential(1) : n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Number(n).toLocaleString();
+  const fmtN = (n) => n >= 1e15 ? n.toExponential(1) : n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Number(n).toLocaleString(LOC);
   const portTxt = (proto, from, to) => proto === "-1" || proto === "all" ? "all traffic" : `${PN[proto] || proto} ${from === to ? from : from === 0 && to === 65535 ? "all ports" : `${from}-${to}`}`;
   const planFor = (gid) => planCache.rules.filter((r) => r.group === gid);
   const planKey = (gid, r) => `${gid}|${r.from}|${r.to}|${r.source}`;
@@ -2891,7 +2895,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   function planRows(rules, withGroup) {
     return rules.map((r) => `<tr><td>${withGroup ? `<b>${esc(r.gname)}</b> ` : ""}<code>${esc(portTxt(r.proto, r.from, r.to))}</code> from <code>${esc(r.source)}</code>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}</td>
-      <td>${r.urgent ? '<span class="pill crit">Critical</span> ' : ""}${actPill(r.action)}${r.urgent ? `<div class="small"><b>Open to the whole internet, and no internet address used it.</b>${r.cut ? " (From the busiest connections read: the flow logs hit the row limit. If something outside was missed, Rejected traffic shows it.)" : ""}</div>` : ""}<div class="muted small">${esc(r.note || "")}${r.seen ? ` · ${r.seen.toLocaleString()} source${r.seen === 1 ? "" : "s"} seen` : ""}</div></td>
+      <td>${r.urgent ? '<span class="pill crit">Critical</span> ' : ""}${actPill(r.action)}${r.urgent ? `<div class="small"><b>Open to the whole internet, and no internet address used it.</b>${r.cut ? " (From the busiest connections read: the flow logs hit the row limit. If something outside was missed, Rejected traffic shows it.)" : ""}</div>` : ""}<div class="muted small">${esc(r.note || "")}${r.seen ? ` · ${r.seen.toLocaleString(LOC)} source${r.seen === 1 ? "" : "s"} seen` : ""}</div></td>
       <td>${newRule(r)}</td><td class="small">${cutCell(r)}</td>
       <td class="act">${isAct(r) ? `<button class="btn sm primary" data-tkey="${esc(r.key)}">Propose</button>` : ""}</td></tr>`).join("");
   }
@@ -3028,9 +3032,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const ev = (c) => {
       if (c.op !== "remove") return `<span class="muted">lets this in from now on</span>${c.who?.answers ? `<details${c.who.answers.some((x) => x.tone === "bad") ? " open" : ""}><summary class="small">${c.who.ip ? "Who " + esc(c.who.ip) + " is" : "What it covers"}${c.who.answers.some((x) => x.tone === "bad") ? ' <span style="color:var(--bad)">⚠ check this</span>' : ""}</summary>${qaHtml(c.who.answers)}</details>` : c.who?.group ? `<div class="muted small">security group ${esc(c.who.group)}: whatever carries it</div>` : ""}`;
       if (!c.evidence) return '<span class="muted">no flow logs read for this rule</span>';
-      const x = c.evidence, fl = c.flows != null ? ` <span class="muted">(${c.flows.toLocaleString()} flow${c.flows === 1 ? "" : "s"})</span>` : "";
+      const x = c.evidence, fl = c.flows != null ? ` <span class="muted">(${c.flows.toLocaleString(LOC)} flow${c.flows === 1 ? "" : "s"})</span>` : "";
       if (x.lost.length) return `<span style="color:var(--bad)"><b>will be refused:</b> ${x.lost.map((s) => `<code>${esc(s)}</code>`).join(" ")}</span> <span class="muted">used it, and no rule left lets them in</span>${fl}`;
-      return x.sources ? `<span style="color:var(--good)">${x.sources.toLocaleString()} source(s) used it in ${x.days || "?"} days; the rules left still let them in</span>${fl}` : `<span style="color:var(--good)">nothing used it in ${x.days || "?"} days of flow logs</span>`;
+      return x.sources ? `<span style="color:var(--good)">${x.sources.toLocaleString(LOC)} source(s) used it in ${x.days || "?"} days; the rules left still let them in</span>${fl}` : `<span style="color:var(--good)">nothing used it in ${x.days || "?"} days of flow logs</span>`;
     };
     const lost = P.changes.filter((c) => c.evidence?.lost.length).length;
     const overN = (P.over_limit || []).length;
@@ -3127,7 +3131,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   // ---- the account at a glance: spend, what runs there, its biggest services (sg_profile, kept a day)
   const heroBusy = new Set();
   function heroBytes(n) { const u = ["B", "KB", "MB", "GB", "TB", "PB"]; let i = 0; while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; } return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${u[i]}`; }
-  function usd0(n) { return `US$${Math.round(n).toLocaleString()}`; }
+  function usd0(n) { return `US$${Math.round(n).toLocaleString(LOC)}`; }
   async function loadHero(a, read) {
     const box = $("xHero");
     if (!a) { box.innerHTML = ""; box.dataset.acct = ""; return; }
@@ -3164,7 +3168,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   function drawHero(p, refreshing) {
     const t = p.totals || {}, s3 = p.s3 || {}, sp = p.spend || {};
     const num = (k) => (t[k] ? t[k].n : null);
-    const n = (k) => !t[k] ? "—" : `${t[k].n.toLocaleString()}${t[k].missing.length ? "*" : ""}`;
+    const n = (k) => !t[k] ? "—" : `${t[k].n.toLocaleString(LOC)}${t[k].missing.length ? "*" : ""}`;
     const miss = Object.entries(t).filter(([, v]) => v.missing.length).map(([k, v]) => `${k}: ${v.missing.join(", ")}`);
     const TC = {ec2: "#e8833a", rds: "#2a78d6", s3: "#2f9e5b", link: "#8b5cf6", lb: "#0ea5a4", lambda: "#d4a017", eks: "#5b5bd6", msk: "#c2410c"};
     const tile = (ico, v, label, sub, cls) => `<div class="hero-t${cls ? ` ${cls}` : ""}"${TC[ico] ? ` style="--tc:${TC[ico]}"` : ""}>${heroIco(ico)}<div class="hero-v">${v}</div><div class="hero-l">${label}</div>${sub ? `<div class="hero-s">${sub}</div>` : ""}</div>`;
@@ -3177,14 +3181,14 @@ section.nodata .card:not(.empty-state) { display: none; }
     const tiles = [
       tile("spend", sp.error || sp.total == null ? "—" : usd0(sp.total), `spent in ${esc(month || "last month")}`, spendSub, "feature"),
       ...(t.ec2_eks && !t.ec2.missing.length ? [  // EKS worker nodes told apart from the other EC2 instances
-        tile("ec2", (num("ec2") - eksN).toLocaleString(), `${many(num("ec2") - eksN, "EC2 instance")} <span class="muted small">outside EKS</span>`, run != null ? `${(run - eksRun).toLocaleString()} running` : "")]
-        : [tile("ec2", n("ec2"), many(num("ec2"), "EC2 instance"), [run != null ? `${run.toLocaleString()} running` : "", t.ec2 ? "EKS nodes not told apart yet: Re-read this account" : ""].filter(Boolean).join(" · "))]),
-      tile("rds", n("rds"), many(num("rds"), "RDS database"), rdsC ? `${rdsC.toLocaleString()} ${many(rdsC, "Aurora cluster")}` : ""),
-      tile("s3", s3.error || s3.buckets == null ? "—" : s3.buckets.toLocaleString(), many(s3.buckets, "S3 bucket"), s3.error ? esc(s3.error) : s3.bytes != null ? `${heroBytes(s3.bytes)} · ${fmtN(s3.objects || 0)} objects` : ""),
+        tile("ec2", (num("ec2") - eksN).toLocaleString(LOC), `${many(num("ec2") - eksN, "EC2 instance")} <span class="muted small">outside EKS</span>`, run != null ? `${(run - eksRun).toLocaleString(LOC)} running` : "")]
+        : [tile("ec2", n("ec2"), many(num("ec2"), "EC2 instance"), [run != null ? `${run.toLocaleString(LOC)} running` : "", t.ec2 ? "EKS nodes not told apart yet: Re-read this account" : ""].filter(Boolean).join(" · "))]),
+      tile("rds", n("rds"), many(num("rds"), "RDS database"), rdsC ? `${rdsC.toLocaleString(LOC)} ${many(rdsC, "Aurora cluster")}` : ""),
+      tile("s3", s3.error || s3.buckets == null ? "—" : s3.buckets.toLocaleString(LOC), many(s3.buckets, "S3 bucket"), s3.error ? esc(s3.error) : s3.bytes != null ? `${heroBytes(s3.bytes)} · ${fmtN(s3.objects || 0)} objects` : ""),
       tile("link", n("privatelink"), "PrivateLink endpoints", [gw ? `${gw} gateway` : "", svcs ? `${svcs} ${many(svcs, "service")} offered` : ""].filter(Boolean).join(" · ")),
       tile("lb", n("load_balancers"), many(num("load_balancers"), "load balancer"), ""),
       tile("lambda", n("lambda"), many(num("lambda"), "Lambda function"), ""),
-      tile("eks", n("eks"), many(num("eks"), "EKS cluster"), [t.ec2_eks ? `${eksN.toLocaleString()} worker ${many(eksN, "node")} (EC2)${eksRun !== eksN ? `, ${eksRun.toLocaleString()} running` : ""}` : "", vpcs != null ? `${vpcs} ${many(vpcs, "VPC")}` : ""].filter(Boolean).join(" · ")),
+      tile("eks", n("eks"), many(num("eks"), "EKS cluster"), [t.ec2_eks ? `${eksN.toLocaleString(LOC)} worker ${many(eksN, "node")} (EC2)${eksRun !== eksN ? `, ${eksRun.toLocaleString(LOC)} running` : ""}` : "", vpcs != null ? `${vpcs} ${many(vpcs, "VPC")}` : ""].filter(Boolean).join(" · ")),
       tile("msk", t.msk ? n("msk") : "—", many(num("msk"), "MSK (Kafka) cluster"), t.msk ? "" : "not read yet: Re-read this account"),
     ];
     const top = sp.top || [];
@@ -3273,7 +3277,6 @@ section.nodata .card:not(.empty-state) { display: none; }
   function exportFixPdf(name, account) {
     const day = new Date().toISOString().slice(0, 10);
     const P = fixPlan && fixPlan.account === account ? fixPlan : null;
-    const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
     $("xPrintHead").innerHTML = `${pdfHead(`remediation report`, `${esc(name)} <span class="muted" style="font-weight:400">${esc(account)}</span>`, `${P && P.from != null ? `Evidence ${ymd(P.from)} to ${ymd(P.to - 1)}. ` : ""}Nothing here has been applied: each change needs a second person's approval.`)}`;
     const g = $("xGroups"), wasOpen = g && g.open;
     printSection("tab-fix", `Security Tightener - ${name} - ${day}`, () => { if (g) g.open = true; }, () => { if (g) g.open = wasOpen; });
@@ -3288,7 +3291,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const left = tot && rate > 0 && now - p.t > 15000 ? (tot - got) / rate : null;
     const eta = left == null ? "working out the time left…" : left < 90 ? "under 2 minutes left" : `about ${Math.round(left / 60)} minutes left`;
     const pct = tot ? Math.min(100, Math.round((100 * got) / tot)) : Math.round((100 * j.done) / j.total);
-    return `${loading(`Reading: ${pct}% · ${tot ? `${got.toFixed(1)} of ${tot.toLocaleString()} hours` : `${j.done} of ${j.total} slices`} · ${(j.bytes / 1e9).toFixed(2)} GB scanned, about ${money2((j.bytes / 1e9) * (EST ? EST.per_gb : 0.005))} so far · ${eta}`)}<div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>`;
+    return `${loading(`Reading: ${pct}% · ${tot ? `${got.toFixed(1)} of ${tot.toLocaleString(LOC)} hours` : `${j.done} of ${j.total} slices`} · ${(j.bytes / 1e9).toFixed(2)} GB scanned, about ${money2((j.bytes / 1e9) * (EST ? EST.per_gb : 0.005))} so far · ${eta}`)}<div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>`;
   }
   async function watchReread(a) {
     clearTimeout(rrTimer);
@@ -3315,7 +3318,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       $("xrNote").innerHTML = j.stopping ? loading("Stopping: cancelling the queries running now. What was read so far is kept…") : `${j.total ? rrProgress(j) : loading("Reading the security groups and finding the flow logs…")}<div class="acts"><button class="btn sm" data-rr="stop" data-id="${j.id}">Stop</button></div>`;
       rrTimer = later(() => watchReread(a), 2000);
     } else if (j.status === "confirm") {
-      $("xrNote").innerHTML = `<div class="flash" style="margin:0 0 6px"><b>Not read yet: press the button below to start.</b> The account stays at what was read before until you do.</div><b>${(j.hours || 0).toLocaleString()} hours not read yet</b> (${j.total.toLocaleString()} slices): about <b>${j.cost == null ? "an unknown amount" : money2(j.cost)}</b> of Logs Insights.<div class="acts"><button class="btn sm primary pulse" data-rr="confirm" data-id="${j.id}">Read for ${j.cost == null ? "the cost shown later" : money2(j.cost)}</button><button class="btn sm quiet" data-rr="stop" data-id="${j.id}">Cancel</button></div>`;
+      $("xrNote").innerHTML = `<div class="flash" style="margin:0 0 6px"><b>Not read yet: press the button below to start.</b> The account stays at what was read before until you do.</div><b>${(j.hours || 0).toLocaleString(LOC)} hours not read yet</b> (${j.total.toLocaleString(LOC)} slices): about <b>${j.cost == null ? "an unknown amount" : money2(j.cost)}</b> of Logs Insights.<div class="acts"><button class="btn sm primary pulse" data-rr="confirm" data-id="${j.id}">Read for ${j.cost == null ? "the cost shown later" : money2(j.cost)}</button><button class="btn sm quiet" data-rr="stop" data-id="${j.id}">Cancel</button></div>`;
       rrTimer = later(() => watchReread(a), 5000);
     } else {
       $("xrNote").innerHTML = `<b>${j.status === "done" ? "Re-read" : esc(j.status)}</b>${last ? `: ${last}` : ""}`;
@@ -3365,7 +3368,6 @@ section.nodata .card:not(.empty-state) { display: none; }
     finally { clearInterval(tick); }
     if ($("xAcct").value !== a) return;  // another account was picked meanwhile: its own request draws it
     fixPlan = got;
-    const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
     if (fixPlan.from != null) {
       $("xFrom").value = ymd(fixPlan.from); $("xTo").value = ymd(fixPlan.to - 1);
       if (fixPlan.stored_from != null) {
@@ -3378,9 +3380,8 @@ section.nodata .card:not(.empty-state) { display: none; }
   // ---- the audit: every rule, before and after, and why
   const AU_ACT = {tighten: "Narrowed", ports: "Fewer ports", remove: "Removed", keep: "Kept", open: "Kept open", wait: "Left: too little evidence"};
   function auditWhy(r, P) {
-    const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
     const span = `${Math.round(P.have_days)} day${Math.round(P.have_days) === 1 ? "" : "s"} of flow logs (${ymd(P.from)} to ${ymd(P.to - 1)})`;
-    const seen = `${(r.seen || 0).toLocaleString()} source${r.seen === 1 ? "" : "s"} seen`;
+    const seen = `${(r.seen || 0).toLocaleString(LOC)} source${r.seen === 1 ? "" : "s"} seen`;
     const out = [];
     if (r.action === "remove") out.push(`Nothing used this rule in ${span}, so it goes.`);
     else if (r.action === "tighten") out.push(`${seen} in ${span}; the rule is narrowed to ${r.new.length && new Set(r.new.map((x) => x.source)).size} range${new Set(r.new.map((x) => x.source)).size === 1 ? "" : "s"} covering them (${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"} instead of ${fmtN(r.addresses)}).`);
@@ -3423,7 +3424,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const all = auditRows(P);
     const rows = all.filter((x) => (!act ? x.act !== "keep" && x.act !== "open" : act === "kept" ? ["keep", "open", "wait", "off"].includes(x.act) : x.act === act)
       && (!ext || x.ext > 0) && (!q || `${x.g.name} ${x.g.id} ${x.r.source} ${x.r.ports} ${x.after} ${x.r.desc}`.toLowerCase().includes(q)));
-    $("auditCount").textContent = `${rows.length.toLocaleString()} of ${all.length.toLocaleString()} rules`;
+    $("auditCount").textContent = `${rows.length.toLocaleString(LOC)} of ${all.length.toLocaleString(LOC)} rules`;
     const pg = auditAll ? {a: 0, b: rows.length, bar: ""} : page("audit", rows.length, drawAudit);
     const by = new Map();
     for (const x of rows.slice(pg.a, pg.b)) { if (!by.has(x.g.id)) by.set(x.g.id, []); by.get(x.g.id).push(x); }
@@ -3438,13 +3439,12 @@ section.nodata .card:not(.empty-state) { display: none; }
       ${xs.map(({r, after, act, ext, next}) => `<tr><td class="was"><code>${esc(r.source)}</code> ${esc(r.ports)}<div class="muted small">${r.v6 ? "IPv6" : `${fmtN(r.addresses)} address${r.addresses === 1 ? "" : "es"}${ext ? ` · <span class="au-ext">${fmtN(ext)} internet</span>` : ""}`}${r.desc ? ` · ${esc(r.desc)}` : ""}</div></td>
         <td class="now">${after === "removed" ? "Removed" : after === "unchanged" ? '<span class="muted">Unchanged</span>' : auditAfter(r)}${after !== "removed" && after !== "unchanged" && !r.v6 ? `<div class="muted small">${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"}${ext ? ` · ${fmtN(next)} internet` : ""}</div>` : ""}</td>
         <td><span class="au-act ${act}">${act === "off" ? "Unticked" : AU_ACT[act] || esc(act)}</span>${r.cut ? '<div class="muted small" title="Some hours of evidence hit the 10,000 row limit">cut hours</div>' : ""}</td>
-        <td>${esc(act === "off" ? "Its group is unticked, so this rule is not part of the proposal." : auditWhy(r, P))}${r.top && r.top.length && r.action !== "remove" ? `<div class="muted small">Seen: ${r.top.map((t) => `<code>${esc(t)}</code>`).join(" ")}${r.seen > r.top.length ? ` and ${(r.seen - r.top.length).toLocaleString()} more` : ""}</div>` : ""}</td></tr>`).join("")}
+        <td>${esc(act === "off" ? "Its group is unticked, so this rule is not part of the proposal." : auditWhy(r, P))}${r.top && r.top.length && r.action !== "remove" ? `<div class="muted small">Seen: ${r.top.map((t) => `<code>${esc(t)}</code>`).join(" ")}${r.seen > r.top.length ? ` and ${(r.seen - r.top.length).toLocaleString(LOC)} more` : ""}</div>` : ""}</td></tr>`).join("")}
       </tbody></table></div>`; }).join("") : '<p class="muted" style="padding:16px 0">No rule matches.</p>'}</div>`;
     pagerAfter($("auditBody").querySelector(".au-list"), pg.bar);
   }
   function openAudit() {
     const P = fixPlan;
-    const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
     $("auditSub").innerHTML = `${esc(P.name || P.account)} <code>${esc(P.account)}</code> · evidence ${ymd(P.from)} to ${ymd(P.to - 1)} (${Math.round(P.have_days)} day${Math.round(P.have_days) === 1 ? "" : "s"} read). Every rule the plan changes, what it was, what it becomes and why. Nothing has been applied.`;
     drawAudit();
     $("auditDlg").showModal();
@@ -3505,7 +3505,6 @@ section.nodata .card:not(.empty-state) { display: none; }
     const pBefore = P.groups.reduce((n, g) => n + g.ports, 0), pAfter = P.groups.reduce((n, g) => n + (cg.has(g.id) ? g.new_ports : g.ports), 0);
     const gAfter = T.groups - merges.reduce((n, m) => n + m.members.length - 1, 0);
     const nChanges = chosen.reduce((n, g) => n + g.changes, 0);
-    const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
     const short = P.have_days + 1 < P.days;
     const kpi = (label, b, a, fmt) => {
       const pct = b && a < b ? Math.min(100, (100 * (b - a)) / b) : 0;
@@ -3531,8 +3530,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     const why = ({g, u, i, cut}) => {
       const ports = [...new Set(inet(g).map((r) => r.ports || "all ports"))].join(", ");
       if (u) return `Open to the whole internet on ${ports}, and no internet address used it in the window. Anyone can try it; nobody outside needs it. Narrowing it closes that without touching traffic in use.`;
-      if (i) return `Open to the whole internet on ${ports}. Only ${seen(g).toLocaleString()} source(s) used it: narrowing to them takes away ${fmtN(cut)} IPv4 addresses.`;
-      return `Lets in ${fmtN(g.addresses)} IPv4 addresses on ${g.enis} interface(s), but only ${seen(g).toLocaleString()} source(s) used it. After: ${g.new_addresses ? fmtN(g.new_addresses) : "none (its rules are removed)"}, ${cutPct(g.addresses, g.new_addresses)}: ${focus.find((f) => !f.u && !f.i).g === g ? "the biggest cut in this account" : "the next biggest cut"}.`;
+      if (i) return `Open to the whole internet on ${ports}. Only ${seen(g).toLocaleString(LOC)} source(s) used it: narrowing to them takes away ${fmtN(cut)} IPv4 addresses.`;
+      return `Lets in ${fmtN(g.addresses)} IPv4 addresses on ${g.enis} interface(s), but only ${seen(g).toLocaleString(LOC)} source(s) used it. After: ${g.new_addresses ? fmtN(g.new_addresses) : "none (its rules are removed)"}, ${cutPct(g.addresses, g.new_addresses)}: ${focus.find((f) => !f.u && !f.i).g === g ? "the biggest cut in this account" : "the next biggest cut"}.`;
     };
     const start = focus.length ? `<h4 id="xStart" style="margin:12px 0 4px;scroll-margin-top:12px">Start here</h4>${intro({
         what: `the ${focus.length === 1 ? "group" : `${focus.length} groups`} to fix first, each with the reason in one sentence. Groups open to the whole internet that nobody outside used come first, then any open to the internet, then the biggest cut.`,
@@ -3573,8 +3572,8 @@ section.nodata .card:not(.empty-state) { display: none; }
             ${kpi("External (internet) IPv4 addresses let in", eBefore, eAfter, fmtN)}
             ${kpi("Internal (private) IPv4 addresses let in", iBefore, iAfter, fmtN)}
             ${kpi("Number of ports open", pBefore, pAfter, fmtN)}
-            ${kpi("Security groups in use (on an interface)", T.groups, gAfter, (n) => n.toLocaleString()).replace(/<\/div>$/, T.groups_all > T.groups ? `<div class="small muted" style="margin-top:6px">${T.groups_all.toLocaleString()} in the account: ${(T.groups_all - T.groups).toLocaleString()} more on no interface protect nothing and are left out (they could be deleted).</div></div>` : "</div>")}
-            ${kpi("Number of network interfaces protected", T.interfaces, T.interfaces, (n) => n.toLocaleString())}
+            ${kpi("Security groups in use (on an interface)", T.groups, gAfter, (n) => n.toLocaleString(LOC)).replace(/<\/div>$/, T.groups_all > T.groups ? `<div class="small muted" style="margin-top:6px">${T.groups_all.toLocaleString(LOC)} in the account: ${(T.groups_all - T.groups).toLocaleString(LOC)} more on no interface protect nothing and are left out (they could be deleted).</div></div>` : "</div>")}
+            ${kpi("Number of network interfaces protected", T.interfaces, T.interfaces, (n) => n.toLocaleString(LOC))}
           </div>
           <p class="small muted">${T.narrowed} rule(s) narrowed, ${T.removed} removed as unused, ${P.merges.length} merge(s).${T.open ? ` <b>${T.open} open to everyone on an internet-facing load balancer's web ports</b>: kept, since its users cannot be listed (not counted above).` : ""}${T.wait > 0 ? ` ${T.wait} with too little evidence: left as they are.` : ""}${T.incomplete ? ` <b>${T.incomplete} of these were narrowed on hours cut at 10,000 rows</b>: a source only in the missing rows is not kept; if one is refused it shows on <b>Rejected traffic</b>. Reading the account again fills those hours in (only the cut hours are charged again).` : ""}</p></div>
         <div class="card"><div class="eyebrow">Evidence</div><h3 style="margin-top:2px">Where the traffic comes from</h3>${intro({
@@ -3597,7 +3596,7 @@ section.nodata .card:not(.empty-state) { display: none; }
           todo: "leave a line ticked to combine those groups as part of the proposal; untick it to keep them apart. Apply the rule changes first, then the combining.",
           more: "Once tightened, these let in nearly the same traffic: each takes on at most a few more private IP addresses (256 in all), or one more port from sources it already lets in. Never a public IP address, a risky port or everyone, and never a group that a rule names as its source or destination. Their interfaces move onto one group; the emptied groups stay, on no interface, to delete later."})}
         ${P.merges.map((m) => `<label class="merge"><input type="checkbox" data-xmerge="${esc(m.id)}"${fixMergeOff.has(m.id) || m.members.some((x) => fixOff.has(x.id)) ? "" : " checked"}${m.members.some((x) => fixOff.has(x.id)) ? " disabled" : ""}>
-          <span>Merge ${m.members.map((x) => `<b>${esc(x.name)}</b>${x.extra.length ? ` <span class="muted small">(gains ${[...x.gain_ports.map((r) => esc(portTxt(r.proto, r.from, r.to))), x.gain_addresses ? `${x.gain_addresses.toLocaleString()} private IP address${x.gain_addresses === 1 ? "" : "es"}` : "", x.gain_v6 ? `${x.gain_v6} IPv6 /64${x.gain_v6 === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")})</span>` : ""}`).join(" + ")} into <b>${esc(m.target_name)}</b> <span class="muted small">${esc(m.region)} · ${m.enis} interface(s) · ${m.rules} rule(s) after</span></span></label>`).join("")}</div>` : ""}
+          <span>Merge ${m.members.map((x) => `<b>${esc(x.name)}</b>${x.extra.length ? ` <span class="muted small">(gains ${[...x.gain_ports.map((r) => esc(portTxt(r.proto, r.from, r.to))), x.gain_addresses ? `${x.gain_addresses.toLocaleString(LOC)} private IP address${x.gain_addresses === 1 ? "" : "es"}` : "", x.gain_v6 ? `${x.gain_v6} IPv6 /64${x.gain_v6 === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")})</span>` : ""}`).join(" + ")} into <b>${esc(m.target_name)}</b> <span class="muted small">${esc(m.region)} · ${m.enis} interface(s) · ${m.rules} rule(s) after</span></span></label>`).join("")}</div>` : ""}
       <div class="card"><details id="xGroups"${fixOpen.has("*") ? " open" : ""}><summary>The ${P.groups.filter((g) => g.changes).length} groups this changes, of ${P.groups.length} (untick any that are sensitive)</summary>
         ${intro({
           what: "one row per group the plan changes: how many interfaces it protects, the addresses it lets in before and after, the cut, and where its traffic comes from.",
@@ -3652,7 +3651,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <td>${mixBar(g.mix)}<div class="muted small">${esc(topCat(g.mix))}</div></td>
         <td class="act"><button class="btn sm primary" data-xp="${esc(g.id)}" title="Propose only this group's ${g.changes} rule change(s), whatever is ticked. Merges are proposed with the whole remediation">Propose this group</button> <button class="btn sm" data-xview="${esc(g.id)}" title="Old and new rules, every source let in, the new ranges and who is in each, traffic over time">View details</button></td></tr>
         ${false ? `<tr class="gdetail"><td colspan="8"><table class="plan-t"><thead><tr><th>Rule now</th><th>The flow logs say</th><th>New rule</th><th>Taken away</th><th>Traffic from</th></tr></thead><tbody>${g.rules.map((r) => `<tr><td><code>${esc(portTxt(r.proto, r.from, r.to))}</code> from <code>${esc(r.source)}</code>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}</td>
-          <td>${r.urgent ? '<span class="pill crit">Critical</span> ' : ""}${actPill(r.action)}${r.urgent ? `<div class="small"><b>Open to the whole internet, and no internet address used it.</b>${r.cut ? " (From the busiest connections read: the flow logs hit the row limit. If something outside was missed, Rejected traffic shows it.)" : ""}</div>` : ""}<div class="muted small">${esc(r.note || "")}${r.seen ? ` · ${r.seen.toLocaleString()} source(s) seen` : ""}</div></td><td>${newRule(r)}</td><td class="small">${cutCell(r)}</td><td>${mixBar(r.mix)}</td></tr>`).join("")}</tbody></table></td></tr>` : ""}`;
+          <td>${r.urgent ? '<span class="pill crit">Critical</span> ' : ""}${actPill(r.action)}${r.urgent ? `<div class="small"><b>Open to the whole internet, and no internet address used it.</b>${r.cut ? " (From the busiest connections read: the flow logs hit the row limit. If something outside was missed, Rejected traffic shows it.)" : ""}</div>` : ""}<div class="muted small">${esc(r.note || "")}${r.seen ? ` · ${r.seen.toLocaleString(LOC)} source(s) seen` : ""}</div></td><td>${newRule(r)}</td><td class="small">${cutCell(r)}</td><td>${mixBar(r.mix)}</td></tr>`).join("")}</tbody></table></td></tr>` : ""}`;
     }).join("") || '<tr><td colspan="8" class="muted">Nothing to change: the flow logs support every rule as it is.</td></tr>';
     pagerAfter($("xRows"), pg.bar);
     for (const b of $("xRows").querySelectorAll("[data-xg]")) b.addEventListener("change", () => { b.checked ? fixOff.delete(b.dataset.xg) : fixOff.add(b.dataset.xg); drawFix(); });
@@ -3723,7 +3722,7 @@ section.nodata .card:not(.empty-state) { display: none; }
            ${(r.changes.logged_by_missing_interface || []).length ? `<li class="small">Flows to ${r.changes.logged_by_missing_interface.map((a) => `<code>${esc(a)}</code>`).join(", ")} were logged by an interface that is gone: they may have reached an earlier holder of the address, and their sources are kept</li>` : ""}
            ${(r.changes.unread_objects || []).length ? `<li class="small">Built without ${r.changes.unread_objects.length} S3 flow-log object(s) that could not be read: a source seen only in them looks unused here</li>` : ""}
            <li class="muted small">${r.changes.ingress.length} inbound and ${r.changes.egress.length} outbound rule(s) in all</li>`
-        : (r.changes.length > 12 ? (xs) => `${xs.slice(0, 10).join("")}<li class="muted small"><details><summary>Show all ${r.changes.length.toLocaleString()} changes</summary><ul>${xs.slice(10).join("")}</ul></details></li>` : (xs) => xs.join(""))(r.changes.map((c) => `<li><span class="pill" style="--p:${c.op === "add" ? "var(--good)" : "var(--bad)"}">${c.op}</span> <code>${esc(c.group)}</code> ${esc(c.rule.direction === "in" ? "inbound" : "outbound")} <code>${esc(c.rule.proto === "-1" ? "all traffic" : `${c.rule.proto} ${c.rule.from === c.rule.to ? c.rule.from : c.rule.from + "-" + c.rule.to}`)}</code> ${c.rule.direction === "in" ? "from" : "to"} <code>${esc(c.rule.source)}</code> <span class="muted small">${esc(c.rule.description)}</span></li>`));
+        : (r.changes.length > 12 ? (xs) => `${xs.slice(0, 10).join("")}<li class="muted small"><details><summary>Show all ${r.changes.length.toLocaleString(LOC)} changes</summary><ul>${xs.slice(10).join("")}</ul></details></li>` : (xs) => xs.join(""))(r.changes.map((c) => `<li><span class="pill" style="--p:${c.op === "add" ? "var(--good)" : "var(--bad)"}">${c.op}</span> <code>${esc(c.group)}</code> ${esc(c.rule.direction === "in" ? "inbound" : "outbound")} <code>${esc(c.rule.proto === "-1" ? "all traffic" : `${c.rule.proto} ${c.rule.from === c.rule.to ? c.rule.from : c.rule.from + "-" + c.rule.to}`)}</code> ${c.rule.direction === "in" ? "from" : "to"} <code>${esc(c.rule.source)}</code> <span class="muted small">${esc(c.rule.description)}</span></li>`));
       const buttons = r.status === "pending" ? (mine && S.approvals
         ? `<span class="muted small">A different person must approve it, or cancel it at the top. On your own laptop? Untick Two-person approval above to approve it yourself.</span>`
         : `<input placeholder="Note (required to reject)" data-note="${r.id}"><button class="btn primary" data-dec="approve|${r.id}">Approve</button><button class="btn danger" data-dec="reject|${r.id}">Reject</button>`)
@@ -3784,14 +3783,14 @@ section.nodata .card:not(.empty-state) { display: none; }
   async function loadAudit() {
     if (!S) await loadState();
     $("verifyLine").innerHTML = S.verify.ok
-      ? `Append-only and hash-chained: <b>${S.verify.entries.toLocaleString()} entries, chain intact</b>. Nobody has edited, removed or reordered an entry.`
+      ? `Append-only and hash-chained: <b>${S.verify.entries.toLocaleString(LOC)} entries, chain intact</b>. Nobody has edited, removed or reordered an entry.`
       : `<b style="color:var(--bad)">The audit trail is broken after ${S.verify.entries} entries: ${esc(S.verify.why)}</b>`;
     const h = $("aSince").value;
     const since = h ? new Date(Date.now() - h * 3600e3).toISOString().slice(0, 19) + "+00:00" : "";
     let rows = await api(`/api/audit?limit=2000&q=${encodeURIComponent($("aQ").value)}&since=${encodeURIComponent(since)}`);
     const origin = $("aOrigin").value;
     if (origin) rows = rows.filter((e) => e.origin === origin);
-    $("aN").textContent = `${rows.length.toLocaleString()} entries`;
+    $("aN").textContent = `${rows.length.toLocaleString(LOC)} entries`;
     const up = page("audit", rows.length, loadAudit);
     $("auditRows").innerHTML = rows.map((e) => {
       const d = e.detail || {};
@@ -3799,9 +3798,9 @@ section.nodata .card:not(.empty-state) { display: none; }
         .map(([m, r]) => r.eni  // an interface that came or went: its instance and groups, not a rule
           ? `<div class="small"><code>${m} ${esc(r.eni)}${r.instance ? ` (${esc(r.instance)})` : ""} ${esc((r.groups || []).join(", "))}</code></div>`
           : `<div class="small"><code>${m} ${esc(r.group ? r.group + " " : "")}${esc(r.direction)} ${esc(r.proto === "-1" ? "all" : `${r.proto} ${r.from === r.to ? r.from : r.from + "-" + r.to}`)} ${esc(r.source)}</code></div>`);
-      const lines = all.length > 6 ? `${all.slice(0, 4).join("")}<details><summary>${(all.length - 4).toLocaleString()} more change(s)</summary>${all.slice(4, 500).join("")}${all.length > 504 ? `<div class="muted small">and ${(all.length - 504).toLocaleString()} more: see the change request</div>` : ""}</details>` : all.join("");
+      const lines = all.length > 6 ? `${all.slice(0, 4).join("")}<details><summary>${(all.length - 4).toLocaleString(LOC)} more change(s)</summary>${all.slice(4, 500).join("")}${all.length > 504 ? `<div class="muted small">and ${(all.length - 504).toLocaleString(LOC)} more: see the change request</div>` : ""}</details>` : all.join("");
       const gids = (e.group_id || "").split(",").filter(Boolean);
-      const where = gids.length > 3 ? `<div><code>${gids.slice(0, 2).map(esc).join(", ")}</code></div><details><summary>${gids.length.toLocaleString()} groups in all</summary><code>${gids.slice(2).map(esc).join(", ")}</code></details>` : `<div><code>${esc(gids.join(", "))}</code></div>`;
+      const where = gids.length > 3 ? `<div><code>${gids.slice(0, 2).map(esc).join(", ")}</code></div><details><summary>${gids.length.toLocaleString(LOC)} groups in all</summary><code>${gids.slice(2).map(esc).join(", ")}</code></details>` : `<div><code>${esc(gids.join(", "))}</code></div>`;
       const ext = e.origin === "external";
       return `<tr><td class="small">${e.seq}</td><td class="small">${esc(when(e.at))}</td><td class="small">${who(e.actor)}${d.changed_by ? `<div><b>changed by</b> ${esc(d.changed_by)}</div>` : ""}</td>
         <td><span class="pill" style="--p:${ext ? "var(--bad)" : e.origin === "apply" ? "var(--good)" : "var(--accent)"}">${esc(e.origin)}</span> ${esc(e.action)}${d.request ? ` <b>#${d.request}</b>` : ""}${lines}</td>
@@ -3835,7 +3834,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const q = new URLSearchParams({limit: "2000", level: $("supLevel").value, kind: $("supKind").value, hours: $("supHours").value, q: $("supQ").value});
     const A = await api(`/api/activity?${q}`);
     if ($("supKind").options.length === 1) $("supKind").insertAdjacentHTML("beforeend", Object.entries(A.kinds).map(([k, v]) => `<option value="${esc(k)}" title="${esc(v)}">${esc(k)}</option>`).join(""));
-    $("supN").textContent = `${A.rows.length.toLocaleString()} entries · ${esc(A.file)} (${bSize(A.bytes)})`;
+    $("supN").textContent = `${A.rows.length.toLocaleString(LOC)} entries · ${esc(A.file)} (${bSize(A.bytes)})`;
     const up = page("activity", A.rows.length, loadActivity);
     const lv = {error: "var(--bad)", warning: "var(--warn)", info: "var(--muted)"};
     SUPACT = A.rows;
@@ -3859,7 +3858,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   $("supCopyAll").addEventListener("click", (e) => act(e.target, async () => {
     if (!SUPACT.length) throw new Error("Nothing shown to copy.");
     await navigator.clipboard.writeText(SUPACT.map(actText).join("\n\n"));
-    flash(`${SUPACT.length.toLocaleString()} entries copied.`);
+    flash(`${SUPACT.length.toLocaleString(LOC)} entries copied.`);
   }));
   async function loadSupport() { await Promise.all([loadHealth(), loadActivity()]); }
   setTimeout(() => loadHealth().catch(() => {}), 4000);  // the Support tab shows how many things need a look
@@ -3938,15 +3937,15 @@ section.nodata .card:not(.empty-state) { display: none; }
     fa.value = keep;
     const short = refusedData.accounts.filter((a) => a.covered < 0.9).sort((x, y) => x.covered - y.covered), win = $("fRange").selectedOptions[0].textContent.toLowerCase();
     $("fGap").hidden = !short.length;
-    $("fGap").innerHTML = short.length ? `<strong>${short.length.toLocaleString()} account${short.length === 1 ? "" : "s"} ha${short.length === 1 ? "s" : "ve"} flow logs for only part of the ${esc(win)}</strong> (lowest ${Math.round(Math.max(0, short[0].covered) * 100)}%): rejected traffic outside that part is not counted. <details><summary>Which accounts</summary>${short.map((a) => a.covered <= 0 || !a.first ? `${esc(a.name || a.account)}: no flow logs read for it` : `${esc(a.name || a.account)}: only from ${esc(new Date(a.first * 1000).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }))} (${Math.round(a.covered * 100)}% of the window)`).join("; ")}.</details> Nothing listed for them there means not read, not quiet: read further back on the <b>Overview</b>.` : "";
+    $("fGap").innerHTML = short.length ? `<strong>${short.length.toLocaleString(LOC)} account${short.length === 1 ? "" : "s"} ha${short.length === 1 ? "s" : "ve"} flow logs for only part of the ${esc(win)}</strong> (lowest ${Math.round(Math.max(0, short[0].covered) * 100)}%): rejected traffic outside that part is not counted. <details><summary>Which accounts</summary>${short.map((a) => a.covered <= 0 || !a.first ? `${esc(a.name || a.account)}: no flow logs read for it` : `${esc(a.name || a.account)}: only from ${esc(new Date(a.first * 1000).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }))} (${Math.round(a.covered * 100)}% of the window)`).join("; ")}.</details> Nothing listed for them there means not read, not quiet: read further back on the <b>Overview</b>.` : "";
     // Every account with refused traffic, worst first: "Its traffic" narrows the list below to it, "Fix this account"
     // opens it on Remediate. While the rows are still being worked out (after a restart or an upgrade) say so and ask
     // again, rather than claiming nothing has been read.
     const range = $("fRange").value, building = refusedData.building || 0, B = refusedData.build, old = refusedData.old || 0;
-    const prog = B && B.running ? ` · ${B.done.toLocaleString()} of ${B.todo.toLocaleString()} built so far, ${Math.round((Date.now() / 1000 - B.started) / 60)} min in` : "";
-    const failed = B && B.failed ? `<div class="card" style="grid-column:1/-1;border-color:var(--bad)"><strong>${B.failed.toLocaleString()} account${B.failed === 1 ? "" : "s"} could not be worked out${B.running ? " so far" : ""}</strong> and ${B.failed === 1 ? "is" : "are"} left out: ${(B.errors || []).map((e) => `<div class="small"><code>${esc(e.account)}</code> ${esc(e.error)}</div>`).join("")}<p class="small muted">The full error is in the console's log (<code>~/.sg-tightener/console.log</code>). <button class="btn" id="fRetry" type="button">Try again</button></p></div>` : "";
-    $("fAccounts").innerHTML = (building ? `<div class="card empty-state" style="grid-column:1/-1">${loading(`${refusedData.accounts.length.toLocaleString()} account${refusedData.accounts.length === 1 ? "" : "s"} shown · ${building.toLocaleString()} more being worked out from the flow logs read${prog}, the page fills in by itself`)}</div>`
-      : old ? `<div class="card empty-state" style="grid-column:1/-1">${loading(`Showing the last figures for ${old.toLocaleString()} account${old === 1 ? "" : "s"} while an upgrade rebuilds them${prog}; the page updates by itself`)}</div>` : "")
+    const prog = B && B.running ? ` · ${B.done.toLocaleString(LOC)} of ${B.todo.toLocaleString(LOC)} built so far, ${Math.round((Date.now() / 1000 - B.started) / 60)} min in` : "";
+    const failed = B && B.failed ? `<div class="card" style="grid-column:1/-1;border-color:var(--bad)"><strong>${B.failed.toLocaleString(LOC)} account${B.failed === 1 ? "" : "s"} could not be worked out${B.running ? " so far" : ""}</strong> and ${B.failed === 1 ? "is" : "are"} left out: ${(B.errors || []).map((e) => `<div class="small"><code>${esc(e.account)}</code> ${esc(e.error)}</div>`).join("")}<p class="small muted">The full error is in the console's log (<code>~/.sg-tightener/console.log</code>). <button class="btn" id="fRetry" type="button">Try again</button></p></div>` : "";
+    $("fAccounts").innerHTML = (building ? `<div class="card empty-state" style="grid-column:1/-1">${loading(`${refusedData.accounts.length.toLocaleString(LOC)} account${refusedData.accounts.length === 1 ? "" : "s"} shown · ${building.toLocaleString(LOC)} more being worked out from the flow logs read${prog}, the page fills in by itself`)}</div>`
+      : old ? `<div class="card empty-state" style="grid-column:1/-1">${loading(`Showing the last figures for ${old.toLocaleString(LOC)} account${old === 1 ? "" : "s"} while an upgrade rebuilds them${prog}; the page updates by itself`)}</div>` : "")
       + failed || (refusedData.accounts.length ? "" : noFlowLogs(refusedData.no_flow_logs_read || 0));
     $("fRetry")?.addEventListener("click", async (ev) => {
       ev.target.disabled = true;
@@ -4062,17 +4061,17 @@ section.nodata .card:not(.empty-state) { display: none; }
       sev: (a, b) => b.crit - a.crit || b.high - a.high || b.inside - a.inside || b.refused - a.refused}[how];
     const need = xs.filter((s) => s.why.length).sort(order), rest = xs.filter((s) => !s.why.length).sort(order);
     const trend = (s) => s.change == null ? '<span class="muted" title="The flow logs read do not reach back two days">—</span>'
-      : `<span style="color:${s.change > 0 ? "var(--bad)" : s.change < 0 ? "var(--good)" : "var(--ink-2)"}">${s.change > 0 ? "▲ +" : s.change < 0 ? "▼ " : ""}${s.change.toLocaleString()}</span>${s.pct != null && s.pct !== Infinity && s.change ? ` <span class="muted">(${s.pct > 0 ? "+" : ""}${Math.round(s.pct * 100)}%)</span>` : ""}`;
-    const row = (s) => `<tr><td><b>${esc(s.name || s.account)}</b><div class="muted"><code>${esc(s.account)}</code></div></td><td class="num">${s.refused.toLocaleString()}</td><td class="num">${big(s.flows)}</td>
-      <td class="num">${trend(s)}</td><td class="num">${!s.history ? '<span class="muted" title="The flow logs read for this account start inside the last two days, so every source would look new: read further back on the Overview">—</span>' : s.fresh ? `<b style="color:var(--bad)">${s.fresh.toLocaleString()}${s.listed < s.refused ? "+" : ""}</b>` : "0"}</td><td class="num"><span style="color:${s.crit ? "var(--bad)" : "inherit"}">${s.crit}</span> · ${s.high}</td>
+      : `<span style="color:${s.change > 0 ? "var(--bad)" : s.change < 0 ? "var(--good)" : "var(--ink-2)"}">${s.change > 0 ? "▲ +" : s.change < 0 ? "▼ " : ""}${s.change.toLocaleString(LOC)}</span>${s.pct != null && s.pct !== Infinity && s.change ? ` <span class="muted">(${s.pct > 0 ? "+" : ""}${Math.round(s.pct * 100)}%)</span>` : ""}`;
+    const row = (s) => `<tr><td><b>${esc(s.name || s.account)}</b><div class="muted"><code>${esc(s.account)}</code></div></td><td class="num">${s.refused.toLocaleString(LOC)}</td><td class="num">${big(s.flows)}</td>
+      <td class="num">${trend(s)}</td><td class="num">${!s.history ? '<span class="muted" title="The flow logs read for this account start inside the last two days, so every source would look new: read further back on the Overview">—</span>' : s.fresh ? `<b style="color:var(--bad)">${s.fresh.toLocaleString(LOC)}${s.listed < s.refused ? "+" : ""}</b>` : "0"}</td><td class="num"><span style="color:${s.crit ? "var(--bad)" : "inherit"}">${s.crit}</span> · ${s.high}</td>
       <td>${s.why.length ? s.why.map(esc).join(" · ") : '<span class="muted">nothing stands out</span>'}</td><td>${top2(s.byGroup, "group")}${top2(s.byAsset, "asset")}</td><td><button class="btn primary sm" data-resolve="${esc(s.account)}">Resolve</button></td></tr>`;
     const all = attAll ? need.concat(rest) : need, printing = document.body.classList.contains("print-att");
     const ap = printing ? {a: 0, b: all.length, bar: ""} : page("att", all.length, drawAttention);
     $("fAttRows").innerHTML = all.slice(ap.a, ap.b).map(row).join("")
-      || `<tr><td colspan="9" class="muted">No account stands out: ${xs.length.toLocaleString()} refused something, all of it low.</td></tr>`;
+      || `<tr><td colspan="9" class="muted">No account stands out: ${xs.length.toLocaleString(LOC)} refused something, all of it low.</td></tr>`;
     $("fAttPg").innerHTML = ap.bar;
     pagerAfter($("fAttRows"), ap.bar);
-    $("fAttMore").innerHTML = rest.length ? `<p class="small" style="margin:8px 0 0"><button class="btn sm" id="fAttAll">${attAll ? "Only those that need attention" : `Show the other ${rest.length.toLocaleString()} account${rest.length === 1 ? "" : "s"}`}</button></p>` : "";
+    $("fAttMore").innerHTML = rest.length ? `<p class="small" style="margin:8px 0 0"><button class="btn sm" id="fAttAll">${attAll ? "Only those that need attention" : `Show the other ${rest.length.toLocaleString(LOC)} account${rest.length === 1 ? "" : "s"}`}</button></p>` : "";
     $("fAttAll")?.addEventListener("click", () => { attAll = !attAll; drawAttention(); });
   }
   $("fSort").addEventListener("change", drawAttention);
@@ -4148,9 +4147,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const showAppr = $("fApprShow").checked, hiddenAppr = showAppr ? 0 : refusedData.rows.filter((r) => r.approved_scanner).length;
     const shown = refusedData.rows.filter((r) => (showAppr || !r.approved_scanner) && (!issFilter || r.hint === issFilter) && (!sev || r.sev === sev) && (!acct || r.account === acct) && (!risky || r.risky) && (!nw || r.new) && whereOk(r) && (!q ||
       rowText(r).includes(q)));
-    $("fN").textContent = `${shown.length.toLocaleString()} of ${refusedData.rows.length.toLocaleString()}${hiddenAppr ? ` (${hiddenAppr.toLocaleString()} from approved scanners hidden)` : ""}`;
+    $("fN").textContent = `${shown.length.toLocaleString(LOC)} of ${refusedData.rows.length.toLocaleString(LOC)}${hiddenAppr ? ` (${hiddenAppr.toLocaleString(LOC)} from approved scanners hidden)` : ""}`;
     drawRefusedChart(acct);
-    $("fInsightNote").textContent = `${shown.length.toLocaleString()} refused source${shown.length === 1 ? "" : "s"}${acct ? "" : ` in ${new Set(shown.map((r) => r.account)).size.toLocaleString()} accounts`}`;
+    $("fInsightNote").textContent = `${shown.length.toLocaleString(LOC)} refused source${shown.length === 1 ? "" : "s"}${acct ? "" : ` in ${new Set(shown.map((r) => r.account)).size.toLocaleString(LOC)} accounts`}`;
     $("fInsights").innerHTML = insightsHtml(shown, {accounts: !acct, click: true});
     drawScanners(shown);
     const fp = page("refused", shown.length, drawRefused);
@@ -4160,7 +4159,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <div class="muted small">${esc(r.name)}${r.type ? " · " + esc(r.type) : ""}${r.first_ever ? ` · first seen ${esc(when(r.first_ever))}${r.seen_before ? "" : r.new ? ", never before" : ""}` : ""}</div></td>
       <td><code>${esc(PROTO[r.proto] || r.proto)} ${esc(r.port)}</code>${r.risky ? " ⚠" : ""} <span class="muted small">${esc(r.port_class)}</span>
         <div class="muted small">${esc(r.kind)} ${esc(r.dst)} · ${esc(r.region)}${r.ports > 1 ? ` · ${r.ports} ports` : ""}</div>${r.exposure ? `<div class="small" title="How traffic from the internet reached this destination">${esc(r.exposure)}</div>` : ""}${r.privatelink ? '<span class="pill" style="--p:var(--accent)" title="A PrivateLink (VPC) endpoint: traffic to a service through its endpoint, a different risk from reaching a host">PrivateLink endpoint</span>' : ""}</td>
-      <td>${Number(r.flows).toLocaleString()}</td><td class="small">${esc(when(r.last))}</td>
+      <td>${Number(r.flows).toLocaleString(LOC)}</td><td class="small">${esc(when(r.last))}</td>
       <td>${esc(r.verdict)}<div class="muted small">${esc(r.reason)}</div>${r.hint && (refusedData.issues || {})[r.hint] ? `<div class="small" style="margin-top:4px"><span class="pill" style="--p:var(--accent)" title="${esc(refusedData.issues[r.hint].cause)}">likely: ${esc(refusedData.issues[r.hint].title)}</span></div>` : ""}</td>
       <td><button class="btn" data-rfix="${shown.indexOf(r)}" title="Who it is, everything it tried, why it was refused, and where a rule letting it in belongs">Fix…</button></td></tr>`).join("")
       || '<tr><td colspan="8" class="muted">Nothing matches.</td></tr>';
@@ -4174,12 +4173,12 @@ section.nodata .card:not(.empty-state) { display: none; }
   document.addEventListener("toggle", (ev) => { const k = ev.target.dataset && ev.target.dataset.keep; if (k) ev.target.open ? KEEP_OPEN.add(k) : KEEP_OPEN.delete(k); }, true);
   function ipsCell(x) {
     const ips = [...x.dsts].filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
-    const more = x.nd > ips.length ? `<div class="muted">+${(x.nd - ips.length).toLocaleString()} counted, not named</div>` : "";
+    const more = x.nd > ips.length ? `<div class="muted">+${(x.nd - ips.length).toLocaleString(LOC)} counted, not named</div>` : "";
     const list = ips.map((d) => `<code>${esc(d)}</code>`).join("<br>");
-    if (ips.length <= 5) return `<b>${x.nd.toLocaleString()}</b>${ips.length ? `<div class="small" style="text-align:left">${list}</div>` : ""}${more}`;
+    if (ips.length <= 5) return `<b>${x.nd.toLocaleString(LOC)}</b>${ips.length ? `<div class="small" style="text-align:left">${list}</div>` : ""}${more}`;
     const top5 = ips.slice(0, 5).map((d) => `<code>${esc(d)}</code>`).join("<br>");
     const k = `ips:${x.src}`;
-    return `<b>${x.nd.toLocaleString()}</b><details class="small screen-only" style="text-align:left" data-keep="${esc(k)}"${KEEP_OPEN.has(k) ? " open" : ""}><summary class="btn sm" style="margin:4px 0 0">View ${ips.length.toLocaleString()} IPs</summary><div style="max-height:240px;overflow:auto;margin-top:4px">${list}</div></details><div class="small print-only" style="text-align:left">${top5}<div class="muted">+${(x.nd - 5).toLocaleString()} more</div></div>`;
+    return `<b>${x.nd.toLocaleString(LOC)}</b><details class="small screen-only" style="text-align:left" data-keep="${esc(k)}"${KEEP_OPEN.has(k) ? " open" : ""}><summary class="btn sm" style="margin:4px 0 0">View ${ips.length.toLocaleString(LOC)} IPs</summary><div style="max-height:240px;overflow:auto;margin-top:4px">${list}</div></details><div class="small print-only" style="text-align:left">${top5}<div class="muted">+${(x.nd - 5).toLocaleString(LOC)} more</div></div>`;
   }
   // The account an internal source address belongs to: from the read, or the "Name (123456789012)" in its label
   function srcAcct(r) {
@@ -4251,13 +4250,13 @@ section.nodata .card:not(.empty-state) { display: none; }
     }
     const list = [...by.values()].map((x) => ({...x, own: srcAcct(x.rows[0]), np: Math.max(x.ports.size, x.pmax), nd: Math.max(x.dsts.size, x.dmax)}))
       .sort((a, b) => b.np - a.np || b.nd - a.nd || b.flows - a.flows).slice(0, Number($("fScanN").value) || 50);
-    $("fScanNote").textContent = `${list.length.toLocaleString()} of ${by.size.toLocaleString()} source IP addresses`;
+    $("fScanNote").textContent = `${list.length.toLocaleString(LOC)} of ${by.size.toLocaleString(LOC)} source IP addresses`;
     const fp = page("scan", list.length, () => drawScanners(shown));
     examShown = () => drawScanners(shown);
     if (EXAM.available === null) { EXAM.available = undefined; loadExam().then(() => examShown && examShown()); }
     $("fScanRows").innerHTML = list.slice(fp.a, fp.b).map((x, i) => { const r = x.rows.reduce((m, y) => (Number(y.flows) > Number(m.flows) ? y : m), x.rows[0]);
       return `<tr><td class="num">${fp.a + i + 1}</td><td><button class="btn sm" data-scanq="${esc(x.src)}" title="Everything known about this address"><code>${esc(x.src)}</code></button><b class="print-only"><code>${esc(x.src)}</code></b> <span class="pill" style="--p:${r.internal ? "var(--good)" : "var(--warn)"}">${r.internal ? "internal" : "external"}</span>${x.rows.some((y) => y.scan) ? ' <span class="pill" style="--p:var(--high)">scanning</span>' : ""}${x.rows.some((y) => y.kafka) ? ' <span class="pill" style="--p:var(--good)" title="An Amazon MSK broker answering its clients: replies, not a scan">Kafka replies</span>' : ""}${x.rows.some((y) => y.privatelink) ? ' <span class="pill" style="--p:var(--accent)" title="Some of what it was refused at are PrivateLink (VPC) endpoints: traffic to a service through its endpoint, a different risk from reaching a host">to PrivateLink endpoint</span>' : ""}${x.rows.some((y) => y.threat) ? ' <span class="pill" style="--p:var(--bad)">known malicious</span>' : ""}${x.rows.some((y) => y.tor) ? ' <span class="pill" style="--p:var(--bad)">Tor</span>' : ""}${x.own && [...x.accts].some((a) => a !== x.own) ? ' <span class="pill" style="--p:var(--bad)" title="It scanned hosts in other accounts than its own">cross-account</span>' : x.own ? ' <span class="pill" style="--p:var(--muted)" title="It only scanned hosts in its own account">self to self</span>' : ""}<div class="muted">${esc(r.name && r.name !== r.src ? r.name : "")}${r.type ? " · " + esc(r.type) : ""}</div>${x.own && ownerName(x.own) ? `<div class="small">Owner: <b>${esc(ownerName(x.own))}</b></div>` : ""}${x.rows.some((y) => y.approved_scanner) ? '<div><span class="pill" style="--p:var(--good)" title="Its account is on the approved scanners list: scanning from it is expected">approved scanner</span></div>' : x.own && x.rows.some((y) => y.scan) ? `<div><button class="btn sm" type="button" data-appr="${esc(x.own)}" title="Put ${esc(acctLabel(x.own))} on the approved scanners list: its hosts' scans become info, not critical">Approve its account</button></div>` : ""}</td>
-        <td class="num"><b>${Math.max(x.probes, x.np, x.nd).toLocaleString()}</b></td><td class="num"><b>${x.np.toLocaleString()}</b></td><td class="num">${ipsCell(x)}</td><td class="num">${x.flows.toLocaleString()}</td>
+        <td class="num"><b>${Math.max(x.probes, x.np, x.nd).toLocaleString(LOC)}</b></td><td class="num"><b>${x.np.toLocaleString(LOC)}</b></td><td class="num">${ipsCell(x)}</td><td class="num">${x.flows.toLocaleString(LOC)}</td>
         <td class="small">${destCell(x, x.own)}${exposedCell(x)}</td>
         <td>${[...x.pf.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => `<code style="white-space:nowrap">${esc(k)}</code>`).join("<br>")}</td><td>${esc(when(x.last))}</td>
         <td><button class="btn sm" data-scanfix="${esc(x.src)}" title="Who it is, everything it tried, why it was refused">Fix…</button>${r.internal && isPrivateIp(x.src) ? `<div style="margin-top:4px"><button class="btn sm screen-only" type="button" data-exam="${esc(x.src)}"${EXAM.available === false ? ` disabled title="${esc(EXAM.why || "")}"` : ' title="Ask the host itself what it is: nmap from this computer, about 2 minutes"'}>${EXAM.running.has(x.src) ? "Examining…" : EXAM.results[x.src] ? "Examine again" : "Examine"}</button></div>` : ""}</td></tr>${examRow(x.src)}`; }).join("")
@@ -4283,7 +4282,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       todo: "Look at <b>Let in</b> and <b>Ports</b> first. If an address you do not know was let in on a ⚠ door, ask that account's owner whether it should be. A large <b>Replied to us</b> just means we use it (a website or service we call): nothing to do.",
       terms: [["Let in", "Connections it started that our firewall rules allowed."], ["Refused", "Connections it started that were turned away."], ["Replied to us", "Answers it sent on connections our machines opened to it: not something it started."], ["⚠", "A risky door, such as remote login or a database."]],
       more: "Every account whose flow logs show this address, with flow counts. <b>Let in</b>: connections it started that our security groups allowed. <b>Refused</b>: connections it started that were blocked. <b>Replied to us</b>: traffic it sent back on connections <i>our</i> hosts opened to it (for example a website or API we call), so not something it started."})}<div class="scroll"><table class="small"><thead><tr><th>Account</th><th class="num" title="Connections it started that our security groups allowed">Let in</th><th class="num" title="Connections it started that were blocked">Refused</th><th class="num" title="Traffic it sent back on connections our hosts opened to it">Replied to us</th><th>Ports (busiest)</th><th>First</th><th>Last</th></tr></thead><tbody>${P.seen.map((r) => `<tr><td><b>${esc(r.account_name || r.account)}</b> <code>${esc(r.account)}</code><div class="muted">${r.regions.map(esc).join(", ")}${r.scan ? ' · <span style="color:var(--bad)">scanned ' + r.ports_refused + " ports</span>" : ""}</div></td>
-      <td class="num">${Number(r.let_in).toLocaleString()}</td><td class="num">${Number(r.refused).toLocaleString()}</td><td class="num">${Number(r.replies).toLocaleString()}</td>
+      <td class="num">${Number(r.let_in).toLocaleString(LOC)}</td><td class="num">${Number(r.refused).toLocaleString(LOC)}</td><td class="num">${Number(r.replies).toLocaleString(LOC)}</td>
       <td>${r.ports.map((p) => `<span title="${esc(p.svc)} · ${esc(p.cls)}"><code>${esc(p.proto)} ${esc(p.port)}</code>${p.risky ? " ⚠" : ""} <span class="muted">${esc(p.svc)}${p.refused && !p.let_in ? " (refused)" : ""}</span></span>`).join("<br>")}</td>
       <td>${esc(when(r.first))}</td><td>${esc(when(r.last))}</td></tr>`).join("")}</tbody></table></div>` : "";
     const ours = P.ours.length ? `<h3>Our interfaces with this address</h3>${intro({what: "This address is one of ours. Each row is a network connection (interface) that holds it: the account, the machine, its operating system, and the security groups (firewall rule sets) on it.",
@@ -4350,8 +4349,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     const panel = (title, k, items, color = "var(--accent)") => {
       if (!items.length) return "";
       const max = Math.max(1, ...items.map((e) => e.flows));
-      return `<div class="ip"><h4>${esc(title)} <span class="muted small">${items.length.toLocaleString()}</span></h4>${items.slice(0, top).map((e) => `<div class="ir${click ? " click" : ""}" data-ik="${k}" data-iv="${esc(e.key)}" title="${esc(e.label)}${e.sub ? " · " + esc(e.sub) : ""}"><span class="l">${k === "src" || k === "dst" || k === "port" ? `<code>${esc(e.label)}</code>` : esc(e.label)}${e.sub ? ` <span class="muted small">${esc(e.sub)}</span>` : ""}</span>
-        <span class="n">${e.srcs.size.toLocaleString()} src · ${big(e.flows)} flows</span><span class="t"><i style="width:${Math.max(2, (100 * e.flows) / max).toFixed(1)}%;background:${e.color || color}"></i></span></div>`).join("")}${items.length > top ? `<div class="muted small" style="padding:2px 4px">and ${(items.length - top).toLocaleString()} more</div>` : ""}</div>`;
+      return `<div class="ip"><h4>${esc(title)} <span class="muted small">${items.length.toLocaleString(LOC)}</span></h4>${items.slice(0, top).map((e) => `<div class="ir${click ? " click" : ""}" data-ik="${k}" data-iv="${esc(e.key)}" title="${esc(e.label)}${e.sub ? " · " + esc(e.sub) : ""}"><span class="l">${k === "src" || k === "dst" || k === "port" ? `<code>${esc(e.label)}</code>` : esc(e.label)}${e.sub ? ` <span class="muted small">${esc(e.sub)}</span>` : ""}</span>
+        <span class="n">${e.srcs.size.toLocaleString(LOC)} src · ${big(e.flows)} flows</span><span class="t"><i style="width:${Math.max(2, (100 * e.flows) / max).toFixed(1)}%;background:${e.color || color}"></i></span></div>`).join("")}${items.length > top ? `<div class="muted small" style="padding:2px 4px">and ${(items.length - top).toLocaleString(LOC)} more</div>` : ""}</div>`;
     };
     const flag = (D) => Object.entries(D).map(([k, [label, f, color]]) => { const xs = rows.filter(f); return {key: k, label, flows: xs.reduce((s, r) => s + Number(r.flows || 0), 0), srcs: new Set(xs.map((r) => r.src)), color}; }).filter((e) => e.srcs.size);
     return [
@@ -4405,7 +4404,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("resolveRemediate").dataset.fix = acct || "";
     const n = (f) => rows.filter(f).length, flows = rows.reduce((s, r) => s + Number(r.flows || 0), 0);
     const facts = `<div class="facts">
-      <div><span class="muted small">Refused sources</span><b>${(a?.refused || rows.length).toLocaleString()}</b>${a?.refused > rows.length ? `<span class="muted small">the ${rows.length.toLocaleString()} busiest listed here</span>` : ""}</div>
+      <div><span class="muted small">Refused sources</span><b>${(a?.refused || rows.length).toLocaleString(LOC)}</b>${a?.refused > rows.length ? `<span class="muted small">the ${rows.length.toLocaleString(LOC)} busiest listed here</span>` : ""}</div>
       <div><span class="muted small">Refused flows</span><b>${big(flows)}</b></div>
       <div><span class="muted small">Critical · high</span><b><span style="color:var(--bad)">${n((r) => r.sev === "critical")}</span> · ${n((r) => r.sev === "high")}</b></div>
       <div><span class="muted small">External · internal</span><b>${n((r) => !r.internal)} · ${n((r) => r.internal)}</b></div>
@@ -4447,11 +4446,11 @@ section.nodata .card:not(.empty-state) { display: none; }
     const {rows, filter, acct} = resolveState;
     const shown = filter ? rows.filter((r) => matchInsight(r, filter.k, filter.v)) : rows;
     const pg = resolveState.all ? {a: 0, b: shown.length, bar: ""} : page("resolve", shown.length, drawResolveRows);
-    $("rsFilter").innerHTML = (filter ? `<p class="small">Only <b>${esc(filter.label)}</b>: ${shown.length.toLocaleString()} of ${rows.length.toLocaleString()} <button class="btn sm" id="rsAll">Show all</button></p>` : "") + pg.bar;
+    $("rsFilter").innerHTML = (filter ? `<p class="small">Only <b>${esc(filter.label)}</b>: ${shown.length.toLocaleString(LOC)} of ${rows.length.toLocaleString(LOC)} <button class="btn sm" id="rsAll">Show all</button></p>` : "") + pg.bar;
     $("rsRows").innerHTML = shown.slice(pg.a, pg.b).map((r, i) => `<tr><td><span class="pill" style="--p:${SEV[r.sev]}">${esc(r.sev)}</span></td>${acct ? "" : `<td>${esc(r.account_name || r.account)}${ownerLine(r.account)}</td>`}
       <td><code>${esc(r.src)}</code> ${pills(r)}<div class="muted">${esc(r.name)}${r.cat ? " · " + esc(tname(r.cat)) : ""}</div></td>
       <td><code>${esc(portOf(r))}</code>${r.risky ? " ⚠" : ""} <span class="muted">${esc(r.port_class)}</span><div class="muted">${esc(r.kind)} ${esc(r.dst)}${r.ports > 1 ? ` · ${r.ports} ports` : ""}${r.dsts > 1 ? ` · ${r.dsts} addresses` : ""}</div></td>
-      <td class="num">${Number(r.flows).toLocaleString()}</td>
+      <td class="num">${Number(r.flows).toLocaleString(LOC)}</td>
       <td><b>${esc(r.title || r.verdict)}</b>${r.action && r.action !== "None." ? `<div class="muted">${esc(r.action)}</div>` : ""}</td>
       <td><button class="btn" data-rsfix="${pg.a + i}">Fix…</button></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Nothing matches.</td></tr>`;
     pagerAfter($("rsRows"), pg.bar);
@@ -4472,7 +4471,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     let F;
     try { F = await api(`/api/outbound-fixes?account=${encodeURIComponent(account)}`); }
     catch (e) { $("ofixBody").innerHTML = `<div class="flash err"><b>The fixes could not be worked out.</b> ${esc(e.message)}</div>`; return; }
-    $("ofixSub").textContent = `${account} · ${F.rules.toLocaleString()} rule(s) too wide on ${F.groups.length} group(s) · ${F.egress_read ? "fixes from the outbound flow logs read" : "outbound flow logs not read yet: the exact rules are known after a read with outbound traffic"}`;
+    $("ofixSub").textContent = `${account} · ${F.rules.toLocaleString(LOC)} rule(s) too wide on ${F.groups.length} group(s) · ${F.egress_read ? "fixes from the outbound flow logs read" : "outbound flow logs not read yet: the exact rules are known after a read with outbound traffic"}`;
     const asset = (x) => `<tr><td><code>${esc(x.instance || x.eni)}</code> ${esc(x.name || "")}</td><td>${esc(x.kind)}</td><td><code>${esc(x.ip)}</code>${x.public ? ` <span class="pill" style="--p:var(--warn)">public ${esc(x.public)}</span>` : ""}</td></tr>`;
     const rule = (r) => `<div class="ofix-rule">
       <div><h4>Today</h4><span class="pill" style="--p:${OCLS[r.cls][1]}">${esc(OCLS[r.cls][0])}</span> <span class="pill" style="--p:${OSEV[r.sev]}">${esc(r.sev)}</span>
@@ -4515,7 +4514,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     catch (e) { $("rdBody").innerHTML = `<div class="flash err"><b>The details could not be read.</b> ${esc(e.message)}</div>`; return; }
     const T = D.total || {}, who = D.who || {};
     $("rdSub").textContent = `${who.name || "unknown"} · ${nm} ${account} · ${when(D.since)} to ${when(D.end)}`;
-    const n = (v) => Number(v || 0).toLocaleString();
+    const n = (v) => Number(v || 0).toLocaleString(LOC);
     const tiles = [["Resets", n(T.resets), `${n(T.in)} by the source · ${n(T.out)} by your side`], ["Connections accepted", n(T.accepted), T.accepted ? `${(100 * (T.resets || 0) / T.accepted).toFixed(1)}% of them reset` : ""],
       ["Connections refused", n(T.refused), "turned away by a security group or network ACL"], ["Hours with resets", n(T.hours), `of ${D.hours.length} hour(s) it was seen`]]
       .map(([k, v, sub]) => `<div><span class="muted small">${k}</span><b>${v}</b><span class="muted small">${esc(sub)}</span></div>`).join("");
@@ -4589,7 +4588,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     let D;
     try { D = await api("/api/group-detail", {account: o.account, region: o.region, group: o.gid, from: o.from, to: o.to, rules: (o.rules || []).map((r) => ({proto: r.proto, from: r.from, to: r.to, source: r.source, action: r.action, new: r.new}))}); }
     catch (e) { $("gdBody").innerHTML = `${o.top || ""}<div class="flash err"><b>The details could not be read.</b> ${esc(e.message)}</div>`; o.wire?.($("gdBody")); return; }
-    const T = D.total, n = (v) => Number(v || 0).toLocaleString(), per = D.step === 3600 ? "hour" : "day";
+    const T = D.total, n = (v) => Number(v || 0).toLocaleString(LOC), per = D.step === 3600 ? "hour" : "day";
     $("gdSub").textContent = `${o.gid} · ${o.region} · ${D.vpc}${D.description ? " · " + D.description : ""} · ${acctLabel(o.account)} · ${when(D.from)} to ${when(D.to)}`;
     const tiles = [["Source IP addresses let in", n(T.sources), "used one of its inbound rules"], ["Connections let in", n(T.flows), "through its rules"],
       ["Would be refused after", n(T.lost), T.lost ? "check each below before applying" : "the new rules keep every one"], ["Interfaces it protects", n(T.enis), `${n(T.other)} other source(s) came in through their other groups`],
@@ -4813,7 +4812,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   function drawCombo() {
     const q = $("fQ").value.toLowerCase().trim(), G = comboItems(q);
     let i = 0;
-    $("fQList").innerHTML = G.map(([g, k, xs]) => `<div class="cg">${esc(g)}</div>${xs.map((e) => `<div class="co" role="option" data-i="${i++}" data-k="${k}" data-v="${esc(k === "acct" ? e.key : e.label)}"><span>${esc(e.label)}${e.sub && e.sub !== e.label ? ` <span class="muted small">${esc(e.sub)}</span>` : ""}</span><span class="n">${e.srcs.size.toLocaleString()} src</span></div>`).join("")}`).join("")
+    $("fQList").innerHTML = G.map(([g, k, xs]) => `<div class="cg">${esc(g)}</div>${xs.map((e) => `<div class="co" role="option" data-i="${i++}" data-k="${k}" data-v="${esc(k === "acct" ? e.key : e.label)}"><span>${esc(e.label)}${e.sub && e.sub !== e.label ? ` <span class="muted small">${esc(e.sub)}</span>` : ""}</span><span class="n">${e.srcs.size.toLocaleString(LOC)} src</span></div>`).join("")}`).join("")
       || '<div class="co muted">Nothing refused matches</div>';
     comboAt = -1;
     $("fQList").hidden = false;
@@ -4857,9 +4856,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const all = (refusedData?.accounts || []).map((a) => ({id: a.account, name: a.name || "", n: a.refused || n[a.account] || 0}));
     const hit = (q && q !== cur ? all.filter((a) => (a.name + " " + a.id).toLowerCase().includes(q)) : all).sort((x, y) => y.n - x.n || x.name.localeCompare(y.name));
     acctAt = hit.length && q && q !== cur ? 0 : -1;
-    $("fAcctList").innerHTML = `<div class="co" role="option" data-v=""><span>Every account</span><span class="n">${all.length.toLocaleString()}</span></div>`
+    $("fAcctList").innerHTML = `<div class="co" role="option" data-v=""><span>Every account</span><span class="n">${all.length.toLocaleString(LOC)}</span></div>`
       + (hit.length ? `<div class="cg">${q && q !== cur ? `${hit.length} matching` : "Accounts, most refused sources first"}</div>` : `<div class="cg">No account matches "${esc(q)}"</div>`)
-      + hit.slice(0, 200).map((a, j) => `<div class="co${j === acctAt ? " act" : ""}" role="option" data-v="${esc(a.id)}"><span>${esc(a.name || a.id)} <span class="muted small">${esc(a.id)}</span></span><span class="n">${a.n.toLocaleString()} src</span></div>`).join("");
+      + hit.slice(0, 200).map((a, j) => `<div class="co${j === acctAt ? " act" : ""}" role="option" data-v="${esc(a.id)}"><span>${esc(a.name || a.id)} <span class="muted small">${esc(a.id)}</span></span><span class="n">${a.n.toLocaleString(LOC)} src</span></div>`).join("");
     $("fAcctList").hidden = false;
     $("fAcctQ").setAttribute("aria-expanded", "true");
   }
@@ -4939,7 +4938,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     return `<p class="small" style="margin:0 0 6px"><span class="pill" style="--p:${o ? "var(--good)" : dc ? "var(--accent)" : priv ? "var(--warn)" : "var(--high)"}">${kind}</span> <code>${esc(r.src)}</code>${priv ? ` in ${nm(r.account, r.account_name)}` : ""}</p>
       <div class="facts">${cell(o ? "Account" : "Owner", owner, ownerSub)}${cell("In this account?", inAcct, "")}${cell("Host", host, hostSub)}
       ${cell("Operating system", esc(o?.os || (o ? "not an EC2 instance" : "unknown")), o?.image ? "image " + esc(o.image) : "")}${cell("Created", o?.launched ? esc(when(o.launched)) : "—", o?.launched ? "" : o?.instance ? "read the account again for launch times" : "EC2 instances only")}
-      ${other}${cell("Scanned other assets?", scanned ? '<span style="color:var(--bad)">Yes</span>' : '<span style="color:var(--good)">No</span>', `${ports.toLocaleString()} port${ports === 1 ? "" : "s"} on ${addrs.toLocaleString()} address${addrs === 1 ? "" : "es"}${priv ? " in this account" : ""}`)}</div>
+      ${other}${cell("Scanned other assets?", scanned ? '<span style="color:var(--bad)">Yes</span>' : '<span style="color:var(--good)">No</span>', `${ports.toLocaleString(LOC)} port${ports === 1 ? "" : "s"} on ${addrs.toLocaleString(LOC)} address${addrs === 1 ? "" : "es"}${priv ? " in this account" : ""}`)}</div>
       ${elsewhere.length ? `<p class="muted small">${elsewhere.length} interface(s) in other accounts hold ${esc(r.src)} too: ${elsewhere.slice(0, 3).map((x) => `${nm(x.account, x.account_name)} ${esc(x.instance || x.eni)}`).join("; ")}. Those are other machines unless the VPCs are connected.</p>` : ""}`;
   }
   function exportFixPdf() {
@@ -4967,9 +4966,9 @@ section.nodata .card:not(.empty-state) { display: none; }
     const ruleTxt = (x) => `${esc(x.proto === "-1" ? "all traffic" : `${x.proto} ${x.from === x.to ? x.from : x.from + "-" + x.to}`)} from ${esc(x.source)}`;
     const who = [r.type && !["internal", "external"].includes(String(r.type).toLowerCase()) && `<b>${esc(r.type)}</b>`, r.provider && `provider ${esc(r.provider)}`, r.what && esc(r.what), r.service && `AWS service ${esc(r.service)}`, r.range && `in ${esc(r.range)}`, r.src_vpc && `VPC ${esc(r.src_vpc)}`].filter(Boolean).join(" · ");
     const facts = `<div class="facts">
-      <div><span class="muted small">Refused flows</span><b>${Number(r.flows).toLocaleString()}</b></div>
-      <div><span class="muted small">Ports tried</span><b>${Number(r.ports || 1).toLocaleString()}</b></div>
-      <div><span class="muted small">IP addresses tried</span><b>${Number(r.dsts || 1).toLocaleString()}</b></div>
+      <div><span class="muted small">Refused flows</span><b>${Number(r.flows).toLocaleString(LOC)}</b></div>
+      <div><span class="muted small">Ports tried</span><b>${Number(r.ports || 1).toLocaleString(LOC)}</b></div>
+      <div><span class="muted small">IP addresses tried</span><b>${Number(r.dsts || 1).toLocaleString(LOC)}</b></div>
       <div><span class="muted small">First refused</span><b style="font-size:14px">${esc(when(r.first))}</b></div>
       <div><span class="muted small">Last refused</span><b style="font-size:14px">${esc(when(r.last))}</b></div>
       <div><span class="muted small">First ever seen</span><b style="font-size:14px">${r.first_ever ? esc(when(r.first_ever)) : "—"}</b>${r.new ? '<span class="small" style="color:var(--bad)">new this week</span>' : r.seen_before ? '<span class="muted small">seen before this window</span>' : ""}</div></div>`;
@@ -4987,7 +4986,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       why: "This is what separates a broken application from someone probing. The same one or two doors again and again looks like an application that wants in; many doors, or ⚠ risky ones, looks like probing.",
       todo: "If these are services it should use, it may need letting in (see the recommendation above). If it tried many doors or ⚠ ones, keep refusing it, and if it is one of our machines, ask its owner why it is probing.",
       terms: [["Interface", "A machine's network connection."], ["⚠", "A risky door, such as remote login or a database."], ["How it got here", "The route its traffic took to reach us, for an internet source."]],
-      more: "Our interfaces, addresses and ports this source was refused at, busiest first. If these are services it should use, it may need letting in; if it tried many ports or ⚠ risky ones, it is probing: keep refusing it."})}<div class="scroll"><table class="small"><thead><tr><th>Interface</th><th>IP address</th><th>Port</th><th class="num">Flows</th><th>Refused by</th></tr></thead><tbody>${tg.map((t) => `<tr><td><code>${esc(t.eni)}</code><div class="muted">${esc(t.kind)}${t.desc ? " · " + esc(t.desc) : ""}${t.public ? ` · public ${esc(t.public)}` : ""}</div>${t.exposure ? `<div class="small"><b>How it got here:</b> ${esc(t.exposure)}</div>` : ""}</td><td><code>${esc(t.dst)}</code></td><td><code>${esc(PROTO[t.proto] || t.proto)} ${esc(t.port)}</code>${t.risky ? " ⚠" : ""} <span class="muted">${esc(t.port_class)}</span></td><td class="num">${Number(t.flows).toLocaleString()}</td><td>${esc(t.by || "Security group")}</td></tr>`).join("")}</tbody></table></div>${(r.ports || 1) > tg.length ? `<p class="muted small">The ${tg.length} busiest shown; it tried ${Number(r.ports).toLocaleString()} ports on ${Number(r.dsts || 1).toLocaleString()} IP addresses in all.</p>` : ""}`;
+      more: "Our interfaces, addresses and ports this source was refused at, busiest first. If these are services it should use, it may need letting in; if it tried many ports or ⚠ risky ones, it is probing: keep refusing it."})}<div class="scroll"><table class="small"><thead><tr><th>Interface</th><th>IP address</th><th>Port</th><th class="num">Flows</th><th>Refused by</th></tr></thead><tbody>${tg.map((t) => `<tr><td><code>${esc(t.eni)}</code><div class="muted">${esc(t.kind)}${t.desc ? " · " + esc(t.desc) : ""}${t.public ? ` · public ${esc(t.public)}` : ""}</div>${t.exposure ? `<div class="small"><b>How it got here:</b> ${esc(t.exposure)}</div>` : ""}</td><td><code>${esc(t.dst)}</code></td><td><code>${esc(PROTO[t.proto] || t.proto)} ${esc(t.port)}</code>${t.risky ? " ⚠" : ""} <span class="muted">${esc(t.port_class)}</span></td><td class="num">${Number(t.flows).toLocaleString(LOC)}</td><td>${esc(t.by || "Security group")}</td></tr>`).join("")}</tbody></table></div>${(r.ports || 1) > tg.length ? `<p class="muted small">The ${tg.length} busiest shown; it tried ${Number(r.ports).toLocaleString(LOC)} ports on ${Number(r.dsts || 1).toLocaleString(LOC)} IP addresses in all.</p>` : ""}`;
     const verdict = `<h3>Why it was refused</h3>${intro({what: "The console's verdict on this source: how serious it is, which kind of traffic it is, the reasoning, and the suggested action.",
       why: "The verdict decides the answer: internet noise is left alone, one of our machines scanning is a possible break-in, and wanted traffic being refused is a broken application.",
       todo: "Follow <b>Suggested</b> when it is shown. With no suggestion, or a severity of info, there is nothing to do."})}<p><span class="pill" style="--p:${SEV[r.sev]}">${esc(r.sev)}</span> <b>${esc(r.title || r.verdict)}</b></p><p class="small">${esc(r.reason)}</p>${r.action && r.action !== "None." ? `<p class="small"><b>Suggested:</b> ${esc(r.action)}</p>` : ""}`;
@@ -5013,7 +5012,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const recBox = `<div class="rec ${["keep", "done", "waiting"].includes(rec.kind) ? "keep" : ["nacl", "unknown", "own"].includes(rec.kind) ? "warn" : ""}"><b>${head}</b><p class="small" style="margin:6px 0">${esc(rec.why)}</p>
       ${rec.kind === "add" ? `<p class="small" style="margin:6px 0">The rule: inbound <code>${ruleTxt(f.rule)}</code> on <code>${esc(rec.group)}</code>. Source: ${esc(f.source_why)}.${g && g.interfaces > 1 ? ` It reaches all <b>${g.interfaces}</b> interfaces in that group.` : ""}</p>` : ""}
       ${rec.kind === "own" ? `<p class="small" style="margin:6px 0"><code>${esc(rec.command)}</code></p>` : ""}
-      ${can ? `<div class="acts" style="margin-top:8px"><input id="fixWhy" placeholder="Why it should be let in (required)" style="flex:1;min-width:240px" value="${rec.kind === "keep" ? "" : esc(`Refused ${Number(r.flows).toLocaleString()} flows from ${r.name || r.src} on ${PROTO[r.proto] || r.proto} ${r.port} (${r.verdict}).`)}"><input id="fixTicket" placeholder="Ticket (optional)" style="width:150px">
+      ${can ? `<div class="acts" style="margin-top:8px"><input id="fixWhy" placeholder="Why it should be let in (required)" style="flex:1;min-width:240px" value="${rec.kind === "keep" ? "" : esc(`Refused ${Number(r.flows).toLocaleString(LOC)} flows from ${r.name || r.src} on ${PROTO[r.proto] || r.proto} ${r.port} (${r.verdict}).`)}"><input id="fixTicket" placeholder="Ticket (optional)" style="width:150px">
         <select id="fixGroup" aria-label="Group to add it to">${f.alternatives.map((x) => `<option value="${esc(x.group)}" ${x.group === rec.group ? "selected" : ""}>${esc(x.name || x.group)} · ${x.interfaces} interface${x.interfaces === 1 ? "" : "s"}${x.serves_port ? ` · already serves ${esc(f.port)}` : ""}${x.group === rec.group && rec.kind === "add" ? " (recommended)" : ""}</option>`).join("")}</select>
         ${alsoHtml(r, f)}<button class="btn ${rec.kind === "add" ? "primary" : ""}" id="fixGo">${rec.kind === "add" ? "Propose this rule" : "Propose anyway"}</button></div>
         <p class="muted small" id="fixMsg" style="margin:6px 0 0">A change request: nothing changes in AWS until a second person approves it and it is applied.</p>` : ""}</div>`;
@@ -5056,8 +5055,8 @@ section.nodata .card:not(.empty-state) { display: none; }
   const mv = {by: "cat", scale: "abs"};
   const KCOL = {internal: "#2a78d6", datacentre: "#7357c9", aws: "#e8a317", saas: "#2f9e5b", internet: "#d03b3b"};
   const TCOL = {internal: "#2a78d6", datacentre: "#7357c9", aws: "#e8a317", cdn: "#4fa3a5", security: "#0f9d9a", saas: "#2f9e5b", partner: "#8bc34a", hosting: "#b1afa6", scanner: "#e0673a", anon: "#8a5a2b", threat: "#9b1c1c", other: "#d03b3b"};
-  const unit = (v) => v >= 100 ? Math.round(v).toLocaleString() : v.toFixed(1).replace(/\.0$/, "");
-  const big = (n) => n >= 1e9 ? `${unit(n / 1e9)}B` : n >= 1e6 ? `${unit(n / 1e6)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Number(n || 0).toLocaleString();
+  const unit = (v) => v >= 100 ? Math.round(v).toLocaleString(LOC) : v.toFixed(1).replace(/\.0$/, "");
+  const big = (n) => n >= 1e9 ? `${unit(n / 1e9)}B` : n >= 1e6 ? `${unit(n / 1e6)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Number(n || 0).toLocaleString(LOC);
   // Chart axes: volumes up the side (0, a quarter, half, three quarters, the top) with dashed lines, and dates
   // (or hours, for two days or less) along the bottom, so every chart can be read on its own
   // A round top for a chart's scale and the step between its ticks (1, 2, 2.5 or 5 times a power of ten, whole
@@ -5117,7 +5116,9 @@ section.nodata .card:not(.empty-state) { display: none; }
   const fdims = () => LENSES[CUR.lens].dims;
   const fpoints = (a) => fdims().reduce((t, d) => t + POINTS[d[2](a)], 0);
   const fworst = (a) => Math.max(0, ...fdims().map((d) => d[2](a)));
-  const LCOL = ["var(--good)", "var(--warn)", "var(--high)", "var(--bad)"];
+  // Severity has its own colour names, so a change to a status or category colour cannot recolour a risk level by accident.
+  const LCOL = ["var(--sev-low)", "var(--sev-medium)", "var(--sev-high)", "var(--sev-critical)"], LNAME = ["low", "medium", "high", "critical"];
+  const lvlPill = (lvl) => `<span class="pill" style="--p:${LCOL[lvl]}">${LNAME[lvl]}</span>`;
   const money = (n) => n >= 1e6 ? `$${(n / 1e6).toFixed(1)}m` : n >= 1e3 ? `$${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : `$${Math.round(n)}`;
   // The owner is whichever Organizations tag is picked; by default Product Head, else the one naming an owner, else the tag that splits
   // the accounts into the most groups while still a readable chart (40 or fewer).
@@ -5206,12 +5207,12 @@ section.nodata .card:not(.empty-state) { display: none; }
     const fmtX = (v) => spendKnown ? money(v) : big(v);
     let g = `<rect x="${px(mid)}" y="${T}" width="${W - R - px(mid)}" height="${py(100) - T}" fill="var(--bad)" opacity=".07"/><text x="${W - R - 6}" y="${T + 14}" text-anchor="end" class="fl">Start here</text>`;
     for (const v of ticks(x0, x1)) g += `<line x1="${px(v)}" x2="${px(v)}" y1="${T}" y2="${H - B}" class="fg"/><text x="${px(v)}" y="${H - B + 18}" text-anchor="middle" class="fl">${fmtX(v)}</text>`;
-    for (const v of ticks(y0, y1)) g += `<line x1="${L}" x2="${W - R}" y1="${py(v)}" y2="${py(v)}" class="fg"/><text x="${L - 8}" y="${py(v) + 4}" text-anchor="end" class="fl">${v.toLocaleString()}</text>`;
+    for (const v of ticks(y0, y1)) g += `<line x1="${L}" x2="${W - R}" y1="${py(v)}" y2="${py(v)}" class="fg"/><text x="${L - 8}" y="${py(v) + 4}" text-anchor="end" class="fl">${v.toLocaleString(LOC)}</text>`;
     g += `<line x1="${L}" x2="${W - R}" y1="${py(100)}" y2="${py(100)}" class="fd"/><text x="${px(mid) - 6}" y="${py(100) - 5}" text-anchor="end" class="fl" style="paint-order:stroke;stroke:var(--surface);stroke-width:3px">A critical ↑</text>`;
     g += `<line x1="${px(mid)}" x2="${px(mid)}" y1="${T}" y2="${H - B}" class="fd"/><text x="${px(mid)}" y="${H - B - 6}" text-anchor="middle" class="fl">Middle ${F.by === "owner" ? "owner" : "account"}</text>`;
     g += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle" class="fl">Importance: ${what}</text><text transform="translate(14 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle" class="fl">${LENSES[F.lens].name} risk points</text>`;
     const order = [...items].sort((p, q) => q.size - p.size);
-    g += order.map((i) => `<circle cx="${px(i.x)}" cy="${py(i.y)}" r="${rad(i.size)}" fill="${LCOL[i.lvl]}" fill-opacity="${F.pick === i.key ? 1 : 0.7}" stroke="${F.pick === i.key ? "var(--ink)" : "var(--surface)"}" stroke-width="${F.pick === i.key ? 2.5 : 1.5}" data-fkey="${esc(i.key)}" style="cursor:pointer"><title>${esc(i.label)}: ${i.y.toLocaleString()} risk points, ${fmtX(i.x)}${F.by === "owner" ? `, ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</title></circle>`).join("");
+    g += order.map((i) => `<circle cx="${px(i.x)}" cy="${py(i.y)}" r="${rad(i.size)}" fill="${LCOL[i.lvl]}" fill-opacity="${F.pick === i.key ? 1 : 0.7}" stroke="${F.pick === i.key ? "var(--ink)" : "var(--surface)"}" stroke-width="${F.pick === i.key ? 2.5 : 1.5}" data-fkey="${esc(i.key)}" style="cursor:pointer"><title>${esc(i.label)}: ${i.y.toLocaleString(LOC)} risk points, ${fmtX(i.x)}${F.by === "owner" ? `, ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</title></circle>`).join("");
     // labels for the top of the "Start here" corner, each placed where it overlaps no other label (or left out)
     const boxes = [], clash = (b) => b.x0 < L || b.x1 > W - R || b.y0 < T || boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
     for (const i of top.filter((i) => labelled.has(i.key))) {
@@ -5223,7 +5224,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       g += `<text x="${at.x0 + w / 2}" y="${at.y0 + 12}" text-anchor="middle" class="fn">${esc(t)}</text>`;
     }
     const ymax = Math.max(1, ...items.map((i) => i.y));
-    $(F.id).innerHTML = few ? `<div class="fewbars">${[...items].sort((p, q) => q.y - p.y || q.x - p.x).map((i) => `<button type="button" class="fewbar" data-fkey="${esc(i.key)}" aria-pressed="${F.pick === i.key}"><span class="fb-name">${esc(i.label)}</span><span class="fb-track"><i style="width:${Math.max(1, i.y / ymax * 100)}%;background:${LCOL[i.lvl]}"></i></span><span class="fb-val"><b>${i.y.toLocaleString()}</b> risk points · ${fmtX(i.x)}${own ? ` · ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</span></button>`).join("")}</div>`
+    $(F.id).innerHTML = few ? `<div class="fewbars">${[...items].sort((p, q) => q.y - p.y || q.x - p.x).map((i) => `<button type="button" class="fewbar" data-fkey="${esc(i.key)}" aria-pressed="${F.pick === i.key}"><span class="fb-name">${esc(i.label)}</span><span class="fb-track"><i style="width:${Math.max(1, i.y / ymax * 100)}%;background:${LCOL[i.lvl]}"></i></span><span class="fb-val"><b>${i.y.toLocaleString(LOC)}</b> risk points · ${fmtX(i.x)}${own ? ` · ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</span></button>`).join("")}</div>`
       : items.length ? `<svg viewBox="0 0 ${W} ${H}" class="focus" role="img" aria-label="Risk points against importance, ${F.by === "owner" ? "by owner" : "by account"}">${g}</svg>` : "";
     for (const c of $(F.id).querySelectorAll("[data-fkey]")) c.addEventListener("click", () => { const k = c.dataset.fkey; F.pick = F.pick === k ? null : k; drawFocus(A, F); [...$(F.id).querySelectorAll("button[data-fkey]")].find((b) => b.dataset.fkey === k)?.focus(); });
     const pick = items.find((i) => i.key === F.pick);
@@ -5235,7 +5236,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     $(F.id + "List").innerHTML = list.length ? `<h4 style="margin:12px 0 4px">${pick ? esc(pick.label) : top.length ? "Start here" : "Highest risk"}</h4>${lp.bar}<table class="small"><thead><tr><th>${F.by === "owner" && !pick ? "Owner" : "Account"}</th><th>Risk points</th><th>${spendKnown ? "Spend a month" : "Interfaces"}</th><th>Why it is critical</th><th></th></tr></thead><tbody>${
       lrows.slice(lp.a, lp.b).map((i) => {
         const one = i.accounts.length === 1 ? i.accounts[0] : null;
-        return `<tr><td><span class="pill" style="--p:${LCOL[i.lvl]}">${["low", "medium", "high", "critical"][i.lvl]}</span> ${one && F.by === "owner" && !pick ? `${esc(i.label)} <span class="muted">${esc(one.name || one.account)}</span>` : esc(i.label)}${!one ? ` <span class="muted">${i.accounts.length} accounts</span>` : ""}</td><td><b>${i.y.toLocaleString()}</b></td><td>${fmtX(i.x)}</td><td>${why(i.accounts).join(", ") || '<span class="muted">nothing critical</span>'}</td><td>${one ? `<a class="btn primary" href="/review?account=${encodeURIComponent(one.account)}" target="_blank" rel="noopener">Review and tighten</a>` : `<button class="btn" data-fopen="${esc(i.key)}">Their accounts</button>`}</td></tr>`;
+        return `<tr><td>${lvlPill(i.lvl)} ${one && F.by === "owner" && !pick ? `${esc(i.label)} <span class="muted">${esc(one.name || one.account)}</span>` : esc(i.label)}${!one ? ` <span class="muted">${i.accounts.length} accounts</span>` : ""}</td><td><b>${i.y.toLocaleString(LOC)}</b></td><td>${fmtX(i.x)}</td><td>${why(i.accounts).join(", ") || '<span class="muted">nothing critical</span>'}</td><td>${one ? `<a class="btn primary" href="/review?account=${encodeURIComponent(one.account)}" target="_blank" rel="noopener">Review and tighten</a>` : `<button class="btn" data-fopen="${esc(i.key)}">Their accounts</button>`}</td></tr>`;
       }).join("")}</tbody></table>` : "";
     if (list.length) pagerAfter($(F.id + "List").querySelector("table"), lp.bar);
     if (F === OWN) drawOwnerRisk(A);
@@ -5257,7 +5258,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       .sort((p, q) => q.p[OWN.lens] - p.p[OWN.lens] || q.p.overall - p.p.overall);
     const known = A.some((a) => Object.keys(a.tags || {}).length || a.owner);
     const max = Object.fromEntries(keys.map((k) => [k, Math.max(1, ...rows.map((r) => r.p[k]))]));
-    const cell = (r, k) => `<td${k === OWN.lens ? ' style="font-weight:600"' : ""}><div class="stack" style="width:80px;display:inline-block;vertical-align:middle;margin-right:6px"><span style="width:${(r.p[k] / max[k]) * 100}%;background:var(--bad)"></span></div>${r.p[k].toLocaleString()}</td>`;
+    const cell = (r, k) => `<td${k === OWN.lens ? ' style="font-weight:600"' : ""}><div class="stack" style="width:80px;display:inline-block;vertical-align:middle;margin-right:6px"><span style="width:${(r.p[k] / max[k]) * 100}%;background:var(--bad)"></span></div>${r.p[k].toLocaleString(LOC)}</td>`;
     const rp = page("ownerRisk", rows.length, () => drawOwnerRisk(A));
     $("mOwnerRisk").innerHTML = intro({
       what: `One row per person named in the accounts' <b>${esc(OWN.tag || "owner")}</b> tag, with how many accounts they have and their risk points under each kind of risk: Overall (everything), External (from the internet), SaaS (from software suppliers and partners) and Internal (inside our own network). The bars compare each person with the highest in that column. Sorted by the kind of risk picked above, most first.`,
@@ -5266,7 +5267,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       terms: [["Risk points", "100 for each critical problem, 10 for each high, 1 for each medium, added across their accounts."]],
       more: "Risk points added across each owner's accounts, per kind of risk. Sorted by the risk chosen above. 50 owners to a page."})
       + (known ? "" : `<p class="small muted">No account tags are known yet: they are read from AWS Organizations, which needs a sign-in that reaches the management account.${M.owners_pending ? " Looking them up…" : ""}</p>`) +
-      `${rp.bar}<table class="small"><thead><tr><th>Owner</th><th>Accounts</th>${keys.map((k) => `<th>${LENSES[k].name}</th>`).join("")}<th></th></tr></thead><tbody>${rows.slice(rp.a, rp.b).map((r) => `<tr><td><span class="pill" style="--p:${LCOL[r.lvl]}">${["low", "medium", "high", "critical"][r.lvl]}</span> ${esc(r.o)}</td><td>${r.xs.length}</td>${keys.map((k) => cell(r, k)).join("")}<td><button class="btn" data-oown="${esc(r.o)}">Their accounts</button></td></tr>`).join("")}</tbody></table>`;
+      `${rp.bar}<table class="small"><thead><tr><th>Owner</th><th>Accounts</th>${keys.map((k) => `<th>${LENSES[k].name}</th>`).join("")}<th></th></tr></thead><tbody>${rows.slice(rp.a, rp.b).map((r) => `<tr><td>${lvlPill(r.lvl)} ${esc(r.o)}</td><td>${r.xs.length}</td>${keys.map((k) => cell(r, k)).join("")}<td><button class="btn" data-oown="${esc(r.o)}">Their accounts</button></td></tr>`).join("")}</tbody></table>`;
     pagerAfter($("mOwnerRisk").querySelector("table"), rp.bar);
     for (const b of $("mOwnerRisk").querySelectorAll("[data-oown]")) b.addEventListener("click", () => { OWN.pick = b.dataset.oown; drawFocus(A, OWN); $("mOwn").scrollIntoView({block: "start", behavior: "smooth"}); });
   }
@@ -5285,7 +5286,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   function noFlowLogs(n) {
     return `<div class="card empty-state"><h3>Nothing to show yet: no flow logs have been read</h3>
-      <p>${n ? `${n.toLocaleString()} account${n === 1 ? " has" : "s have"} been read for ${n === 1 ? "its" : "their"} security groups, but these pages need the flow logs: over-provisioning is what the rules let in minus what was actually seen.` : "No account has been read yet."}</p>
+      <p>${n ? `${n.toLocaleString(LOC)} account${n === 1 ? " has" : "s have"} been read for ${n === 1 ? "its" : "their"} security groups, but these pages need the flow logs: over-provisioning is what the rules let in minus what was actually seen.` : "No account has been read yet."}</p>
       <ol><li>On the <b>Overview</b>, leave <b>How far back</b> at <b>30 days</b> (or more).</li><li><b>Read all</b> (or Read one), then <b>confirm the flow-log read</b> once its cost is shown.</li>
       <li>Accounts with no VPC flow logs in CloudWatch Logs need them turned on first; <b>Remediate</b> lists them.</li></ol></div>`;
   }
@@ -5340,7 +5341,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       : '<p class="muted">No rule in any account is open to the whole internet.</p>';
     const inn = A.flatMap((a) => a.high_active_list.map((r) => ({...r, a}))).sort((p, q) => q.flows - p.flows);
     const TYPE = {scanner: "Scanner", anon: "Tor or VPN exit", threat: "Threat list"};
-    $("mLetIn").innerHTML = inn.length ? `<table class="small"><thead><tr><th>Account</th><th>Source</th><th>Let in on</th><th>Flows</th><th>Last</th></tr></thead><tbody>${inn.slice(0, 20).map((r) => `<tr><td>${acctLink(r.a)}</td><td><code>${esc(r.src)}</code> <span class="pill" style="--p:var(--bad)">${esc(TYPE[r.type] || r.type)}</span><div class="muted">${esc(r.name)}</div></td><td>${r.ports.map(esc).join(", ")}</td><td>${Number(r.flows).toLocaleString()}</td><td>${esc(when(r.last))}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None: no scanner, threat-list IP address or Tor exit was let in.</p>';
+    $("mLetIn").innerHTML = inn.length ? `<table class="small"><thead><tr><th>Account</th><th>Source</th><th>Let in on</th><th>Flows</th><th>Last</th></tr></thead><tbody>${inn.slice(0, 20).map((r) => `<tr><td>${acctLink(r.a)}</td><td><code>${esc(r.src)}</code> <span class="pill" style="--p:var(--bad)">${esc(TYPE[r.type] || r.type)}</span><div class="muted">${esc(r.name)}</div></td><td>${r.ports.map(esc).join(", ")}</td><td>${Number(r.flows).toLocaleString(LOC)}</td><td>${esc(when(r.last))}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None: no scanner, threat-list IP address or Tor exit was let in.</p>';
     const top = A.flatMap((a) => a.top_rules.map((r) => ({...r, a}))).sort((p, q) => q.never - p.never).slice(0, 12);
     $("mTop").innerHTML = top.length ? `<table class="small"><thead><tr><th>Account</th><th>Group</th><th>Port</th><th>Allows</th><th>Never seen</th><th></th></tr></thead><tbody>${top.map((r) => `<tr><td>${acctLink(r.a)}</td><td>${esc(r.group)} <span class="muted">${esc(r.region)}</span></td><td>${esc(r.ports)}</td><td><code>${esc(r.source)}</code></td><td><b>${big(r.never)}</b></td><td>${r.status === "unused" ? '<span class="pill" style="--p:var(--warn)">nothing used it</span>' : '<span class="pill" style="--p:var(--high)">tighten</span>'}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">Nothing to tighten.</p>';
     const read = new Set(A.map((a) => a.account));
@@ -5505,7 +5506,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const n = (r) => all.filter((x) => x.risk === r).length;
     const cost = all.reduce((t, x) => t + (x.cost_month || 0), 0);
     const owners = new Set(all.map((x) => x.owner || x.account)).size;
-    $("oLbSum").innerHTML = `<div class="trend-now"><b>${all.length}</b> idle of ${LB.lbs_total.toLocaleString()} load balancers · <span class="pill" style="--p:var(--bad)">${n("high")} high</span> <span class="pill" style="--p:var(--warn)">${n("medium")} medium</span> <span class="pill" style="--p:var(--good)">${n("low")} low</span> · about <b>${money2(cost)}</b> a month for nothing · ${owners} owner(s)</div>${LB.errors.length ? `<p class="small muted">${LB.errors.length} account(s) or region(s) could not be fully read, e.g. ${esc(LB.errors[0].account)}: ${esc(LB.errors[0].error)}</p>` : ""}`;
+    $("oLbSum").innerHTML = `<div class="trend-now"><b>${all.length}</b> idle of ${LB.lbs_total.toLocaleString(LOC)} load balancers · <span class="pill" style="--p:var(--bad)">${n("high")} high</span> <span class="pill" style="--p:var(--warn)">${n("medium")} medium</span> <span class="pill" style="--p:var(--good)">${n("low")} low</span> · about <b>${money2(cost)}</b> a month for nothing · ${owners} owner(s)</div>${LB.errors.length ? `<p class="small muted">${LB.errors.length} account(s) or region(s) could not be fully read, e.g. ${esc(LB.errors[0].account)}: ${esc(LB.errors[0].error)}</p>` : ""}`;
     $("oLbN").textContent = `${rows.length} shown`;
     if (!rows.length) { $("oLb").innerHTML = '<p class="muted">No idle load balancer matches.</p>'; pagerAfter($("oLb"), ""); return; }
     const op = page("lbIdle", rows.length, drawLbIdle);
@@ -5614,13 +5615,13 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (x.status === "unused") return "Remove: nothing used it";
     const inside = (x.seen_from || []).length && x.seen_from.every((t) => ["internal", "datacentre"].includes(t.cat));
     if (x.open && inside) return "Only your own network uses it: restrict it to your VPC or private ranges";
-    if (x.open) return x.here ? `Restrict to the ${x.here.toLocaleString()} IP address${x.here === 1 ? "" : "es"} that used it, or put it behind a load balancer or Session Manager` : "Remove, or restrict to known IP addresses";
+    if (x.open) return x.here ? `Restrict to the ${x.here.toLocaleString(LOC)} IP address${x.here === 1 ? "" : "es"} that used it, or put it behind a load balancer or Session Manager` : "Remove, or restrict to known IP addresses";
     return "Restrict to the IP addresses that use it";
   }
   function extRuleRow(x, a) {
     const tier = ruleTier(x), pill = tier === 0 ? `<span class="pill" style="--p:var(--bad)">open to everyone, risky port</span>` : tier === 1 ? `<span class="pill" style="--p:var(--warn)">open to everyone</span>` : `<span class="pill" style="--p:var(--high)">wider than used</span>`;
     const from = (x.seen_from || []).filter((t) => t.src), inside = from.length && from.every((t) => ["internal", "datacentre"].includes(t.cat));
-    const seen = from.length ? `${x.here ? `<b>${x.here.toLocaleString()}</b> IP address${x.here === 1 ? "" : "es"}` : ""}${inside ? ' <span class="pill" style="--p:var(--good)">only from inside your network</span>' : ""}<div class="muted">e.g. ${from.map((t) => `<code title="${esc(t.name || "")}">${esc(t.src)}</code>`).join(", ")}</div>` : "";
+    const seen = from.length ? `${x.here ? `<b>${x.here.toLocaleString(LOC)}</b> IP address${x.here === 1 ? "" : "es"}` : ""}${inside ? ' <span class="pill" style="--p:var(--good)">only from inside your network</span>' : ""}<div class="muted">e.g. ${from.map((t) => `<code title="${esc(t.name || "")}">${esc(t.src)}</code>`).join(", ")}</div>` : "";
     return `<tr>${a ? `<td style="white-space:nowrap">${acctLink(a)}${a.owner ? `<div class="small">Owner: <b>${esc(a.owner)}</b></div>` : ""}</td>` : ""}<td>${pill}</td><td><b>${esc(x.group)}</b> <span class="muted">${esc(x.region)}</span>${x.desc ? `<div class="muted ext-desc" title="${esc(x.desc)}">${esc(x.desc)}</div>` : ""}</td><td>${esc(x.ports)}</td><td><code>${esc(x.source)}</code></td><td class="small">${x.open ? reachCell(x.reach) : '<span class="muted">not open to everyone</span>'}</td>
       <td>${extRisk(x)}</td><td class="num">${x.enis}</td><td>${seen || '<span class="muted">nobody</span>'}${x.last_used ? `<div class="muted">last used ${esc(when(x.last_used))}</div>` : ""}</td></tr>
       <tr class="ext-fix"><td colspan="${a ? 9 : 8}"><b>What to do:</b> ${extFix(x)}</td></tr>`;
@@ -5650,7 +5651,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const rows = E.filter((a) => extTier(a) < 3 || a.ext_now);
     const ep = page("oExt", rows.length, () => O && drawExternal(O.accounts));
     $("oExt").innerHTML = rows.length ? `${ep.bar}<table class="small"><thead><tr><th>#</th><th>Account</th><th class="num">Open to everyone, risky port</th><th class="num">External findings (critical, high)</th><th class="num">Known-bad sources getting in</th><th class="num">Open to everyone, any port</th><th title="The ports open to everyone (0.0.0.0/0 or ::/0), risky ones first">Ports open to everyone</th><th title="How the internet reaches the interfaces behind those rules: IGW, a load balancer, TGW, NGW (outbound only)...">How it is open</th><th class="num">Never-seen public IP addresses let in</th><th>AWS · SaaS and partners · other networks</th><th></th></tr></thead><tbody>${rows.slice(ep.a, ep.b).map((a, i) => {
-      const c = (n, col) => n ? `<b style="color:${col}">${n.toLocaleString()}</b>` : '<span class="muted">0</span>';
+      const c = (n, col) => n ? `<b style="color:${col}">${n.toLocaleString(LOC)}</b>` : '<span class="muted">0</span>';
       const det = open === a.account ? `<tr><td></td><td colspan="10">${a.ext_rules.length ? `<table class="small">${EXT_HEAD(false)}<tbody>${a.ext_rules.map((x) => extRuleRow(x)).join("")}</tbody></table>` : '<p class="muted">No rule lets the public internet in.</p>'}</td></tr>` : "";
       return `<tr><td>${ep.a + i + 1}</td><td style="white-space:nowrap"><button class="btn sm quiet" data-ext="${esc(a.account)}" aria-expanded="${open === a.account}">${open === a.account ? "▾" : "▸"}</button> ${acctLink(a)}${a.owner ? `<div class="small" style="margin-left:34px">Owner: <b>${esc(a.owner)}</b></div>` : ""}</td>
         <td class="num">${c(a.open_risky, "var(--bad)")}</td><td class="num">${c(extFind(a), "var(--bad)")}</td><td class="num">${c(a.high_active, "var(--bad)")}</td><td class="num">${c(a.open, "var(--warn)")}</td>
@@ -5670,7 +5671,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const all = A.filter((a) => !acct || a.account === acct).flatMap((a) => a.assets.map((x) => ({...x, a})));
     const shown = all.filter((x) => on.has(x.rag) && (!q || [x.name, x.eni, x.kind, x.region, x.instance, ...x.groups, ...x.open_risky].join(" ").toLowerCase().includes(q)))
       .sort((p, q2) => RANK[p.rag] - RANK[q2.rag] || q2.over - p.over);
-    $("oN").textContent = `${shown.length.toLocaleString()} of ${all.length.toLocaleString()} assets`;
+    $("oN").textContent = `${shown.length.toLocaleString(LOC)} of ${all.length.toLocaleString(LOC)} assets`;
     const ap = page("oAssets", shown.length, () => O && drawAssets(O.accounts));
     $("oAssets").innerHTML = shown.length ? `${ap.bar}<table class="small"><thead><tr><th>Rating</th><th>Account</th><th>Asset</th><th>Groups</th><th class="num">Over-exposure</th><th>Change in window</th><th>Open to the internet</th></tr></thead><tbody>${shown.slice(ap.a, ap.b).map((x) => `<tr><td>${ragPill(x.rag)}</td><td style="white-space:nowrap">${acctLink(x.a)}${ownerCell(x.a)}</td>
       <td><b>${esc(x.name || x.eni)}</b>${x.public ? ' <span class="pill" style="--p:var(--warn)">public IP</span>' : ""}<div class="muted">${esc(x.kind)} · <code>${esc(x.eni)}</code> · ${esc(x.region)}</div></td>
