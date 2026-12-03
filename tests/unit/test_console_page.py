@@ -220,3 +220,16 @@ def test_the_first_eight_bubbles_are_numbered_the_same_on_the_chart_the_list_and
     draw = PAGE[PAGE.index("  function drawFocus(A, F = FOCUS) {"):PAGE.index("  let focusTimer = null;")]
     assert "numOf = bubbleNumbers(lead.map((i) => i.key));" in draw and "const list = pick ? [pick] : lead.slice(0, 5);" in draw,         "the list and the numbers must come from the same order, or row 2 is not bubble 2"
     assert draw.count("numOf[i.key]") >= 5, "the number is missing from the chart, the key or the list"
+
+
+def test_the_owner_pack_counts_owners_and_gives_each_their_own_page():
+    got = _js(["packSummary"], ["packSummary(4, 41, 2, 7)", "packSummary(1, 1, 1, 1)", "packSummary(3, 9, 0, 0)"])
+    assert got == [
+        "4 owners for 41 accounts. 7 accounts have at least one critical problem, under 2 owners.",
+        "1 owner for 1 account. 1 account has at least one critical problem, under 1 owner.",
+        "3 owners for 9 accounts. No account has a critical problem.",
+    ]
+    assert PAGE.count("#cardPrint .pack-page { break-before: page; }") == 1, "every owner would run on from the last"
+    pack = PAGE[PAGE.index("  function ownerPack() {"):PAGE.index('  $("mOwnPack").addEventListener("click", ownerPack);')]
+    assert pack.count("pdfHead(") == 2 and 'document.body.classList.remove("print-card")' in pack and 'box.innerHTML = "";' in pack
+    assert "CUR = OWN;" in pack, "the pack would count risk by whichever chart was drawn last"

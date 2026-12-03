@@ -642,6 +642,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     body.print-card #cardPrint { display: block !important; }
     #cardPrint .scroll { overflow: visible !important; max-height: none !important; }
     #cardPrint tr { break-inside: avoid; }
+    #cardPrint .pack-page { break-before: page; }
     #cardPrint > .card { border: 0; padding: 0; background: none; }  /* the page is the frame */
     body.print-fix > *:not(#fixPrint) { display: none !important; }
     body.print-fix #fixPrint { display: block !important; }
@@ -1032,7 +1033,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <div class="focus-legend small"><span><i style="--c:var(--bad)"></i>Critical</span><span><i style="--c:var(--high)"></i>High</span><span><i style="--c:var(--warn)"></i>Medium</span><span><i style="--c:var(--good)"></i>Low</span><span class="muted">Shaded corner: at least one critical risk, and above the middle spend. Select a bubble.</span></div></div>
     <div class="card" id="mOwnCard"><h3 style="margin-top:0">Risk by owner</h3>
       <div id="mOwnLede"></div>
-      <div class="tools"><label class="small">Owner tag <select id="mOwnTag" aria-label="Which account tag is the owner"></select></label><span class="seg" id="mOwnLens" aria-label="Which risk"><button data-lens="overall" aria-pressed="true">Overall</button><button data-lens="external" aria-pressed="false">External</button><button data-lens="saas" aria-pressed="false">SaaS</button><button data-lens="internal" aria-pressed="false">Internal</button></span><span class="muted small" id="mOwnNote"></span></div>
+      <div class="tools"><label class="small">Owner tag <select id="mOwnTag" aria-label="Which account tag is the owner"></select></label><button class="btn sm" type="button" id="mOwnPack" title="A summary page, then one page for each owner with their accounts, to send to each of them: opens the print dialog; choose Save as PDF">Owner pack PDF</button><span class="seg" id="mOwnLens" aria-label="Which risk"><button data-lens="overall" aria-pressed="true">Overall</button><button data-lens="external" aria-pressed="false">External</button><button data-lens="saas" aria-pressed="false">SaaS</button><button data-lens="internal" aria-pressed="false">Internal</button></span><span class="muted small" id="mOwnNote"></span></div>
       <div id="mOwnList"></div>
       <div id="mOwn"></div>
       <div class="focus-legend small"><span><i style="--c:var(--bad)"></i>Critical</span><span><i style="--c:var(--high)"></i>High</span><span><i style="--c:var(--warn)"></i>Medium</span><span><i style="--c:var(--good)"></i>Low</span><span class="muted">Colour: the owner's worst account. Shaded corner: at least one critical risk, and above the middle spend. Select a bubble.</span></div>
@@ -5169,8 +5170,37 @@ section.nodata .card:not(.empty-state) { display: none; }
   const bubbleNumbers = (keys) => Object.fromEntries(keys.slice(0, 8).map((k, n) => [k, n + 1]));
   // The figure behind one critical kind of risk on one account, as HTML. The External, SaaS and Internal lenses have kinds with no figure: "" then.
   const critFigure = (d, a) => d[0] === "Needs attention" ? `${a.attention.critical} critical` : typeof d[1] === "function" ? String(d[1](a)) : "";
+  // The owner pack: a summary page, then a page for each owner with their own accounts, worst first.
+  // packSummary is the first page's sentence; it counts owners, never names a judgement the figures do not carry.
+  const packSummary = (owners, accounts, critOwners, critAccounts) => `${owners} owner${owners === 1 ? "" : "s"} for ${accounts} account${accounts === 1 ? "" : "s"}. ${critAccounts ? `${critAccounts} account${critAccounts === 1 ? " has" : "s have"} at least one critical problem, under ${critOwners} owner${critOwners === 1 ? "" : "s"}.` : "No account has a critical problem."}`;
+  let PACK_A = null;
+  function ownerPack() {
+    if (!PACK_A) return;
+    CUR = OWN;
+    const {spendKnown, items} = focusItems(PACK_A), owners = [...items].sort((p, q) => q.y - p.y || q.x - p.x), fx = (v) => spendKnown ? money(v) : big(v);
+    const isCrit = (a) => fworst(a) === 3, whyOf = (a) => fdims().filter((d) => d[2](a) === 3).map((d) => `${esc(d[0])}${((f) => f ? ` <span class="muted">(${f})</span>` : "")(critFigure(d, a))}`).join(", ") || '<span class="muted">nothing critical</span>';
+    const scope = `${esc(LENSES[OWN.lens].name)} risk · owner tag <b>${esc(OWN.tag || "owner")}</b> · ${esc($("mRange").selectedOptions[0].textContent)}`;
+    const first = `${pdfHead("owner pack", "Risk by owner", scope)}<p class="say">${esc(packSummary(owners.length, PACK_A.length, owners.filter((o) => o.accounts.some(isCrit)).length, PACK_A.filter(isCrit).length))}</p>
+      <table class="small"><thead><tr><th>Owner</th><th>Accounts</th><th>With a critical problem</th><th>Risk points</th><th>${spendKnown ? "Spend a month" : "Interfaces"}</th></tr></thead><tbody>${owners.map((o) => `<tr><td>${lvlPill(o.lvl)} ${esc(o.label)}</td><td>${o.accounts.length}</td><td>${o.accounts.filter(isCrit).length}</td><td><b>${o.y.toLocaleString(LOC)}</b></td><td>${fx(o.x)}</td></tr>`).join("")}</tbody></table>
+      <p class="muted small">Risk points: 100 for each critical problem, 10 for each high, 1 for each medium, added across an owner's accounts. One page for each owner follows.</p>`;
+    const pages = owners.map((o) => { const accs = [...o.accounts].sort((p, q) => fpoints(q) - fpoints(p)), nc = accs.filter(isCrit).length; return `<div class="pack-page">${pdfHead("owner pack", esc(o.label), scope)}
+      <p class="say">${esc(`${accs.length} account${accs.length === 1 ? "" : "s"} name this owner. ${nc ? `${nc} ${nc === 1 ? "has" : "have"} at least one critical problem.` : "None has a critical problem."}`)}</p>
+      <table class="small"><thead><tr><th>Account</th><th>Risk points</th><th>Why it is critical</th></tr></thead><tbody>${accs.map((a) => `<tr><td>${lvlPill(fworst(a))} ${esc(a.name || a.account)} <span class="muted">${esc(a.account)}</span></td><td><b>${fpoints(a).toLocaleString(LOC)}</b></td><td>${whyOf(a)}</td></tr>`).join("")}</tbody></table>
+      <p class="small"><b>What to do:</b> for each account marked critical, open its review in the console, check the tighter rules it proposes against what the service needs, and propose them as a change. A different person approves each change before it is applied. Nothing in this document has been changed in AWS.</p></div>`; }).join("");
+    let box = $("cardPrint");
+    if (!box) { box = document.createElement("div"); box.id = "cardPrint"; document.body.appendChild(box); }
+    box.innerHTML = first + pages;
+    const t = document.title;
+    document.title = `Security Tightener - owner pack - ${new Date().toISOString().slice(0, 10)}`;
+    const done = () => { document.title = t; document.body.classList.remove("print-card"); box.innerHTML = ""; window.removeEventListener("afterprint", done); };
+    window.addEventListener("afterprint", done);
+    document.body.classList.add("print-card");
+    window.print();
+  }
+  $("mOwnPack").addEventListener("click", ownerPack);
   function drawFocus(A, F = FOCUS) {
     CUR = F;
+    if (F === OWN) PACK_A = A;
     const {spendKnown, items} = focusItems(A);
     for (const b of $(F.id + "Lens").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.lens === F.lens));
     const what = spendKnown ? "monthly spend" : "network interfaces (spend not known)";

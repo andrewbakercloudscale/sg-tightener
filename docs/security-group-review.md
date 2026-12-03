@@ -654,6 +654,9 @@ The small bar under **Allowed** is how much of the rule was used: the dark part 
 the IP addresses that connected through this rule, out of those it lets in. The scale is logarithmic, so 1 address used out of 65,536
 still shows a sliver.
 
+A reason that applies to two or more of the rules shown is written once above the table with a
+letter, and those rows say **Reason A**. A reason on a single rule stays in its row.
+
 Each rule gets one of these statuses:
 
 - **Tighten**: a private rule wider than /24, or a public range, with addresses never seen. The

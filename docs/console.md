@@ -115,6 +115,8 @@ Old bookmarks ending in `?token=…` still work.
   approve, rules changed in AWS outside the tool, a broken audit record, or nothing. When accounts
   are already in the database and nobody is signed in, the **AWS sign-in** card folds to one line
   with a **Sign in** button, so the figures are on the first screen.
+- **Counts** print as `1,234` on every computer, whatever the browser's language, the same as the
+  review page. Dates are unchanged.
 - **Every PDF** has the same heading (what it is, its subject, the time window and filters, when it
   was exported) and `Page n of m` at the foot of each page. Turn off the browser's own headers and
   footers in the print dialog to avoid two sets.
@@ -299,7 +301,14 @@ open its review.
 **Where to focus** and **Risk by owner** list the accounts (or owners) to start with above their
 chart, with why each is critical: the figure behind each critical kind for one account, or how many
 accounts have it for an owner with several. With fewer than six accounts or owners the bubble chart
-is drawn as ranked bars, longest first.
+is drawn as ranked bars, longest first. On the bubble chart the first eight to start with carry a
+number: on the bubble, in the list and in a key under the chart, so a bubble can be found when its
+name does not fit.
+
+**Owner pack PDF**, beside **Owner tag**, prints a summary page (every owner, their accounts, how
+many have a critical problem) and then one page for each owner with their accounts, worst first,
+and why each is critical. It uses the owner tag, the kind of risk and the time window chosen on the
+tab.
 
 - **Tiles**: accounts read, critical items to act on, high-risk sources let in, rules open to the
   internet on risky ports, outbound calls to threat lists, never-seen addresses allowed in, rules to
