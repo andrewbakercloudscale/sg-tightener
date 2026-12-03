@@ -28,6 +28,15 @@ environment), not a login of its own.
 
 *Every image on this page comes from `python sg_review.py demo`, a made-up account, set to 3 months.*
 
+The page opens with the answer: how many findings need attention in the time window, by severity,
+and the first three to act on, each with what to do and a **See the evidence** button that jumps to
+its card under Needs attention. **Summary PDF** beside it prints only the heading, that answer and
+every Needs attention item, with numbered pages, to send to someone who will not open the page.
+
+Under the tabs a bar stays at the top of the window as you scroll: links to each section of the
+Traffic view with the count a reader would act on, above the buttons that choose the kinds of
+source. **Top** at the bottom right returns to the start. Neither prints.
+
 ---
 
 ## Making the graphs in three commands
@@ -125,6 +134,11 @@ table describe the configuration now, so they do not change with the window.
 
  The **Show** chips switch each kind of source on or off in every
 graph and table. The kinds are internal, data centre, AWS, SaaS and other networks.
+
+> **Long tables.** The Refused and Active tables show 50 rows at a time, with **Previous**, **Next**
+> and **Show all** under them. Their headings sort: the first press puts the largest or latest first
+> (Source: the lowest address first), the second reverses it, the third returns to the page's own
+> order. Print and PDF always carry every row.
 
 ### Needs attention
 
@@ -634,6 +648,10 @@ service also appear next to every port in the tables, and in the rules CSV.
 ### The rules table
 
 ![Rules to act on, with the suggested ranges](images/sg-review-rules.png)
+
+The small bar under **Allowed** is how much of the rule was used: the dark part is the IP addresses
+seen, out of those the rule lets in. The scale is logarithmic, so 1 address used out of 65,536
+still shows a sliver.
 
 Each rule gets one of these statuses:
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The answer first**: the review page opens with how many findings need attention and the first three to act on; the console Overview opens with what is waiting on you, and folds the AWS sign-in card to one line when accounts are already read and nobody is signed in.
+- **Review page**: a section bar with counts that stays in view; Refused and Active show 50 rows at a time and sort by their headings (print and PDF keep every row); a bar on each rule for how much of it was used; **Summary PDF** prints the answer and every Needs attention item alone.
+- **Risk overview**: the accounts to start with are listed above the chart with why each is critical; fewer than six accounts or owners are drawn as ranked bars.
+- **Change requests** say what their rule changes do, and mark an added inbound rule open to the whole internet.
+- **PDFs**: one heading for every export, `Page n of m` on every page, explanations as compact notes, and **Export PDF** on Change requests, Audit trail and Outbound with every matching row.
+- **Explanations fold**: **Hide explanation** folds a tab's boxes to one line and the tab remembers it; **Top** returns to the start of either page.
+
 ## 5.69.0 - 2026-12-03
 
 - **Every screen explained in plain language**: each table, chart and popup opens with *What you are looking at*, *Why it matters* and *What to do*, the words it uses explained, and the earlier technical text behind a **Technical detail** button; each page says what it is for. Written for people who do not work in networking.
