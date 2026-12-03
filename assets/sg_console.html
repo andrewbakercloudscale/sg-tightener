@@ -50,6 +50,18 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
 h2 { font-size: 19px; margin: 0 0 6px; }
 h3 { font-size: 15px; margin: 18px 0 6px; }
 .lede { color: var(--ink-2); margin: 0 0 14px; max-width: 90ch; }
+/* the plain-language introduction above every table and chart: what you are looking at, why it matters, what to do */
+.intro { margin: 4px 0 12px; padding: 10px 14px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface)); color: var(--ink); font-size: 13.5px; line-height: 1.45; max-width: 120ch; }
+.intro p { margin: 0 0 5px; } .intro p:last-child { margin-bottom: 0; }
+.intro .k { font-weight: 700; color: var(--ink); }
+.intro dl.terms { margin: 6px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; font-size: 13px; }
+.intro dl.terms dt { font-weight: 600; } .intro dl.terms dd { margin: 0; color: var(--ink-2); }
+.intro details { margin-top: 6px; } .intro details > summary { display: inline-block; cursor: pointer; list-style: none; padding: 2px 10px;
+  border: 1px solid var(--btn-line); border-radius: 6px; background: var(--btn-bg); color: var(--btn-ink); font-size: 12px; font-weight: 600; }
+.intro details > summary::-webkit-details-marker { display: none; }
+.intro details[open] > summary { margin-bottom: 6px; } .intro details > div { color: var(--ink-2); font-size: 12.5px; }
+@media print { .intro { break-inside: avoid; } .intro details > summary { display: none; } }
 .card.has-pdf { position: relative; }
 .card.has-pdf > .card-pdf { position: absolute; top: 12px; right: 14px; }
 .card-pdf { padding: 2px 10px !important; font-size: 12px !important; }
@@ -1178,6 +1190,11 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   const TOKEN = "{{TOKEN}}";
   const $ = (id) => document.getElementById(id);
+  // The plain-language introduction above a table or chart, for someone who is not an engineer. what: what the rows
+  // or bars are, in everyday words; why: what goes wrong for the business if it is ignored; todo: the action, who
+  // does it, and why that fixes it; terms: [[word, plain meaning]] for any word they might not know; more: the
+  // technical detail, behind a "Technical detail" button. Every argument is HTML (escape data with esc).
+  const intro = ({what, why, todo, terms, more}) => `<div class="intro">${what ? `<p><span class="k">What you are looking at:</span> ${what}</p>` : ""}${why ? `<p><span class="k">Why it matters:</span> ${why}</p>` : ""}${todo ? `<p><span class="k">What to do:</span> ${todo}</p>` : ""}${terms && terms.length ? `<dl class="terms">${terms.map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join("")}</dl>` : ""}${more ? `<details><summary>Technical detail</summary><div>${more}</div></details>` : ""}</div>`;
   const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
   const modePill = (m) => m === "enforce" ? '<span class="pill" style="--p:var(--high)">enforce</span>' : '<span class="pill" style="--p:var(--accent)">surveillance</span>';
   const permCell = (p) => !p ? '<span class="muted">not checked</span>' : p.ok
