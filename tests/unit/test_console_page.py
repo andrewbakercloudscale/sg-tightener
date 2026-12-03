@@ -40,3 +40,51 @@ def test_back_to_top_is_a_button_that_print_hides():
     hidden = _css_block("@media print {\n    @page { margin: 12mm; }")
     assert re.search(r"header, .tools,[^{]*\bbutton\b[^{]*\{ display: none !important; \}", hidden), \
         "the print rules no longer hide buttons, so Back to top and Hide explanation would print"
+
+
+def _js(names: list[str], calls: list[str]) -> list:
+    """Run single-line `const name = ...;` helpers from the page in node and return each call's result."""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    lines = [re.search(rf"^  const {n} = .*;$", PAGE, re.M).group(0) for n in names]
+    js = "\n".join(lines) + f"\nconsole.log(JSON.stringify([{', '.join(calls)}]));"
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr[-800:]
+    return json.loads(r.stdout)
+
+
+def test_the_overview_opens_with_what_is_waiting_on_the_reader():
+    got = _js(["overviewLine"], [
+        "overviewLine({accounts: 3, outside: 1, requests: 2, auditOk: true})",
+        "overviewLine({accounts: 3, outside: 0, requests: 1, auditOk: true})",
+        "overviewLine({accounts: 160, outside: 0, requests: 0, auditOk: true})",
+        "overviewLine({accounts: 1, outside: 0, requests: 0, auditOk: false})",
+        "overviewLine({accounts: 0, outside: 0, requests: 0, auditOk: true})",
+        "overviewLine({accounts: 2, outside: 4, requests: 0, auditOk: false})",
+    ])
+    assert got == [
+        "2 things need you: 2 change requests are waiting for approval, and 1 rule was changed in AWS outside this tool.",
+        "One thing needs you: 1 change request is waiting for approval.",
+        "Nothing is waiting on you. 160 accounts in the database, and the audit record is intact.",
+        "One thing needs you: the audit record is broken.",
+        "No account has been read yet. Sign in below and read your accounts.",
+        "2 things need you: the audit record is broken, and 4 rules were changed in AWS outside this tool.",
+    ]
+
+
+def test_the_sign_in_card_folds_only_when_nobody_needs_it():
+    """Folded on a first run, mid sign-in or while signed in, it would hide the one thing the reader came to do."""
+    got = _js(["ssoShouldFold"], [
+        "ssoShouldFold({accounts: 3, signedIn: false, pending: false})",
+        "ssoShouldFold({accounts: 0, signedIn: false, pending: false})",
+        "ssoShouldFold({accounts: 3, signedIn: true, pending: false})",
+        "ssoShouldFold({accounts: 3, signedIn: false, pending: true})",
+    ])
+    assert got == [True, False, False, False]
+    assert "ssoFoldDraw(signedIn);" in PAGE[PAGE.index("  async function loadSso() {"):PAGE.index("  async function loadSso() {") + 400]

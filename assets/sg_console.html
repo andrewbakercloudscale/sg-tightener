@@ -66,6 +66,7 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
 .intro-toggle { float: right; margin: -2px 0 2px 10px; }
 @media screen { [data-intro-fold="1"] .intro > :not(.intro-toggle) { display: none; }
   [data-intro-fold="1"] .intro { padding-block: 6px; overflow: hidden; } [data-intro-fold="1"] .intro-toggle { float: none; margin: 0; } }
+.say { font-size: 19px; font-weight: 650; line-height: 1.35; margin: 0 0 12px; max-width: 70ch; }
 #toTop { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 20px; box-shadow: var(--shadow); }
 #toTop[hidden] { display: none; }
 .card.has-pdf { position: relative; }
@@ -659,9 +660,11 @@ section.nodata .card:not(.empty-state) { display: none; }
 
   <section id="tab-overview">
     <h2>Every account in the database</h2>
+    <p class="say" id="oSay" aria-live="polite" hidden></p>
     <p class="lede"><b>This page answers: which AWS accounts does the console know about, is its information about them complete and up to date, and where does something need your attention?</b> Start here: sign in, read your accounts, then check the figures and the table below. The database is the source of truth for security groups: every group and rule, as wanted and as AWS last held it. Changes are change requests: one person proposes, a different person approves, then they are applied. Changes made in AWS outside the tool are found by <b>Refresh from AWS</b>. An account in <b>surveillance</b> mode is only reported on: what to change, and change requests, but nothing is applied. In <b>enforce</b> mode approved changes can be applied, once a permission check (DryRun, nothing changes) shows this identity can make them.</p>
     <div class="card" id="ssoCard" hidden>
-      <h3 style="margin-top:0">AWS sign-in</h3>
+      <div class="card-head" style="margin:0"><h3 style="margin:0">AWS sign-in</h3><span class="muted small" id="ssoFoldNote"></span><button class="btn sm" type="button" id="ssoFold" aria-expanded="true" aria-controls="ssoBody" hidden></button></div>
+      <div id="ssoBody">
       <div class="intro"><p><span class="k">What this is:</span> how the console gets permission to look at your AWS accounts. You sign in once; the console then reads the firewall rules ("security groups") and connection records ("flow logs") of the accounts you choose.</p>
         <p><span class="k">Why it matters:</span> without a current sign-in nothing new is read, so the figures on every tab grow stale. Reading changes nothing in AWS: a change only happens after two people approve it, in an account switched to enforce mode.</p>
         <p><span class="k">What to do:</span> pick how your company signs in (most use the <b>Access portal</b>), press <b>Sign in</b> and approve on AWS's page. A sign-in usually lasts 8 to 12 hours; press <b>Renew</b> when it runs out. Change it only if you move to a different portal or set of keys.</p>
@@ -735,6 +738,7 @@ section.nodata .card:not(.empty-state) { display: none; }
           </details>
         </div>
       </div>
+    </div>
     </div>
     <div class="intro"><p><span class="k">What you are looking at:</span> six headline figures across every account read: how many accounts have firewall rules in use, how many security groups and rules there are, rules someone changed directly in AWS, change requests waiting, and whether the record of every change is intact.</p>
       <p><span class="k">Why it matters:</span> rules changed outside the console, or requests left waiting, mean what is running in AWS is not what was agreed. A broken audit record means changes can no longer be proved, which is an audit finding in itself.</p>
@@ -1633,6 +1637,8 @@ section.nodata .card:not(.empty-state) { display: none; }
     const nEmpty = allRegions.filter(isEmpty).length;
     const regions = showEmptyRegions ? allRegions : allRegions.filter((r) => !isEmpty(r));
     const nf = (n) => typeof n === "number" ? n.toLocaleString() : n;
+    $("oSay").textContent = overviewLine({accounts: S.accounts.length, outside: sum("pending"), requests: S.pending_requests, auditOk: S.verify.ok});
+    $("oSay").hidden = false;
     $("stats").innerHTML = [
       [new Set(allRegions.filter((r) => !isEmpty(r)).map((r) => r.account)).size, `accounts with groups in use, of ${S.accounts.length.toLocaleString()}`, "--accent"], [sum("groups"), "security groups in use", "--kind-dc"], [sum("rules"), "rules", "--kind-cdn"],
       [sum("pending"), "rules changed in AWS outside this tool: open the region to keep or revert", sum("pending") ? "--warn" : "--good"], [S.pending_requests, "requests waiting for approval", S.pending_requests ? "--warn" : "--good"],
@@ -1710,11 +1716,27 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("pOu").hidden = b !== "ou"; $("pAcct").hidden = b !== "acct";
     if (b === "ou") drawOu(); else drawAccounts();
   }
+  // What the Overview says first: is anything waiting on the reader. Counts come from /api/state.
+  const overviewLine = ({accounts, outside, requests, auditOk}) => { const n = (v, one, many) => `${Number(v).toLocaleString()} ${v === 1 ? one : many}`, need = [!auditOk && "the audit record is broken", requests && `${n(requests, "change request is", "change requests are")} waiting for approval`, outside && `${n(outside, "rule was", "rules were")} changed in AWS outside this tool`].filter(Boolean); return !accounts ? "No account has been read yet. Sign in below and read your accounts." : need.length ? `${need.length === 1 ? "One thing needs" : `${need.length} things need`} you: ${need.join(", and ")}.` : `Nothing is waiting on you. ${n(accounts, "account", "accounts")} in the database, and the audit record is intact.`; };
+  // The sign-in card folds to one line when nobody needs it: accounts are already in the database, nobody is signed
+  // in and no sign-in is under way. The reader's own choice, once made, wins until the page is reloaded.
+  let ssoFoldChoice = null;
+  const ssoShouldFold = ({accounts, signedIn, pending}) => accounts > 0 && !signedIn && !pending;
+  function ssoFoldDraw(signedIn) {
+    const can = ssoShouldFold({accounts: (S && S.accounts || []).length, signedIn, pending: !!SSO.pending});
+    const folded = ssoFoldChoice ?? can;
+    $("ssoBody").hidden = folded;
+    $("ssoFold").hidden = !can && !folded;
+    $("ssoFold").textContent = folded ? "Sign in" : "Hide";
+    $("ssoFold").setAttribute("aria-expanded", String(!folded));
+    $("ssoFoldNote").textContent = folded ? "Not signed in to AWS. The figures below are from what was last read." : "";
+  }
   async function loadSso() {
     SSO = await api("/api/sso");
     $("ssoCard").hidden = false;
     const keys = isKeys(), K = SSO.keys;
     const signedIn = keys ? K.signed_in : SSO.signed_in;
+    ssoFoldDraw(signedIn);
     $("ssoOut").hidden = signedIn || (!keys && !!SSO.pending);
     $("ssoWait").hidden = keys || !SSO.pending;
     $("ssoIn").hidden = !signedIn;
@@ -2018,6 +2040,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   $("ouReload").addEventListener("click", () => act($("ouReload"), () => drawOu(true)));
   $("pRole").addEventListener("change", () => { if (!ouTree) drawOu(true); });
   $("pRoleKeys").addEventListener("change", () => { if (!ouTree) drawOu(true); });
+  $("ssoFold").addEventListener("click", async () => { ssoFoldChoice = !$("ssoBody").hidden; await loadSso(); });
   $("ssoChange").addEventListener("click", async () => { $("ssoPick").dataset.open = "1"; await loadSso(); });
   $("cRole").addEventListener("change", drawRole);
   $("cRoleKeys").addEventListener("input", drawRole);
