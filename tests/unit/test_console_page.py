@@ -117,3 +117,12 @@ def test_a_printed_explanation_keeps_every_word():
     assert "font-size: 10.5px" in rule and "background: none" in rule
     hidden = re.findall(r"([^{}]*)\{[^{}]*display: none", rule[len("@media print {"):])
     assert [h.strip() for h in hidden] == [".intro details > summary"], f"print hides part of an explanation: {hidden}"
+
+
+def test_a_handful_of_accounts_are_ranked_as_bars_not_scattered_as_bubbles():
+    got = _js(["FEW"], ["fewBars(0)", "fewBars(1)", "fewBars(5)", "fewBars(6)", "fewBars(160)"])
+    assert got == [False, True, True, False, False]
+    assert '$(F.id).innerHTML = few ? `<div class="fewbars">' in PAGE
+    assert "@media print { .fewbar { display: grid !important; } }" in PAGE, "bars are buttons, and print hides buttons"
+    card = PAGE[PAGE.index("  function exportCard(card) {"):]
+    assert card.index('c.querySelectorAll("button.fewbar")') < card.index('c.querySelectorAll("button").forEach'),         "exportCard drops every button, so the bars must become rows before it does"

@@ -74,6 +74,14 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
 .card.has-pdf { position: relative; }
 .card.has-pdf > .card-pdf { position: absolute; top: 12px; right: 14px; }
 .card-pdf { padding: 2px 10px !important; font-size: 12px !important; }
+.fewbars { display: grid; gap: 6px; margin: 10px 0; }
+.fewbar { display: grid; grid-template-columns: minmax(120px, 22ch) 1fr max-content; gap: 10px; align-items: center; font: inherit; color: inherit; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; cursor: pointer; }
+.fewbar:hover, .fewbar[aria-pressed="true"] { border-color: var(--border); background: var(--surface-2); }
+.fewbar .fb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.fewbar .fb-track { height: 14px; border-radius: 4px; background: var(--grid); overflow: hidden; } .fewbar .fb-track i { display: block; height: 100%; }
+.fewbar .fb-val { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.card.few .focus-legend { display: none; }
+@media print { .fewbar { display: grid !important; } }
 #cardPrint { display: none; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); margin-bottom: 14px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
@@ -5127,13 +5135,22 @@ section.nodata .card:not(.empty-state) { display: none; }
     }
     return {spendKnown, items: [...by].map(([o, xs]) => ({key: o, label: o, x: sum(xs, imp), y: sum(xs, fpoints), size: xs.length, lvl: Math.max(...xs.map(fworst)), accounts: xs}))};
   }
+  // Under six bubbles a scatter is mostly empty space and overlapping labels: rank them as bars instead.
+  const FEW = 6, fewBars = (n) => n > 0 && n < FEW;
   function drawFocus(A, F = FOCUS) {
     CUR = F;
     const {spendKnown, items} = focusItems(A);
     for (const b of $(F.id + "Lens").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.lens === F.lens));
     const what = spendKnown ? "monthly spend" : "network interfaces (spend not known)";
     const own = F.by === "owner", lensWhat = {overall: "every kind of risk", external: "risk from the internet", saas: "risk from software suppliers and partners", internal: "risk from inside our own network"}[F.lens];
-    $(F.id + "Lede").innerHTML = intro({
+    const few = fewBars(items.length), thing = own ? "person" : "AWS account";
+    $(F.id + "Card").classList.toggle("few", few);
+    $(F.id + "Lede").innerHTML = intro(few ? {
+      what: `Each bar is one ${thing}${own ? `: whoever is named in the accounts' <b>${esc(OWN.tag || "owner")}</b> tag, with all their accounts added together` : ""}. The longest bar has the most risk points (now counting ${lensWhat}). The colour is the worst problem, and the figure at the end is ${spendKnown ? "the monthly spend" : "the number of network connections (spend is not known)"}. With fewer than ${FEW} to show, a ranked list reads faster than a chart of bubbles.`,
+      why: own ? "It shows who to talk to first." : "It shows which account to tighten first.",
+      todo: `Start with the rows listed above the bars, top first. ${own ? "Press <b>Their accounts</b> to see each person's accounts, then <b>Review and tighten</b> on an account." : "Press <b>Review and tighten</b> to open that account's review, where the tighter rules are worked out and can be proposed as a change."} Select a bar to see just that ${thing}.`,
+      terms: [["Risk points", "100 for each critical problem, 10 for each high, 1 for each medium, so one critical outweighs nine highs."], ["Overall / External / SaaS / Internal", "Which risks are counted: all of them, those from the internet, those from software suppliers and partners, or those inside our own network."]],
+    } : {
       what: own ? `Each bubble is one person: whoever is named in the accounts' <b>${esc(OWN.tag || "owner")}</b> tag (change the tag with <b>Owner tag</b>), with all their accounts added together. Higher up means more risk points (now counting ${lensWhat}). Further right means more spend on their accounts${spendKnown ? " each month" : " (spend is not known, so the number of network connections is used)"}. A bigger bubble means more accounts. The colour is their worst account.`
         : `Each bubble is one AWS account. Higher up means more risk points (now counting ${lensWhat}: pick another kind with the buttons above). Further right means more important to the business: ${spendKnown ? "more spent on it each month" : "more network connections (spend is not known)"}. A bigger bubble means more network connections on servers and services. The colour is its worst problem.`,
       why: own ? "It shows who to talk to. One person carrying a lot of critical risk across big accounts is the conversation that reduces risk fastest, and the one an auditor will ask about."
@@ -5178,7 +5195,9 @@ section.nodata .card:not(.empty-state) { display: none; }
       boxes.push(at);
       g += `<text x="${at.x0 + w / 2}" y="${at.y0 + 12}" text-anchor="middle" class="fn">${esc(t)}</text>`;
     }
-    $(F.id).innerHTML = items.length ? `<svg viewBox="0 0 ${W} ${H}" class="focus" role="img" aria-label="Risk points against importance, ${F.by === "owner" ? "by owner" : "by account"}">${g}</svg>` : "";
+    const ymax = Math.max(1, ...items.map((i) => i.y));
+    $(F.id).innerHTML = few ? `<div class="fewbars">${[...items].sort((p, q) => q.y - p.y || q.x - p.x).map((i) => `<button type="button" class="fewbar" data-fkey="${esc(i.key)}" aria-pressed="${F.pick === i.key}"><span class="fb-name">${esc(i.label)}</span><span class="fb-track"><i style="width:${Math.max(1, i.y / ymax * 100)}%;background:${LCOL[i.lvl]}"></i></span><span class="fb-val"><b>${i.y.toLocaleString()}</b> risk points · ${fmtX(i.x)}${own ? ` · ${i.size} account${i.size === 1 ? "" : "s"}` : ""}</span></button>`).join("")}</div>`
+      : items.length ? `<svg viewBox="0 0 ${W} ${H}" class="focus" role="img" aria-label="Risk points against importance, ${F.by === "owner" ? "by owner" : "by account"}">${g}</svg>` : "";
     for (const c of $(F.id).querySelectorAll("[data-fkey]")) c.addEventListener("click", () => { F.pick = F.pick === c.dataset.fkey ? null : c.dataset.fkey; drawFocus(A, F); });
     const pick = items.find((i) => i.key === F.pick);
     const list = pick ? [pick] : (top.length ? top : [...items].sort((p, q) => rank(q) - rank(p))).slice(0, 5);
@@ -5665,6 +5684,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     let box = $("cardPrint");
     if (!box) { box = document.createElement("div"); box.id = "cardPrint"; document.body.appendChild(box); }
     const c = card.cloneNode(true);
+    c.querySelectorAll("button.fewbar").forEach((b) => { const d = document.createElement("div"); d.className = "fewbar"; d.append(...b.childNodes); b.replaceWith(d); });  // a bar is a button on screen and a row on paper
     c.querySelectorAll("button").forEach((b) => (b.querySelector("code") && !b.classList.contains("card-pdf") ? b.replaceWith(...b.childNodes) : b.remove()));  // an address on a button keeps its text
     c.querySelectorAll("input, select, .pager-slot, .pager, b.print-only").forEach((x) => x.remove());
     c.querySelectorAll("details").forEach((d) => d.setAttribute("open", ""));
