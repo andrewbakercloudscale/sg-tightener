@@ -74,3 +74,63 @@ def test_ou_findings():
                              "port_range": "22", "severity": "HIGH"}, NOW)
     assert f["AwsAccountId"] == "111122223333" and f["Severity"]["Label"] == "HIGH"
     assert f["Resources"][0]["Id"].endswith("security-group/sg-9")
+
+
+ACCT, REGION = "111122223333", "eu-west-1"
+
+
+class _Hub:
+    """batch_import_findings that answers from a script: "ok", "refuse" (every finding in FailedFindings) or
+    "raise", one entry per call; records what each call was sent."""
+
+    def __init__(self, script):
+        self.script, self.calls = list(script), []
+
+    def client(self, name, region_name=None):
+        return self
+
+    def batch_import_findings(self, Findings):
+        what = self.script.pop(0) if self.script else "ok"
+        if what == "raise":
+            raise RuntimeError("AccessDeniedException")
+        self.calls.append([(f["Id"], f["RecordState"]) for f in Findings])
+        if what == "refuse":
+            return {"SuccessCount": 0, "FailedCount": len(Findings),
+                    "FailedFindings": [{"Id": f["Id"], "ErrorCode": "x"} for f in Findings]}
+        return {"SuccessCount": len(Findings), "FailedCount": 0}
+
+
+def _row(port):
+    return {"account_id": ACCT, "account_name": "a", "region": REGION, "resource_type": "SG", "resource_id": "sg-1",
+            "cidr": "0.0.0.0/0", "port_range": str(port), "severity": "HIGH"}
+
+
+@pytest.mark.parametrize("failure", ["raise", "refuse"])
+def test_ou_report_archives_later_what_a_failed_send_did_not(failure, tmp_path):
+    import sg_ou_report
+    path = str(tmp_path / "s.json")
+    sg_ou_report.send_to_securityhub([_row(22)], {ACCT: _Hub(["ok"])}, path, [REGION])
+    sg_ou_report.send_to_securityhub([], {ACCT: _Hub([failure])}, path, [REGION])  # the rule is gone: archive fails
+    again = _Hub(["ok"])
+    sg_ou_report.send_to_securityhub([], {ACCT: again}, path, [REGION])
+    assert [s for call in again.calls for _, s in call] == ["ARCHIVED"]
+
+
+def test_ou_report_keeps_what_the_first_batch_delivered_when_a_later_batch_fails(tmp_path, monkeypatch):
+    import sg_ou_report
+    monkeypatch.setattr(hub, "BATCH", 1)
+    path = str(tmp_path / "s.json")
+    sg_ou_report.send_to_securityhub([_row(22), _row(3389)], {ACCT: _Hub(["ok", "raise"])}, path, [REGION])
+    again = _Hub([])
+    sg_ou_report.send_to_securityhub([], {ACCT: again}, path, [REGION])
+    assert sorted(s for call in again.calls for _, s in call) == ["ARCHIVED", "ARCHIVED"]
+
+
+def test_push_hub_archives_later_what_security_hub_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_review, "_dir", lambda: tmp_path)
+    a = hub.to_asff(ACCT, REGION, "a", "high", "A", "a", generator="g", now=NOW)
+    sg_review.push_hub(_Hub(["ok"]), ACCT, [a])
+    assert sg_review.push_hub(_Hub(["refuse"]), ACCT, [])["failed"] == 1
+    again = _Hub([])
+    assert sg_review.push_hub(again, ACCT, [])["archived"] == 1
+    assert again.calls == [[(a["Id"], "ARCHIVED")]]

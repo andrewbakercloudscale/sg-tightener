@@ -5439,10 +5439,14 @@ def push_hub(sess, account: str, findings: list[dict], regions: Sequence[str] = 
     before = {scope.split("/", 1)[1] for scope in (state.get("securityhub") or {}) if scope.startswith(account + "/")}
     total = {"sent": 0, "failed": 0, "archived": 0, "errors": []}
     for region in sorted(set(grouped) | before | set(regions)):
-        todo = sg_securityhub.plan(grouped.get(region, []), state, f"{account}/{region}", now)
+        scope = f"{account}/{region}"
+        sent_before = dict((state.get("securityhub") or {}).get(scope) or {})
+        todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
         if not todo:
             continue
-        res = sg_securityhub.send(sess, region, todo)
+        res = sg_securityhub.send(sess, region, todo)  # raising leaves the file as it was: it is written below
+        if res["failed"]:
+            sg_securityhub.keep_unsent(state, scope, sent_before)
         total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
         for k in ("sent", "failed", "errors"):
             total[k] += res[k]

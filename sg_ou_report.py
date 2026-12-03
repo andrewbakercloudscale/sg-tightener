@@ -608,14 +608,19 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
     for aid, sess in sessions.items():
         grouped = sg_securityhub.by_region(by_acct.get(aid, []))
         for region in sorted(set(grouped) | set(regions)):
-            todo = sg_securityhub.plan(grouped.get(region, []), state, f"{aid}/{region}", now)
+            scope = f"{aid}/{region}"
+            before = dict((state.get("securityhub") or {}).get(scope) or {})
+            todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
             if not todo:
                 continue
             try:
                 res = sg_securityhub.send(sess, region, todo)
             except Exception as exc:  # noqa: BLE001 - one account's Security Hub must not stop the others
+                sg_securityhub.keep_unsent(state, scope, before)
                 LOG.warning("%s/%s: not sent to Security Hub: %s", aid, region, exc)
                 continue
+            if res["failed"]:
+                sg_securityhub.keep_unsent(state, scope, before)
             total["sent"] += res["sent"]
             total["failed"] += res["failed"]
             total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")

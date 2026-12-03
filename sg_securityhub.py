@@ -150,6 +150,13 @@ def plan(findings: list[dict], state: dict, scope: str, now: str | None = None) 
     return list(current.values()) + gone
 
 
+def keep_unsent(state: dict, scope: str, before: dict) -> None:
+    """After a send that raised or had findings refused: keep what `scope` held before `plan` as well, so a finding
+    that may still be ACTIVE in Security Hub is archived on a later run. Sending one again that did arrive is
+    harmless: its Id is stable."""
+    state["securityhub"][scope] = {**before, **state["securityhub"].get(scope, {})}
+
+
 def _slim(f: dict) -> dict:
     """What is needed to archive the finding later (Security Hub needs the required fields again)."""
     keep = ("SchemaVersion", "Id", "ProductArn", "GeneratorId", "AwsAccountId", "Types", "CreatedAt", "Severity",
