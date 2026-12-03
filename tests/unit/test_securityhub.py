@@ -144,14 +144,16 @@ def test_ou_report_keeps_an_archive_in_a_batch_that_failed_after_one_that_arrive
     assert _sent(again) == sorted([(port22, "ARCHIVED")] + [(fid, "ARCHIVED") for fid in gone])
 
 
-def test_a_new_finding_whose_send_timed_out_is_archived_later(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["timeout", "raise"])
+def test_a_new_finding_in_a_batch_that_raised_is_archived_later(failure, tmp_path, monkeypatch):
     monkeypatch.setattr(hub, "BATCH", 1)
     path = str(tmp_path / "s.json")
-    # the first arrives but no answer comes back, so the second is never sent
-    first, _ = _ou_send([_ou_row(22), _ou_row(80)], ["timeout"], path)
-    (arrived,) = [fid for fid, _ in _sent(first)]
+    # the first batch raises, though it may have arrived (an error can follow a retried attempt that was applied);
+    # the second is never sent
+    _ou_send([_ou_row(22), _ou_row(80)], [failure], path)
     later, _ = _ou_send([], ["ok"], path)
-    assert _sent(later) == [(arrived, "ARCHIVED")], "only the one that may be ACTIVE in Security Hub"
+    port22 = hub.from_ou_finding(_ou_row(22))["Id"]
+    assert _sent(later) == [(port22, "ARCHIVED")], "only the one that may be ACTIVE in Security Hub"
 
 
 def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
@@ -163,14 +165,6 @@ def test_a_finding_refused_every_time_keeps_only_itself_in_the_state(tmp_path):
     again, res = _ou_send([_ou_row(22)], ["refuse-active"], path)
     assert all(s == "ACTIVE" for _, s in _sent(again)), "an archive that arrived is not sent again"
     assert res["archived"] == 0
-
-
-def test_a_region_that_fails_every_run_does_not_archive_what_it_never_sent(tmp_path):
-    path = str(tmp_path / "s.json")
-    _ou_send([_ou_row(22)], ["raise"], path)
-    _ou_send([_ou_row(80)], ["raise"], path)
-    later, _ = _ou_send([], ["ok"], path)
-    assert later.calls == [], "nothing arrived, so there is nothing to archive"
 
 
 def test_a_new_finding_that_was_refused_is_not_archived_later(tmp_path):

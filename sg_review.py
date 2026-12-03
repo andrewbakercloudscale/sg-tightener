@@ -5447,7 +5447,7 @@ def push_hub(sess, account: str, findings: list[dict], regions: Sequence[str] = 
         try:
             res = sg_securityhub.send(sess, region, todo)
         except Exception as exc:  # noqa: BLE001 - one region's failure must not lose what the others sent
-            res = {"sent": 0, "failed": len(todo), "errors": [f"{region}: not sent: {exc}"],
+            res = {"sent": 0, "failed": len(todo), "errors": [f"{region}: not sent: {describe_error(exc)}"],
                    "unsent": [f["Id"] for f in todo]}
         unsent = set(res["unsent"])
         sg_securityhub.keep_unsent(state, scope, sent_before, unsent)
