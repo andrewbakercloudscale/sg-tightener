@@ -85,3 +85,9 @@ def test_paging_hides_rows_on_screen_only():
     assert PAGE.count(rule) == 1 and PAGE.count("tr.off {") == 1
     assert "@media print { .stickybar, .pager, .tools, .no-print, #toTop { display: none !important; }" in PAGE
     assert 'paged("refused", true);\n    paged("active", true);\n    secbar();' in PAGE
+
+
+def test_the_used_bar_never_hides_a_rule_that_is_barely_used():
+    got = _js("usedShare", ["usedShare(65536, 1)", "usedShare(65536, 0)", "usedShare(256, 256)", "usedShare(4, 9)", "usedShare(0, 0)", "usedShare(1e9, 1000)", "usedShare(256, -3)"])
+    assert got == [6, 0, 100, 100, 0, 33, 0]
+    assert 'style="width:${usedShare(r.allowed, r.allowed - r.never)}%"' in PAGE

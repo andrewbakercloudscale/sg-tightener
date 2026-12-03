@@ -85,6 +85,8 @@ table.data tr:last-child td { border-bottom: none; }
 .secbar a:hover { text-decoration: underline; }
 .secbar b { font-variant-numeric: tabular-nums; }
 .section, [id^="att"] { scroll-margin-top: 96px; }
+.usebar { height: 5px; width: 72px; margin: 3px 0 0 auto; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: hidden; }
+.usebar i { display: block; height: 100%; background: var(--ink-2); }
 .pager { display: flex; gap: 10px; align-items: center; margin: 8px 0; font-size: 13px; }
 @media screen { tr.off { display: none; } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -286,6 +288,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
       <button type="button" class="btn" id="btnCsv">Download the rules (CSV)</button>
       <span id="approvedBtns"></span>
     </div>
+    <p class="muted small">The bar under <b>Allowed</b> is how much of the rule was used: the dark part is the IP addresses seen, out of those the rule lets in. The scale is logarithmic, so 1 used out of 65,536 still shows.</p>
     <div class="table-wrap"><table class="data" id="rules"></table></div>
   </section>
 
@@ -1342,6 +1345,8 @@ details.xr-fold > summary { margin: 0 0 10px; }
     secbar();
   }
 
+  // Share of the bar to fill for a rule that let in `allowed` addresses and saw `seen` of them. Logarithmic: 1 of 65,536 is 6%, not invisible.
+  const usedShare = (allowed, seen) => allowed > 0 ? Math.round(Math.min(1, Math.log10(Math.max(0, seen) + 1) / Math.log10(allowed + 1)) * 100) : 0;
   function ruleRow(r) {
     const tone = STATUS_TONE[r.status] || "--muted";
     const saved = r.suggest_size != null ? r.allowed - r.suggest_size : null;
@@ -1349,7 +1354,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
       : r.suggest.length ? `<code class="small">${r.suggest.slice(0, 8).map(esc).join("<br>")}${r.suggest.length > 8 ? `<br>… ${r.suggest.length - 8} more` : ""}</code><div class="muted small">${plural(r.suggest.length, "range")}, ${r.v6 ? `${big(r.suggest_size)} /64 subnet${r.suggest_size === 1 ? "" : "s"}` : r.suggest_size === 1 ? "1 IP address" : `${big(r.suggest_size)} IP addresses`}; ${big(saved)} fewer${r.unattributed ? `; keeps ${num(r.unattributed)} seen on deleted interfaces` : ""}</div>`
       : r.status === "open" ? `<div class="small">Let in by it: ${[...new Set(r.top.map((x) => x.name))].slice(0, 4).map(esc).join(", ") || "no one seen"}</div>` : "";
     const top = r.top.length ? `<details class="small"><summary>Who uses it (${num(r.here)})</summary>${r.top.map((x) => `<div><code>${esc(x.src)}</code> ${esc(x.name)} · ${num(x.flows)} flows</div>`).join("")}</details>` : "";
-    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
+    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}<div class="usebar" role="img" aria-label="${big(Math.max(0, r.allowed - r.never))} of ${big(r.allowed)} used"><i style="width:${usedShare(r.allowed, r.allowed - r.never)}%"></i></div></td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
   }
 
   function csv() {
