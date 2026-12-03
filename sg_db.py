@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sg_db.py: every security group and rule in a local database, with an audit trail.
 
-The database (SQLite, ``~/.sg-tightener/sg.db``) is the source of truth for security groups. AWS is
+The database (PostgreSQL, see sg_store.py) is the source of truth for security groups. AWS is
 where the rules are enforced; the database is where they are decided. Nothing else, Terraform
 included, may create, change or delete a group or a rule.
 
@@ -38,6 +38,7 @@ Usage:
   sg_db.py cancel    ID
   sg_db.py propose   --plan plan.json --reason "…"   (an sg_tightener or sg_compact plan)
   sg_db.py approvals on|off --reason "…"
+  sg_db.py approval-expiry [DAYS | off] --reason "…"   (how long an approval lasts; off by default)
   sg_db.py mode      [show | surveillance | enforce] (--account ID | --all) --reason "…"
   sg_db.py check     --regions R [--ou-id …] [--assets]        (DryRun: can this identity apply here?)
   sg_db.py assets    --region R [--account ID] [--json]        (every network interface and its groups)
@@ -52,6 +53,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import getpass
 import hashlib
@@ -72,6 +74,9 @@ from sg_tightener import add_profile_arg, friendly_login_errors, use_profile
 LOG = logging.getLogger("sg_db")
 
 DB_ENV = "SG_TIGHTENER_DB"
+LOCK_WAIT_ENV = "SG_TIGHTENER_LOCK_WAIT"  # seconds to wait for another operation on the same region
+LOCK_WAIT = 60  # the default; 0 waits without limit
+MAX_AGE_KEY = "approval_max_age_days"  # in meta, beside "approvals"; absent or 0: approvals do not expire
 GENESIS = "0" * 64
 IN, OUT = "in", "out"
 SCHEMA = sg_store.DDL  # the tables live in sg_store, with every other table the tool keeps
@@ -355,6 +360,35 @@ class Store:
                 raise
         finally:
             self.db.held = False
+
+    @contextlib.contextmanager
+    def region_lock(self, account: str, region: str):
+        """One tool operation at a time per account and region: held from before the operation reads AWS until it
+        has recorded what it read or changed, so no other read or apply of the region lands in between. A session
+        advisory lock, not a transaction: only another operation on the same region waits, for up to
+        $SG_TIGHTENER_LOCK_WAIT seconds (60; 0 is no limit), and is then refused. Taken before any ``with store:``,
+        never inside one; taking it again on the same store nests."""
+        try:
+            wait = max(0, int(os.environ.get(LOCK_WAIT_ENV, "") or LOCK_WAIT))
+        except ValueError:
+            wait = LOCK_WAIT
+        key = f"{self.db.schema}:{account}:{region}"
+        self.db.execute("SELECT set_config('lock_timeout', ?, false)", (str(wait * 1000),))
+        conn = self.db.conn  # after a statement, so a connection lost earlier has been replaced by now
+        try:
+            self.db.execute("SELECT pg_advisory_lock(hashtext('sg-tightener-aws'), hashtext(?))", (key,))
+        except sg_store._psycopg().errors.LockNotAvailable:
+            raise Refused(f"another sg-tightener operation is running in {account} {region} (a read or an apply) and "
+                          f"was still running after {wait} s: nothing was changed. Try again when it has finished.") from None
+        finally:
+            self.db.execute("SELECT set_config('lock_timeout', '0', false)")
+        try:
+            yield
+        finally:
+            # shortcut: a connection lost while the lock was held took the lock with it, and the rest of that one
+            # operation ran without it; failing the operation instead would leave an AWS change unrecorded.
+            if self.db.conn is conn and not conn.closed:
+                self.db.execute("SELECT pg_advisory_unlock(hashtext('sg-tightener-aws'), hashtext(?))", (key,))
 
     # ---------------------------------------------------------------- audit
     def audit(self, actor: str, origin: str, action: str, account: str, region: str, group_id: str,
@@ -693,6 +727,87 @@ class Store:
         self.audit(actor, "tool", "approvals-on" if on else "approvals-off", "", "", "",
                    {"approvals": "two-person" if on else "off"}, reason)  # fmt: skip
 
+    def approval_max_age(self) -> int:
+        """Days an approval lasts: an approved request older than this is withdrawn instead of applied
+        (``expire``). 0, the default, is no limit."""
+        try:
+            return max(0, int(self.meta_get(MAX_AGE_KEY, 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def set_approval_max_age(self, days: int, actor: str, reason: str) -> None:
+        if not reason.strip():
+            raise Refused("a reason is required: it goes in the audit trail")
+        if days < 0:
+            raise Refused("the limit is a number of days; 0 or off is no limit")
+        before = self.approval_max_age()
+        if before == days:
+            return
+        self.meta_set(MAX_AGE_KEY, days)
+        self.audit(actor, "tool", "approval-expiry-set", "", "", "", {"days": days, "before": before}, reason)
+
+    def overdue(self, account: str = "", region: str = "") -> list[dict]:
+        """Approved requests past the approval limit: the next read or apply of their region withdraws them."""
+        now = _now()
+        return [r for r in self.requests("approved", account, region) if r.get("expires_at", now + "~") <= now]
+
+    def expire(self, account: str, region: str, actor: str) -> list[int]:
+        """Withdraw this region's approved requests that are older than the approval limit; with no limit set (the
+        default) this does nothing. Call inside a transaction, under the region's lock (an apply already running
+        has decided what to send to AWS). Returns the requests withdrawn.
+
+        Approving a rule request wrote its changes into desired, so withdrawing it takes them back out: exactly
+        what its approval changed (its ``desired-changed`` audit entry), less anything another request that stays
+        approved also asks for. A request AWS already holds in full is marked applied instead, and one AWS holds
+        in part stays approved: withdrawing the rest could leave a group with the old rule gone and its
+        replacement never added. So expiry never asks for a new change in AWS."""
+        days = self.approval_max_age()
+        if not days:
+            return []
+        self.settle(account, region)
+        now, known = _now(), self.groups(account, region)
+        approved = self.requests("approved", account, region)[::-1]  # oldest first
+        going = []
+        for r in approved:
+            if r["expires_at"] > now:
+                continue
+            if r["kind"] == "rules":
+                have = {g: self.rules(account, region, g, "synced") for g in {c["group"] for c in r["changes"]} & set(known)}
+                if any((c["op"] == "add") == (_rule_tuple(c["rule"]) in have[c["group"]])
+                       for c in r["changes"] if c["group"] in have):  # fmt: skip
+                    LOG.warning("request #%s is past the %d-day approval limit but AWS already holds part of it: "
+                                "not withdrawn. Apply the rest or put it back.", r["id"], days)  # fmt: skip
+                    continue
+            going.append(r)
+        gone = {r["id"] for r in going}
+        kept = {(c["group"], c["op"], _rule_tuple(c["rule"])) for q in approved
+                if q["kind"] == "rules" and q["id"] not in gone for c in q["changes"]}  # fmt: skip
+        for r in going:
+            why = f"request #{r['id']} expired: approved {r['decided_at']}, not applied within {days} day(s)"
+            out = {"taken_out": [], "put_back": []}
+            made = (self.db.execute("SELECT group_id, detail FROM audit WHERE origin = 'approved' AND action = "
+                                    "'desired-changed' AND account = ? AND region = ? AND reason LIKE ? ORDER BY seq",
+                                    (account, region, f"request #{r['id']}: %")).fetchall()
+                    if r["kind"] == "rules" else [])  # fmt: skip
+            for gid, detail in made:
+                if gid not in known:
+                    continue
+                was, have = json.loads(detail), self.rules(account, region, gid, "synced")
+                d = self.desire(account, region, gid, actor, why, r["ticket"], origin="expired",
+                                remove=[t for t in map(_rule_tuple, was["added"]) if (gid, "add", t) not in kept],
+                                add={t: have.get(t, "") for t in map(_rule_tuple, was["removed"])
+                                     if (gid, "remove", t) not in kept})  # fmt: skip
+                out["taken_out"] += [{"group": gid, **x} for x in d["removed"]]
+                out["put_back"] += [{"group": gid, **x} for x in d["added"]]
+            self.db.execute("UPDATE requests SET status = 'cancelled', decided_by = ?, decided_at = ?, "
+                            "note = TRIM(note || ' ' || ?) WHERE id = ?",
+                            (actor, now, f"Approved by {principal(r['decided_by'])} at {r['decided_at']}. Expired: not "
+                             f"applied within {days} day(s).", r["id"]))  # fmt: skip
+            self.audit(actor, "tool", "request-expired", account, region, _groups_of_json(r["changes"]),
+                       {"request": r["id"], "approved_by": r["decided_by"], "approved_at": r["decided_at"],
+                        "limit_days": days, **out}, why, r["ticket"])  # fmt: skip
+        return sorted(gone)
+
     def propose(self, account: str, region: str, actor: str, reason: str, ticket: str,
                 changes: list[tuple[str, str, Rule, str]]) -> int | None:  # fmt: skip
         """A change request: (group, "add" or "remove", rule, description) each. With approvals off it is
@@ -735,8 +850,11 @@ class Store:
         cols = ("id", "at", "account", "region", "proposer", "reason", "ticket", "changes", "status", "decided_by",
                 "decided_at", "note", "applied_at")  # fmt: skip
         out = [{**dict(zip(cols, r)), "changes": json.loads(r[7])} for r in self.db.execute(q + " ORDER BY id DESC", args)]
+        days = self.approval_max_age()
         for r in out:  # an asset request (sg_assets) holds one plan, not a list of rule changes
             r["kind"] = (r["changes"].get("kind") or "asset") if isinstance(r["changes"], dict) else "rules"
+            if days and r["status"] == "approved":  # only with an approval limit set: when the approval runs out
+                r["expires_at"] = _expires(r["decided_at"] or r["at"], days)
         return out
 
     def _request(self, rid: int) -> dict:
@@ -839,6 +957,30 @@ def principal(actor: str) -> str:
     return actor.split(" (", 1)[0]
 
 
+def _expires(approved_at: str, days: int) -> str:
+    try:
+        return (dt.datetime.fromisoformat(approved_at) + dt.timedelta(days=days)).isoformat()
+    except ValueError:
+        return ""  # an approval time that cannot be read cannot show the approval is recent: past the limit
+
+
+@contextlib.contextmanager
+def applying(store: Store, account: str, rid: int, actor: str):
+    """Around the apply of one request (an asset, a merge, a block): the region's lock, so a second apply of it
+    waits and then reads what the first did, and approvals past their limit withdrawn before it is read."""
+    region = store._request(rid)["region"]
+    with store.region_lock(account, region):
+        if store.approval_max_age():
+            with store:
+                store.expire(account, region, actor)
+        yield
+
+
+def why_not_approved(r: dict) -> str:
+    """What to add after "request #N is <status>" when an apply finds the request is not approved."""
+    return ": it must be approved by a second person first" if r["status"] == "pending" else f": {r['note']}" if r["note"] else ""
+
+
 def _groups_of(changes) -> str:
     return ",".join(sorted({c[0] for c in changes}))
 
@@ -884,7 +1026,13 @@ def account_of(session=None) -> tuple[str, str]:
 
 def ensure_current(store: Store, ec2, account: str, region: str, actor: str, who=None, assets: bool = False) -> list[dict]:
     """Import the region on first use; otherwise record any external change. Returns the external changes.
-    With ``assets`` also record every network interface's groups (and any change to them)."""
+    With ``assets`` also record every network interface's groups (and any change to them). The read and the
+    write are one step under the region's lock: an apply cannot land between them."""
+    with store.region_lock(account, region):
+        return _ensure_current(store, ec2, account, region, actor, who, assets)
+
+
+def _ensure_current(store: Store, ec2, account: str, region: str, actor: str, who, assets: bool) -> list[dict]:
     live = read_live(ec2, account)
     found = describe = None
     if assets:
@@ -898,6 +1046,7 @@ def ensure_current(store: Store, ec2, account: str, region: str, actor: str, who
             found = []
         else:
             found = store.observe(account, region, live, actor, who)
+        store.expire(account, region, actor)
         if describe is not None:
             import sg_assets
 
@@ -959,18 +1108,26 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
     first, so a person has seen it). Refuses in surveillance mode, and before any change unless a DryRun
     shows every call needed is allowed. Once an add fails in a group, that group's later removes are not tried
     (each is listed as failed), so no further rule in that group is taken away once one of its adds has failed;
-    its other adds still run. Returns {"done": n, "failed": [...]}."""
+    its other adds still run. The region's lock is held throughout, so a read of the region waits until every
+    change here is recorded. Returns {"done": n, "failed": [...]}."""
     store.require_enforce(account, "change security groups")
+    with store.region_lock(account, region):
+        return _push(store, ec2, account, region, actor, gid, reason, ticket, strategy, hits)
+
+
+def _push(store: Store, ec2, account: str, region: str, actor: str, gid: str, reason: str, ticket: str,
+          strategy: str, hits: dict | None) -> dict:  # fmt: skip
     groups = [gid] if gid else sorted(store.groups(account, region))
     ext = None
     live = read_live(ec2, account, groups)
     with store:
         ext = store.observe(account, region, live, actor, only=groups)
+        expired = store.expire(account, region, actor)  # before anything is sent: an expired approval applies nothing
     if ext:
         raise Refused(f"{len(ext)} group(s) were changed in AWS outside this tool; they are now in the audit "
                       f"trail. Review them with `sg_db.py reconcile --regions {region}`, then apply (to put them "
                       f"back) or adopt (to keep them).")  # fmt: skip
-    out = {"done": 0, "failed": []}
+    out = {"done": 0, "failed": [], **({"expired": expired} if expired else {})}
     over = store.over_limit(account, region, gid)
     if over:
         raise Refused("nothing was changed: these groups would go over the rule limit, so AWS would refuse part of "
@@ -1054,12 +1211,13 @@ class TrackedEC2:
     def record(self, gid: str) -> None:
         """Take what AWS now holds for the group as desired and synced when the database says otherwise: after a
         change whose record failed, or one that turned out to be made already (a second revert)."""
-        live = read_live(self._ec2, self._account, [gid]).get(gid)
-        new = (live or {}).get("rules", {})
-        if any(self._store.rules(self._account, self._region, gid, s) != new for s in ("synced", "desired")):
-            with self._store:
-                self._store.synced(self._account, self._region, gid, live, self._actor, self._tool, "recorded",
-                                   self._reason, desired_too=True)  # fmt: skip
+        with self._store.region_lock(self._account, self._region):
+            live = read_live(self._ec2, self._account, [gid]).get(gid)
+            new = (live or {}).get("rules", {})
+            if any(self._store.rules(self._account, self._region, gid, s) != new for s in ("synced", "desired")):
+                with self._store:
+                    self._store.synced(self._account, self._region, gid, live, self._actor, self._tool, "recorded",
+                                       self._reason, desired_too=True)  # fmt: skip
 
     def __getattr__(self, name):
         attr = getattr(self._ec2, name)
@@ -1067,12 +1225,14 @@ class TrackedEC2:
             return attr
 
         def write(**kw):
-            res = attr(**kw)
-            gid = kw.get("GroupId", "")
-            live = read_live(self._ec2, self._account, [gid]).get(gid)
-            with self._store:
-                self._store.synced(self._account, self._region, gid, live, self._actor, self._tool,
-                                   name.replace("_", "-"), self._reason, desired_too=True)  # fmt: skip
+            # the change and its record under the region's lock: a read between them would call it external
+            with self._store.region_lock(self._account, self._region):
+                res = attr(**kw)
+                gid = kw.get("GroupId", "")
+                live = read_live(self._ec2, self._account, [gid]).get(gid)
+                with self._store:
+                    self._store.synced(self._account, self._region, gid, live, self._actor, self._tool,
+                                       name.replace("_", "-"), self._reason, desired_too=True)  # fmt: skip
             return res
 
         return write
@@ -1372,6 +1532,8 @@ def cmd_diff(args, store: Store) -> int:
         print(f"{'-' if op == 'remove' else '+'} {g}: {rule_text(r, d)}")
     if not pend:
         print("nothing to apply: AWS (as last read) matches the database")
+    for r in store.overdue(account, args.region):
+        print(f"request #{r['id']} is past the approval limit: the next read or apply withdraws it and its changes above")
     return 1 if pend else 0
 
 
@@ -1444,9 +1606,19 @@ def cmd_propose(args, store: Store) -> int:
     return 0
 
 
+def _withdrawn(store: Store, ids) -> str:
+    return (f"request(s) past the {store.approval_max_age()}-day approval limit were withdrawn, not applied: "
+            + ", ".join(f"#{i}" for i in ids) + ". Propose them again.")  # fmt: skip
+
+
 def cmd_apply(args, store: Store) -> int:
     t = Targets(args)
     account = args.account or t.account
+    if store.approval_max_age():  # first, so the list below is what will be applied
+        with store.region_lock(account, args.region), store:
+            gone = store.expire(account, args.region, t.actor)
+        if gone:
+            print(_withdrawn(store, gone))
     pend = store.pending(account, args.region, args.group or "", args.strategy)
     if not pend:
         print("nothing to apply")
@@ -1460,6 +1632,8 @@ def cmd_apply(args, store: Store) -> int:
                    args.group or "", args.reason or "sg_db.py apply", args.ticket, args.strategy)  # fmt: skip
     except Refused as exc:
         raise SystemExit(str(exc))
+    if res.get("expired"):
+        print(_withdrawn(store, res["expired"]))
     print(f"{res['done']} change(s) made" + (f", {len(res['failed'])} failed" if res["failed"] else "")
           + (f"; request(s) applied: {', '.join('#' + str(i) for i in res['settled'])}" if res.get("settled") else ""))
     return 1 if res["failed"] else 0
@@ -1491,6 +1665,9 @@ def cmd_requests(args, store: Store) -> int:
                 print(f"    {'+' if c['op'] == 'add' else '-'} {c['group']}: {rule_text(_rule_tuple(c['rule']), c['rule'].get('description', ''))}")
         if r["decided_by"]:
             print(f"    {r['status']} by {principal(r['decided_by'])} at {r['decided_at']}" + (f": {r['note']}" if r["note"] else ""))
+        if "expires_at" in r:  # only with an approval limit set
+            print(f"    the approval lasts until {r['expires_at']}" if r["expires_at"] > _now() else
+                  "    past the approval limit: the next read or apply withdraws it (unless AWS already holds part of it)")  # fmt: skip
     if not rows:
         print("no change requests" + (f" {args.status}" if args.status else ""))
     return 0
@@ -1515,6 +1692,24 @@ def cmd_approvals(args, store: Store) -> int:
     with store:
         store.set_approvals(args.state == "on", _caller_actor(args), args.reason)
     print(f"two-person approval is {'on' if store.approvals() else 'off'}")
+    return 0
+
+
+def cmd_approval_expiry(args, store: Store) -> int:
+    if args.days is not None:
+        if args.days != "off" and not args.days.isdigit():
+            raise SystemExit("give a number of days, or off")
+        if not args.reason.strip():
+            raise SystemExit("--reason is required to change the limit")
+        with store:
+            store.set_approval_max_age(0 if args.days == "off" else int(args.days), _caller_actor(args), args.reason)
+    days = store.approval_max_age()
+    print(f"an approved request can be applied for {days} day(s) after its approval; after that it is withdrawn and "
+          "must be proposed again" if days else "approved requests do not expire")  # fmt: skip
+    late = store.overdue()
+    if late:
+        print(f"{len(late)} approved request(s) are already past the limit (" + ", ".join(f"#{r['id']}" for r in late)
+              + "): the next read or apply of their region withdraws them")  # fmt: skip
     return 0
 
 
@@ -1690,12 +1885,13 @@ def cmd_create_group(args, store: Store) -> int:
     account = args.account or t.account
     store.require_enforce(account, "create security groups")
     ec2 = t.session(account).client("ec2", region_name=args.region)
-    ensure_current(store, ec2, account, args.region, t.actor)
-    gid = ec2.create_security_group(GroupName=args.name, Description=args.description, VpcId=args.vpc)["GroupId"]
-    live = read_live(ec2, account, [gid]).get(gid)
-    with store:
-        store.synced(account, args.region, gid, live, t.actor, "tool", "group-created", args.reason, args.ticket,
-                     desired_too=True)  # fmt: skip
+    with store.region_lock(account, args.region):  # a read between the create and its record would call it external
+        ensure_current(store, ec2, account, args.region, t.actor)
+        gid = ec2.create_security_group(GroupName=args.name, Description=args.description, VpcId=args.vpc)["GroupId"]
+        live = read_live(ec2, account, [gid]).get(gid)
+        with store:
+            store.synced(account, args.region, gid, live, t.actor, "tool", "group-created", args.reason, args.ticket,
+                         desired_too=True)  # fmt: skip
     print(gid)
     return 0
 
@@ -1825,6 +2021,11 @@ def _build_parser() -> argparse.ArgumentParser:
     q.add_argument("state", choices=("on", "off"))
     q.add_argument("--reason", required=True)
     add_profile_arg(q)
+    q = sub.add_parser("approval-expiry", help="how long an approval lasts before its request must be proposed again "
+                                               "(audited; off by default)")  # fmt: skip
+    q.add_argument("days", nargs="?", help="a number of days, or off; omit to show the limit")
+    q.add_argument("--reason", default="", help="required to change the limit")
+    add_profile_arg(q)
     q = sub.add_parser("mode", help="surveillance (report only, the default) or enforce (apply allowed), per account")
     q.add_argument("state", nargs="?", choices=("show", SURVEILLANCE, ENFORCE))
     q.add_argument("--account")
@@ -1909,7 +2110,7 @@ def main(argv=None) -> int:
                    "exec": cmd_exec, "apply": cmd_apply, "adopt": cmd_adopt, "create-group": cmd_create_group,
                    "log": cmd_log, "verify": cmd_verify, "propose": cmd_propose, "requests": cmd_requests,
                    "approve": cmd_decide, "reject": cmd_decide, "cancel": cmd_decide,
-                   "approvals": cmd_approvals, "mode": cmd_mode, "check": cmd_check,
+                   "approvals": cmd_approvals, "approval-expiry": cmd_approval_expiry, "mode": cmd_mode, "check": cmd_check,
                    "assets": cmd_assets, "asset-plan": cmd_asset_plan, "asset-propose": cmd_asset_propose,
                    "asset-apply": cmd_asset_apply, "asset-revert": cmd_asset_revert, "asset-log": cmd_asset_log}.get(args.cmd)  # fmt: skip
         try:
