@@ -104,3 +104,15 @@ def test_a_heading_sorts_its_table_and_no_choice_keeps_the_page_order():
     assert got == [[5, 50, 7], [50, 7, 5], ["10.0.0.9", "10.0.0.10", "203.0.113.7"], [7, 50, 5]]
     assert "const ref = sortRows(refusedShown(), state.sort?.refused);" in PAGE
     assert "state.sort?.active);" in PAGE
+
+
+def test_the_summary_pdf_is_the_answer_and_needs_attention_only():
+    rule = "body.print-summary main > :not(section:first-of-type):not(#attentionWrap) { display: none !important; }"
+    assert PAGE.count(rule) == 1
+    assert PAGE[:PAGE.index(rule)].count("@media print {") == 1 and "</style>" not in PAGE[PAGE.index("@media print {"):PAGE.index(rule)], \
+        "the summary rule must sit in the print block: on screen it would blank the page"
+    click = PAGE[PAGE.index('if (e.target.closest("#btnSummary")) {'):]
+    click = click[:click.index("window.print(); return;")]
+    assert 'document.body.classList.remove("print-summary")' in click, "the page stays in summary form after the PDF is saved"
+    assert "for (const d of opened) d.open = true;" in click, "items past the sixth sit in a closed <details> and would not print"
+    assert 'id="btnSummary"' in PAGE and 'class="btn no-print" id="btnSummary"' in PAGE

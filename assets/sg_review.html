@@ -206,7 +206,14 @@ details.xr-fold > summary { margin: 0 0 10px; }
 }
 #toTop { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 20px; box-shadow: var(--shadow); }
 #toTop[hidden] { display: none; }
-@media print { .stickybar, .pager, .tools, .no-print, #toTop { display: none !important; } body { background: #fff; } }
+@media print { .stickybar, .pager, .tools, .no-print, #toTop { display: none !important; } body { background: #fff; }
+  /* Summary PDF: the heading, the answer and Needs attention, and nothing a reader on paper cannot press */
+  body.print-summary main > :not(section:first-of-type):not(#attentionWrap) { display: none !important; }
+  body.print-summary main > section:first-of-type > :not(.eyebrow):not(h1):not(#verdict):not(#meta):not(#coverage) { display: none !important; }
+  body.print-summary button { display: none !important; }
+  body.print-summary .att-item, body.print-summary #verdict li { break-inside: avoid; }
+  @page { margin: 12mm 12mm 15mm; @bottom-left { content: "Security Tightener"; font: 8pt system-ui, sans-serif; color: #6b6a65; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt system-ui, sans-serif; color: #6b6a65; } }
+}
 </style>
 </head>
 <body>
@@ -1093,7 +1100,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
   const verdictLine = (counts, shown) => { const parts = ["critical", "high", "medium"].filter((k) => counts[k]).map((k) => `${Number(counts[k]).toLocaleString("en-GB")} ${k}`), n = parts.length ? ["critical", "high", "medium"].reduce((t, k) => t + (counts[k] || 0), 0) : 0; return !n ? "Nothing needs attention in this time window." : `${n.toLocaleString("en-GB")} ${n === 1 ? "finding needs" : "findings need"} attention: ${parts.join(", ")}.${shown ? ` Start with ${n === 1 ? "this one" : shown < n ? `these ${shown}, the worst first` : shown === 2 ? "these two" : `these ${shown}`}.` : ""}`; };
   function verdict(items, counts) {
     const top = items.slice(0, 3);
-    $("#verdict").innerHTML = `<p class="say">${esc(verdictLine(counts, top.length))}</p>${top.length ? `<ol>${top.map((it, i) => `<li style="--s:var(${SEV_VAR[it.sev] || "--muted"})"><div><div class="att-top">${sevPill(it.sev, `${SEV_NAME[it.sev]} · ${it.label}`)}<strong>${esc(it.title)}</strong>${it.target ? `<span class="small muted">${esc(it.target)}</span>` : ""}</div><p><strong>Do:</strong> ${esc(it.action)}</p></div><button type="button" class="btn" data-att-go="${i}">See the evidence</button></li>`).join("")}</ol>` : ""}`;
+    $("#verdict").innerHTML = `<button type="button" class="btn no-print" id="btnSummary" style="float:right" title="The answer, the first things to do and every Needs attention item, as a PDF to send on">Summary PDF</button><p class="say">${esc(verdictLine(counts, top.length))}</p>${top.length ? `<ol>${top.map((it, i) => `<li style="--s:var(${SEV_VAR[it.sev] || "--muted"})"><div><div class="att-top">${sevPill(it.sev, `${SEV_NAME[it.sev]} · ${it.label}`)}<strong>${esc(it.title)}</strong>${it.target ? `<span class="small muted">${esc(it.target)}</span>` : ""}</div><p><strong>Do:</strong> ${esc(it.action)}</p></div><button type="button" class="btn" data-att-go="${i}">See the evidence</button></li>`).join("")}</ol>` : ""}`;
   }
 
   function attention() {
@@ -1743,6 +1750,16 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (one) { openExtract(one.dataset.extract); return; }
     if (e.target.closest("[data-clear]")) { e.preventDefault(); state.bin = null; state.only = null; tables(); return; }
     const ag = e.target.closest("[data-att-go]");
+    if (e.target.closest("#btnSummary")) {
+      const t = document.title, opened = [...document.querySelectorAll("#attention details:not([open])")];
+      const done = () => { document.title = t; document.body.classList.remove("print-summary"); for (const d of opened) d.open = false; window.removeEventListener("afterprint", done); };
+      window.addEventListener("afterprint", done);
+      for (const d of opened) d.open = true;
+      showTab("traffic");
+      document.body.classList.add("print-summary");
+      document.title = `${t} - summary - ${new Date().toISOString().slice(0, 10)}`;
+      window.print(); return;
+    }
     const so = e.target.closest("[data-sort]");
     if (so) { const [tbl, key] = so.dataset.sort.split(":"), cur = (state.sort ||= {})[tbl]; state.sort[tbl] = cur?.key !== key ? { key, dir: key === "src" ? 1 : -1 } : cur.dir === (key === "src" ? 1 : -1) ? { key, dir: -cur.dir } : null; tables(); return; }
     const pg = e.target.closest("[data-pg]");
