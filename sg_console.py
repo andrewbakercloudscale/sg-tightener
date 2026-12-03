@@ -127,6 +127,7 @@ WARM_EVERY = 600
 # at 08:00; changed or turned off on the Overview). A time missed while asleep or signed out is caught up within
 # SCHEDULE_CATCHUP; later than that it waits for the next one. Over max_cost (US$) it is priced and left for a yes.
 SCHEDULE_DEFAULT = {"on": True, "times": ["08:00"], "max_cost": 25.0, "days": 7, "on_wake": True}  # days: how far back it fills hours never read
+SCHEDULE_MAX_DAYS = 90  # Fill back goes no further: a read takes 180 and 365 too, but not by itself every day
 SCHEDULE_POLL = 60
 SCHEDULE_CATCHUP = 6 * 3600
 SCHEDULE_SOON = 2 * 3600  # a missed read is skipped when the next scheduled one is this close
@@ -273,6 +274,28 @@ def _date_range(frm, to) -> tuple[float | None, float | None]:
 
 
 PLAN_FORMAT = 7  # 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
+
+
+def _schedule_days() -> tuple:
+    """The lengths Fill back may be: those a read accepts, up to SCHEDULE_MAX_DAYS."""
+    import sg_review
+
+    return tuple(d for d in sg_review.READ_DAYS if d <= SCHEDULE_MAX_DAYS)
+
+
+def _schedule_cfg(st) -> dict:
+    """The saved schedule over the defaults. Fill back was once any number of days from 1 to 90, and a read refuses
+    all but a few: one saved then is taken up to the next length a read accepts (14 as 30), so it still fills
+    what was asked for. A row edited by hand is read too: below 1 as 1, over 90 as 90, not a number as the default, and a row
+    that is no schedule at all as the defaults."""
+    saved = st.meta_get("schedule", {})
+    cfg = {**SCHEDULE_DEFAULT, **(saved if isinstance(saved, dict) else {})}
+    try:
+        days = int(cfg["days"])
+    except (TypeError, ValueError, OverflowError):  # not a number: a row edited by hand. The page and the clock both read this
+        days = SCHEDULE_DEFAULT["days"]
+    cfg["days"] = next((d for d in _schedule_days() if d >= days), _schedule_days()[-1])
+    return cfg
 
 
 class ConsoleError(Exception):
@@ -1563,7 +1586,7 @@ class Console:
         without asking, and how the last runs went."""
         st = self.store()
         try:
-            cfg = {**SCHEDULE_DEFAULT, **(st.meta_get("schedule", {}) or {})}
+            cfg = _schedule_cfg(st)
             runs = st.meta_get("schedule_runs", []) or []
         finally:
             st.close()
@@ -1582,10 +1605,10 @@ class Console:
         try:
             max_cost = max(0.0, float(body.get("max_cost", SCHEDULE_DEFAULT["max_cost"])))
             days = int(body.get("days", SCHEDULE_DEFAULT["days"]))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ConsoleError(400, "max_cost is US dollars and days a whole number")
-        if not 1 <= days <= 90:
-            raise ConsoleError(400, "days is from 1 to 90")
+        if days not in _schedule_days():  # a read refuses any other length up to 90, every time it is due
+            raise ConsoleError(400, f"days must be one of {', '.join(map(str, _schedule_days()))}")
         cfg = {"on": bool(body.get("on")), "times": times or SCHEDULE_DEFAULT["times"], "max_cost": max_cost, "days": days,
                "on_wake": bool(body.get("on_wake", True))}
         st = self.store()
@@ -1624,7 +1647,7 @@ class Console:
         """One look at the clock: what was done ("" for nothing)."""
         st = self.store()
         try:
-            cfg = {**SCHEDULE_DEFAULT, **(st.meta_get("schedule", {}) or {})}
+            cfg = _schedule_cfg(st)
             done = st.meta_get("schedule_done", "") or ""
         finally:
             st.close()

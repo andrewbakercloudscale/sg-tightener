@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
+
 import psycopg
 import pytest
 
 import sg_db
 from sg_db import IN, OUT, Refused, Store
+from tests.conftest import drop_connection as _drop
 
 ACCT, REGION = "111122223333", "eu-west-1"
 SSH_WORLD = (IN, "tcp", 22, 22, "0.0.0.0/0")
@@ -111,6 +114,103 @@ def test_failed_transaction_leaves_no_trace(store):
         store.desire(ACCT, REGION, "sg-1", "alice", "why", add={SSH_WORLD: ""})
         raise RuntimeError("boom")
     assert len(store.log()) == before and store.pending(ACCT, REGION) == []
+
+
+@pytest.mark.parametrize("rid", [0, 0.0, None, ""])
+def test_request_zero_is_no_request_not_the_newest_one(store, monkeypatch, rid):
+    add = (IN, "tcp", 8443, 8443, "10.1.0.0/24")
+    with store:
+        real = store.propose(ACCT, REGION, "alice", "admin port", "", [("sg-1", "add", add, "admin")])
+    before = len(store.log())
+    for act in (lambda: store.decide(rid, "bob", True), lambda: store.decide(rid, "bob", False, "no"),
+                lambda: store.cancel(rid, "alice"), lambda: store._request(rid)):  # fmt: skip
+        with store, pytest.raises(Refused, match="no change request"):
+            act()
+    # the command line: approve, reject, cancel and asset-apply all look the request up the same way
+    monkeypatch.setattr(sg_db, "_caller_actor", lambda args: "bob")
+    for cmd in ("approve", "reject", "cancel"):
+        with pytest.raises(Refused, match="no change request"):
+            sg_db.cmd_decide(argparse.Namespace(cmd=cmd, id=rid, note="no"), store)
+    with pytest.raises(Refused, match="no change request"):
+        sg_db.cmd_asset_apply(argparse.Namespace(id=rid), store)
+    assert store._request(real)["status"] == "pending" and store.pending(ACCT, REGION) == []
+    assert len(store.log()) == before, "nothing in the audit trail for a request that does not exist"
+    assert [r["id"] for r in store.requests()] == [real], "no filter still lists every request"
+
+
+WEB_8443, WEB_8444, WEB_8445 = ((IN, "tcp", p, p, "10.0.0.0/16") for p in (8443, 8444, 8445))
+
+
+def _nothing_kept(store, entries):
+    assert store.pending(ACCT, REGION) == [] and len(store.log()) == entries and store.verify()[0]
+
+
+def test_a_connection_lost_inside_a_transaction_commits_none_of_it(store):
+    before = len(store.log())
+    with pytest.raises(psycopg.OperationalError), store:
+        store.desire(ACCT, REGION, "sg-1", "alice", "first", add={WEB_8443: ""})
+        _drop(store.db)
+        store.desire(ACCT, REGION, "sg-1", "alice", "second", add={WEB_8444: ""})
+    _nothing_kept(store, before)
+    with store:  # the same store carries on, on a new connection
+        store.desire(ACCT, REGION, "sg-1", "alice", "third", add={WEB_8445: ""})
+    assert store.pending(ACCT, REGION) == [("sg-1", "add", WEB_8445, "")] and store.verify()[0]
+
+
+def test_a_block_that_carries_on_after_losing_its_connection_still_commits_nothing(store):
+    before = len(store.log())
+    with pytest.raises(psycopg.OperationalError), store:
+        store.desire(ACCT, REGION, "sg-1", "alice", "first", add={WEB_8443: ""})
+        _drop(store.db)
+        with pytest.raises(psycopg.OperationalError):
+            store.desire(ACCT, REGION, "sg-1", "alice", "second", add={WEB_8444: ""})
+        with pytest.raises(psycopg.OperationalError, match="closed"):  # and no later statement gets a new connection
+            store.desire(ACCT, REGION, "sg-1", "alice", "third", add={WEB_8445: ""})
+        # the block ends without an error of its own: the commit must not report success
+    _nothing_kept(store, before)
+
+
+def test_a_block_whose_last_statement_ran_before_the_connection_was_lost_does_not_look_saved(store):
+    before = len(store.log())
+    with pytest.raises(psycopg.OperationalError), store:
+        store.desire(ACCT, REGION, "sg-1", "alice", "first", add={WEB_8443: ""})
+        _drop(store.db)
+    _nothing_kept(store, before)
+
+
+def test_a_failing_block_reports_its_own_error_when_the_connection_is_lost_too(store):
+    before = len(store.log())
+    with pytest.raises(Refused, match="not this one"), store:
+        store.desire(ACCT, REGION, "sg-1", "alice", "first", add={WEB_8443: ""})
+        _drop(store.db)
+        raise Refused("not this one")
+    _nothing_kept(store, before)
+
+
+def test_a_connection_lost_between_transactions_is_replaced(store):
+    _drop(store.db)
+    assert store.imported(ACCT, REGION)  # a statement on its own
+    _drop(store.db)
+    with store:  # and the start of a transaction
+        store.desire(ACCT, REGION, "sg-1", "alice", "after a restart", add={WEB_8443: ""})
+    assert store.pending(ACCT, REGION) == [("sg-1", "add", WEB_8443, "")] and store.verify()[0]
+
+
+def test_a_writer_that_loses_its_connection_cannot_fork_the_audit_trail(store, tmp_path):
+    other = Store(tmp_path / "sg.db")
+    entries = len(store.log())
+    try:
+        with pytest.raises(psycopg.OperationalError), store:
+            _drop(store.db)
+            with other:  # another writer takes the lock the lost connection held, and writes the next entry
+                other.desire(ACCT, REGION, "sg-1", "bob", "the other writer", add={WEB_8444: ""})
+                store.audit("alice", "tool", "test", ACCT, REGION, "sg-1", {}, "outside the lock")
+    finally:
+        other.close()
+    assert len(store.log()) == entries and store.verify()[0], "neither entry: the outer block failed inside the inner"
+    with other:
+        other.desire(ACCT, REGION, "sg-1", "bob", "the other writer", add={WEB_8444: ""})
+    assert store.verify() == (True, entries + 1, "")
 
 
 def test_audit_trail_is_append_only_and_hash_chained(store, tmp_path):

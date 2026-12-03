@@ -15,6 +15,7 @@ import pytest
 import sg_db
 import sg_review
 import sg_store
+from tests.conftest import drop_connection as _drop
 
 ACCT = "210987654321"
 DAY = 86400
@@ -64,6 +65,62 @@ def test_flow_log_data_is_kept_twelve_months():
     # a year on, prune (and every save) deletes what has aged out
     assert sg_store.prune(now=now + 200 * DAY) == {"slices": 2, "reads": 0}
     assert [round((now - c["e"]) / DAY) for c in sg_review.load(ACCT)["chunks"]] == [10]
+
+
+def _keys(prefix):
+    return [r[0] for r in sg_store.db().execute("SELECT key FROM meta WHERE key LIKE ? ORDER BY key", (prefix + "%",))]
+
+
+def _put(d, key):
+    d.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (key, json.dumps(1)))
+
+
+def test_a_connection_lost_inside_a_transaction_saves_none_of_it():
+    d = sg_store.db()
+    with pytest.raises(psycopg.OperationalError), d.transaction():
+        _put(d, "lost-1-before")
+        _drop(d)
+        _put(d, "lost-1-retried")
+        _put(d, "lost-1-after")
+    assert _keys("lost-1") == []
+    assert sg_store.db() is not d, "the next caller gets a new connection"
+
+
+def test_a_transaction_that_carries_on_after_losing_its_connection_does_not_look_saved():
+    d = sg_store.db()
+    with pytest.raises(psycopg.OperationalError, match="nothing in it was saved"), d.transaction():
+        _put(d, "lost-2-before")
+        _drop(d)
+        with pytest.raises(psycopg.OperationalError):
+            _put(d, "lost-2-retried")
+        assert sg_store.db() is d, "inside the transaction no helper is handed a new connection"
+        with pytest.raises(psycopg.OperationalError, match="closed"):
+            _put(sg_store.db(), "lost-2-after")
+    assert _keys("lost-2") == []
+    assert not d.held and sg_store.db() is not d
+
+
+def test_a_connection_lost_between_transactions_is_replaced_for_the_next_statement():
+    d = sg_store.db()
+    _drop(d)
+    _put(d, "lost-3-alone")  # a statement on its own: one more try on a new connection
+    _drop(d)
+    with d.transaction():  # and the start of a transaction
+        _put(d, "lost-3-in")
+    assert _keys("lost-3") == ["lost-3-alone", "lost-3-in"]
+    d.execute("DELETE FROM meta WHERE key LIKE 'lost-3%'")
+
+
+def test_a_transaction_opened_inside_one_that_lost_its_connection_gets_no_new_connection():
+    d = sg_store.db()
+    with pytest.raises(psycopg.OperationalError), d.transaction():
+        _put(d, "lost-4-before")
+        _drop(d)
+        with pytest.raises(psycopg.OperationalError):
+            _put(d, "lost-4-retried")
+        with d.transaction():
+            _put(d, "lost-4-nested")
+    assert _keys("lost-4") == []
 
 
 def _two_holders(account, now, second=None):
