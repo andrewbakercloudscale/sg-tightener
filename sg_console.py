@@ -3452,6 +3452,9 @@ class Console:
                 raise ConsoleError(400, "direction is in or out, and source is required")
             if rule[1] == "-1":
                 rule = (rule[0], "-1", -1, -1, rule[4])
+            elif rule[1] in ("icmp", "icmpv6") and rule[3] == 65535:  # the review spells "any" as 0 to 65535
+                # shortcut: type 0 with any code reads as all ICMP too (the review keys both 0-65535); all ICMP is the common rule
+                rule = (rule[0], rule[1], -1 if rule[2] == 0 else rule[2], -1, rule[4])
             changes.append((_need(c, "group"), c.get("op"), rule, str(r.get("description") or "")))
         if not changes:
             raise ConsoleError(400, "no change given")
@@ -3544,7 +3547,8 @@ class Console:
         except Exception as exc:  # noqa: BLE001 - apply still runs, ranked by addresses alone
             LOG.warning("no flow-log hits for the apply order of %s: %s", account, exc)
             return {}
-        return {f"{r['group']}|{r['proto']}|{r['from']}|{r['to']}|{r['source']}": (int(r.get("flows") or 0), r.get("last_used"))
+        return {sg_db.hit_key(r["group"], (sg_db.IN, r["proto"], r["from"], r["to"], r["source"])):
+                (int(r.get("flows") or 0), r.get("last_used"))
                 for r in rules if r.get("status") != "not logged" and not r.get("cut") and r.get("flows") is not None}
 
     def apply_preview(self, body: dict) -> dict:
@@ -3585,7 +3589,7 @@ class Console:
                  "instances": sorted({a["instance"] or a["eni"] for a in on.get(gid, [])})[:8],
                  "requests": [{"id": q["id"], "reason": q["reason"], "ticket": q.get("ticket") or ""} for q in asked
                               if _asks(q, gid, op, rule)]}  # fmt: skip
-            ev = plan.get(f"{region}|{gid}|{proto}|{lo}|{hi}|{src}") if op == "remove" and d == sg_db.IN else None
+            ev = plan.get(f"{region}|{sg_db.hit_key(gid, rule)}") if op == "remove" and d == sg_db.IN else None
             if ev:
                 left = wanted.get(gid) or {}
                 lost = [x for x in ev.get("top") or [] if x and not any(_covers(r, x, proto, lo, hi) for r in left)]
