@@ -73,6 +73,18 @@ def test_break_glass_changes_desired_by_its_own_rule_only(waiting):
     assert _pending(store, account) == [("add", 5432, "10.4.1.0/24"), ("remove", 22, WORLD)]
     assert [r["status"] for r in store.requests()] == ["approved"]
     assert "adopted" not in {e["action"] for e in store.log(limit=1000)}
+    assert set(store.groups(account, REGION)) == set(sg_db.read_live(ec2, account)), "the other groups are untouched"
+
+
+def test_a_strict_tool_makes_one_read_for_each_write(estate):
+    """sg_tightener apply and sg_compact apply start with nothing waiting: they are not given the second read."""
+    calls = []
+    faulty = _Faulty(estate.ec2)
+    faulty.describe_security_groups = lambda **kw: calls.append(kw) or estate.ec2.describe_security_groups(**kw)
+    t = sg_db.track(faulty, REGION, "sg_tightener apply", reason="plan")
+    del calls[:]
+    t.authorize_security_group_ingress(GroupId=estate.groups["db"], IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    assert len(calls) == 1
 
 
 def test_a_rule_added_outside_during_the_run_is_not_taken_as_the_tools(waiting):
@@ -90,12 +102,18 @@ def test_a_read_that_fails_does_not_hold_back_break_glass(waiting, caplog):
     ec2, db, store, account = waiting
     faulty = _Faulty(ec2)
     t = sg_db.track(faulty, REGION, "sg_extend", reason="break-glass", strict=False)
+    ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(3389, WORLD)])  # after the tool's first read
     faulty.fail_describe = True
     with caplog.at_level("WARNING"):
         t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
     assert "could not check for outside changes" in caplog.text
     assert _sources(ec2, db, 8443) == ["10.9.0.0/16"]
-    assert ("in", "tcp", 8443, 8443, "10.9.0.0/16") in store.rules(account, REGION, db, "synced")
+    assert ("in", "tcp", 8443, 8443, "10.9.0.0/16") in store.rules(account, REGION, db, "desired")
+    # the rule added outside meanwhile could not be recorded as that, and is still not wanted
+    assert _pending(store, account) == [("add", 5432, "10.4.1.0/24"), ("remove", 22, WORLD), ("remove", 3389, WORLD)]
+    faulty.fail_describe = True  # an outbound rule is told from an outside change the same way
+    t.authorize_security_group_egress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    assert ("out", "tcp", 8443, 8443, "10.9.0.0/16") in store.rules(account, REGION, db, "desired")
 
 
 def test_break_glass_that_makes_an_approved_change_marks_it_applied(waiting):
@@ -117,7 +135,7 @@ def test_revert_records_only_the_rules_it_was_for_and_only_as_aws_holds_them(wai
     assert _pending(store, account) == [("add", 5432, "10.4.1.0/24"), ("remove", 22, WORLD)]
     assert store.rules(account, REGION, db, "synced") == sg_db.read_live(ec2, account, [db])[db]["rules"]
     assert [(e["origin"], e["action"]) for e in store.log(limit=1000)][-2:] == [
-        ("sg_tightener revert", "recorded"), ("sg_tightener revert", "desired-changed")]
+        ("external", "rules-changed"), ("sg_tightener revert", "desired-changed")]
 
 
 def test_recording_a_group_deleted_meanwhile_drops_it(waiting):
@@ -126,7 +144,7 @@ def test_recording_a_group_deleted_meanwhile_drops_it(waiting):
     for eni in ec2.describe_network_interfaces(Filters=[{"Name": "group-id", "Values": [db]}])["NetworkInterfaces"]:
         ec2.delete_network_interface(NetworkInterfaceId=eni["NetworkInterfaceId"])
     ec2.delete_security_group(GroupId=db)
-    t.record(db, restored=[_perm(5432, "10.0.0.0/8")])
+    t.record(db, restored=[_perm(5432, "10.0.0.0/8")], taken=[])
     assert db not in store.groups(account, REGION)
 
 
