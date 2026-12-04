@@ -68,7 +68,9 @@ Each group's rules are held twice:
 `apply` refuses when AWS changed since it was last read: run `reconcile` first, so a person has
 seen the change before it is overwritten. `sg_tightener apply` and `sg_compact apply` refuse the
 same way, and also while the database has changes not applied yet. `revert` and `sg_extend`
-(break-glass) go ahead, warn, and record what they did.
+(break-glass) go ahead, warn, and record what they did. They change desired only by their own rules:
+a change made outside the tool is still an external change waiting for `apply` or `adopt`, and a
+change not applied yet (an approved request's too) is still waiting for `apply`.
 
 ---
 

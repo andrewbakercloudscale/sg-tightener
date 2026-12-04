@@ -1,0 +1,151 @@
+"""What the database wants after a change made while other changes wait (sg_extend, revert), and what apply
+sends to AWS when an add fails, against moto."""
+
+from __future__ import annotations
+
+import os
+
+import boto3
+import pytest
+
+import sg_db
+from tests.integration.conftest import REGION
+
+WORLD = "0.0.0.0/0"
+
+
+def _perm(port, cidr):
+    return {"IpProtocol": "tcp", "FromPort": port, "ToPort": port, "IpRanges": [{"CidrIp": cidr}]}
+
+
+def _sources(ec2, gid, port):
+    sg = ec2.describe_security_groups(GroupIds=[gid])["SecurityGroups"][0]
+    return sorted(r["CidrIp"] for p in sg["IpPermissions"] if p.get("FromPort") == port for r in p.get("IpRanges", []))
+
+
+def _pending(store, account):
+    return sorted((op, r[2], r[4]) for _, op, r, _ in store.pending(account, REGION))
+
+
+class _Faulty:
+    """The EC2 client, with one describe that fails when asked to and adds that fail for chosen sources."""
+
+    def __init__(self, ec2, refuse=()):
+        self._ec2, self._refuse, self.fail_describe, self.sent = ec2, set(refuse), False, []
+
+    def describe_security_groups(self, **kw):
+        if self.fail_describe and not kw.get("DryRun"):
+            self.fail_describe = False
+            raise RuntimeError("RequestLimitExceeded")
+        return self._ec2.describe_security_groups(**kw)
+
+    def authorize_security_group_ingress(self, **kw):
+        cidrs = [r["CidrIp"] for p in kw["IpPermissions"] for r in p.get("IpRanges", [])]
+        if not kw.get("DryRun"):
+            self.sent += cidrs
+            if self._refuse & set(cidrs):
+                raise RuntimeError("RulesPerSecurityGroupLimitExceeded")
+        return self._ec2.authorize_security_group_ingress(**kw)
+
+    def __getattr__(self, name):
+        return getattr(self._ec2, name)
+
+
+@pytest.fixture
+def waiting(estate):
+    """The db group with a change approved and not applied, and a rule someone added in the console."""
+    ec2, db = estate.ec2, estate.groups["db"]
+    assert sg_db.main(["import", "--regions", REGION]) == 0
+    assert sg_db.main(["add", "--region", REGION, "--group", db, "--proto", "tcp", "--port", "5432",
+                       "--source", "10.4.1.0/24", "--reason", "app subnet"]) == 0
+    ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(22, WORLD)])
+    store = sg_db.Store(os.environ["SG_TIGHTENER_DB"])
+    yield ec2, db, store, boto3.client("sts").get_caller_identity()["Account"]
+    store.close()
+
+
+def test_break_glass_changes_desired_by_its_own_rule_only(waiting):
+    ec2, db, store, account = waiting
+    t = sg_db.track(ec2, REGION, "sg_extend", reason="break-glass", strict=False)
+    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    assert ("in", "tcp", 8443, 8443, "10.9.0.0/16") in store.rules(account, REGION, db, "desired")
+    # the console rule is still an outside change to put back or adopt, and the approved change is still to apply
+    assert _pending(store, account) == [("add", 5432, "10.4.1.0/24"), ("remove", 22, WORLD)]
+    assert [r["status"] for r in store.requests()] == ["approved"]
+    assert "adopted" not in {e["action"] for e in store.log(limit=1000)}
+
+
+def test_a_rule_added_outside_during_the_run_is_not_taken_as_the_tools(waiting):
+    ec2, db, store, account = waiting
+    t = sg_db.track(ec2, REGION, "sg_extend", reason="break-glass", strict=False)
+    ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(3389, WORLD)])  # after the tool's first read
+    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    assert ("remove", 3389, WORLD) in _pending(store, account)
+    by = {(e["origin"], e["action"]): e["detail"] for e in store.log(limit=1000)}
+    assert [r["source"] for r in by[("sg_extend", "authorize-security-group-ingress")]["added"]] == ["10.9.0.0/16"]
+    assert [r["source"] for r in by[("external", "rules-changed")]["added"]] == [WORLD]
+
+
+def test_a_read_that_fails_does_not_hold_back_break_glass(waiting, caplog):
+    ec2, db, store, account = waiting
+    faulty = _Faulty(ec2)
+    t = sg_db.track(faulty, REGION, "sg_extend", reason="break-glass", strict=False)
+    faulty.fail_describe = True
+    with caplog.at_level("WARNING"):
+        t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    assert "could not check for outside changes" in caplog.text
+    assert _sources(ec2, db, 8443) == ["10.9.0.0/16"]
+    assert ("in", "tcp", 8443, 8443, "10.9.0.0/16") in store.rules(account, REGION, db, "synced")
+
+
+def test_break_glass_that_makes_an_approved_change_marks_it_applied(waiting):
+    ec2, db, store, _account = waiting
+    t = sg_db.track(ec2, REGION, "sg_extend", reason="break-glass", strict=False)
+    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(5432, "10.4.1.0/24")])
+    assert [r["status"] for r in store.requests()] == ["applied"]
+
+
+def test_revert_records_only_the_rules_it_was_for_and_only_as_aws_holds_them(waiting):
+    """What revert hands to record: the rules it restored and those it took away, whether or not it made a call."""
+    ec2, db, store, account = waiting
+    t = sg_db.track(ec2, REGION, "sg_tightener revert", reason="revert", strict=False)
+    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(9000, "10.9.0.0/16")])  # wanted and held
+    ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])  # restored, record lost
+    ec2.revoke_security_group_ingress(GroupId=db, IpPermissions=[_perm(9000, "10.9.0.0/16")])  # taken away, record lost
+    t.record(db, restored=[_perm(8443, "10.9.0.0/16"), _perm(8444, "10.9.0.0/16")],  # 8444 could not be restored
+             taken=[_perm(9000, "10.9.0.0/16"), _perm(5432, "10.0.0.0/8")])  # 5432 could not be taken away: still wanted
+    assert _pending(store, account) == [("add", 5432, "10.4.1.0/24"), ("remove", 22, WORLD)]
+    assert store.rules(account, REGION, db, "synced") == sg_db.read_live(ec2, account, [db])[db]["rules"]
+    assert [(e["origin"], e["action"]) for e in store.log(limit=1000)][-2:] == [
+        ("sg_tightener revert", "recorded"), ("sg_tightener revert", "desired-changed")]
+
+
+def test_recording_a_group_deleted_meanwhile_drops_it(waiting):
+    ec2, db, store, account = waiting
+    t = sg_db.track(ec2, REGION, "sg_tightener revert", reason="revert", strict=False)
+    for eni in ec2.describe_network_interfaces(Filters=[{"Name": "group-id", "Values": [db]}])["NetworkInterfaces"]:
+        ec2.delete_network_interface(NetworkInterfaceId=eni["NetworkInterfaceId"])
+    ec2.delete_security_group(GroupId=db)
+    t.record(db, restored=[_perm(5432, "10.0.0.0/8")])
+    assert db not in store.groups(account, REGION)
+
+
+def test_a_failed_add_under_bridge_leaves_nothing_wider_than_before(estate):
+    """api lets 443 in from 10.0.0.0/8 and 172.16.0.0/12. Bridge used to add 0.0.0.0/0 first, and an add that
+    then failed left it there with both old rules gone."""
+    ec2, api = estate.ec2, estate.groups["api"]
+    assert sg_db.main(["import", "--regions", REGION]) == 0
+    old = [("in", "tcp", 443, 443, "10.0.0.0/8"), ("in", "tcp", 443, 443, "172.16.0.0/12")]
+    store = sg_db.Store(os.environ["SG_TIGHTENER_DB"])
+    try:
+        account = boto3.client("sts").get_caller_identity()["Account"]
+        with store:
+            store.desire(account, REGION, api, "tests", "narrow", remove=old,
+                         add={("in", "tcp", 443, 443, "10.4.2.0/24"): "", ("in", "tcp", 443, 443, "172.16.5.0/24"): ""})
+        faulty = _Faulty(ec2, refuse={"172.16.5.0/24"})
+        out = sg_db.push(store, faulty, account, REGION, "tests", strategy="bridge")
+    finally:
+        store.close()
+    assert sorted(faulty.sent) == ["10.4.2.0/24", "172.16.5.0/24"]  # only rules that are wanted were ever sent
+    assert _sources(ec2, api, 443) == ["10.0.0.0/8", "10.4.2.0/24", "172.16.0.0/12"]  # the old rules are still in
+    assert out["done"] == 1 and len(out["failed"]) == 3
