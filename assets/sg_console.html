@@ -936,7 +936,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <p><span class="k">Why it matters:</span> a request waiting for approval leaves the over-wide rule it replaces in place, an unlocked door still open. An approved request does nothing until it is applied. A wrong approval can cut off a working service, so read what will be removed.</p>
       <p><span class="k">What to do:</span> start with <b>Waiting for approval</b>. If you did not propose it, check the reason and the rules, then <b>Approve</b> or <b>Reject</b> (a note is required to reject). Then choose <b>Approved, not applied</b> and press the apply button on each, in an account in enforce mode. You cannot approve your own request while two-person approval is on.</p>
       <dl class="terms"><dt>in / inbound, out / outbound</dt><dd>Connections coming into the servers, or going out from them.</dd><dt>tcp 443, udp 53</dt><dd>The kind of connection and the "door" (port) number it uses.</dd><dt>deny … network ACL</dt><dd>A block on one address at the subnet's own firewall, in front of the security groups.</dd><dt>Merge</dt><dd>Move servers onto one existing group so duplicate groups can be retired.</dd></dl></div>
-    <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-requests" data-kind="change requests" title="Every row that matches the filters, not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button><select id="rStatus" aria-label="Status"><option value="pending">Waiting for approval</option><option value="approved">Approved, not applied</option><option value="applied">Applied</option><option value="rejected">Rejected</option><option value="cancelled">Cancelled</option><option value="">All</option></select>
+    <div class="tools"><button class="btn sm" type="button" data-tabpdf="tab-requests" data-kind="change requests" data-count="rqN" title="Every row that matches the filters, not only the 50 on screen: opens the print dialog; choose Save as PDF">Export PDF</button><select id="rStatus" aria-label="Status"><option value="pending">Waiting for approval</option><option value="approved">Approved, not applied</option><option value="applied">Applied</option><option value="rejected">Rejected</option><option value="cancelled">Cancelled</option><option value="">All</option></select><span class="muted small" id="rqN"></span>
       <label class="small" title="On: a different person must approve each request. Off: whoever proposes may approve it too, and new requests are approved at once (Apply still makes them in AWS). Each switch is recorded in the audit trail."><input type="checkbox" id="rTwo" data-setting> Two-person approval</label></div>
     <div id="requestList"></div>
   </section>
@@ -3712,6 +3712,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (!S) await loadState();
     const rows = await api(`/api/requests?status=${encodeURIComponent($("rStatus").value)}`);
     $("rTwo").checked = !!S.approvals;
+    $("rqN").textContent = `${rows.length.toLocaleString(LOC)} request${rows.length === 1 ? "" : "s"}`;
     const rqp = page("requests", rows.length, loadRequests);
     $("requestList").innerHTML = rqp.bar + rows.slice(rqp.a, rqp.b).map((r) => {
       const mine = r.proposer.split(" (")[0] === S.me_principal;

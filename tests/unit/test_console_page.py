@@ -201,6 +201,13 @@ def test_a_tab_pdf_prints_what_the_filter_row_would_have_hidden():
     assert 'for (const d of sec.querySelectorAll("details:not([open])")) d.open = true;' in click, "changes behind Show all would be missing from the PDF"
     assert 'data-tabpdf="tab-audit" data-kind="audit trail" data-count="aN" data-cap="the newest 2,000 entries' in PAGE
     assert "/api/audit?limit=2000&" in PAGE, "the cap printed on the audit PDF no longer matches the request"
+    buttons = re.findall(r"<button[^>]*data-tabpdf=[^>]*>", PAGE)
+    assert len(buttons) == 3
+    for b in buttons:
+        count = re.search(r'data-count="(\w+)"', b)
+        assert count, f"this tab's PDF heading prints no row count: {b[:90]}"
+        assert PAGE.count(f'id="{count.group(1)}"') == 1
+    assert '$("rqN").textContent = `${rows.length.toLocaleString(LOC)} request${rows.length === 1 ? "" : "s"}`;' in PAGE
     rule = "#requestList .card > .tools:first-child { display: flex !important; }"
     assert rule in _css_block("@media print {\n    /* every PDF"), "a printed request loses its number, status, account and proposer"
     assert 'id="rTwo" data-setting' in PAGE and "input:not([data-setting])" in PAGE, "Two-person approval is a setting, not a filter"
