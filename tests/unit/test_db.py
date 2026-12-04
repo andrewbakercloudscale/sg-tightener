@@ -374,6 +374,14 @@ def test_a_tool_change_is_made_to_desired_and_nothing_else_is(store):
         store.synced(ACCT, REGION, "sg-1", group({ALL_OUT: "all", SSH_WORLD: "temp", other: "", HTTPS_VPC: "back"}),
                      "alice", "sg_extend", "authorize-security-group-ingress", desired_too=True, only=[HTTPS_VPC, own])  # fmt: skip
     assert store.rules(ACCT, REGION, "sg-1", "desired") == {ALL_OUT: "all", HTTPS_VPC: "back", waiting: "app"}
+    # ... and are left for the next read to record as the outside change they are
+    assert store.rules(ACCT, REGION, "sg-1", "synced") == {ALL_OUT: "all", SSH_WORLD: "temp", HTTPS_VPC: "back"}
+    assert [r["source"] for r in store.log()[-1]["detail"]["added"] + store.log()[-1]["detail"]["removed"]] == [
+        "10.0.0.0/16", "10.9.0.0/16"]
+    with store:  # a call that names no rule of its own changes nothing
+        store.synced(ACCT, REGION, "sg-1", group({other: ""}), "alice", "sg_extend", "x", desired_too=True, only=[])
+    assert store.rules(ACCT, REGION, "sg-1", "synced") == {ALL_OUT: "all", SSH_WORLD: "temp", HTTPS_VPC: "back"}
+    assert store.rules(ACCT, REGION, "sg-1", "desired") == {ALL_OUT: "all", HTTPS_VPC: "back", waiting: "app"}
 
 
 def test_bridge_without_room_is_refused(store, monkeypatch):

@@ -71,7 +71,8 @@ same way, and also while the database has changes not applied yet. `revert` and 
 (break-glass) go ahead, warn, and record what they did. They change desired only by their own rules:
 any other change made outside the tool is still an external change waiting for `apply` or `adopt`,
 and any other change not applied yet (an approved request's too) is still waiting for `apply`. A
-rule they add or restore is wanted from then on, whatever was waiting for that same rule.
+rule they add or restore is wanted from then on, and one a revert takes away is not, whatever was
+waiting for that same rule. An approved request whose every change they made is marked applied.
 
 ---
 
