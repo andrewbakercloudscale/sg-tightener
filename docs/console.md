@@ -105,6 +105,28 @@ Old bookmarks ending in `?token=…` still work.
 
 ![Overview, signed in: every account and region in the database](images/sg-console-overview.png)
 
+## Reading aids on every tab
+
+- **Hide explanation** on any explanation box folds every box on that tab or popup to one line, and
+  the tab stays folded the next time you open it (each tab remembers its own). Print and PDF always
+  carry the full text, as compact notes.
+- **Top**, at the bottom right after a screen of scrolling, returns to the start of the page.
+- The **Overview** opens with one sentence saying what is waiting on you: change requests to
+  approve, rules changed in AWS outside the tool, a broken audit record, or nothing. When accounts
+  are already in the database and nobody is signed in, the **AWS sign-in** card folds to one line
+  with a **Sign in** button, so the figures are on the first screen. If the console was started
+  with a profile or keys, that line says it is acting as the identity named at the top of the page.
+- **Counts and money** print as `1,234` on every computer, whatever the browser's language, the same as the
+  review page. Dates are unchanged.
+- **Every PDF** has the same heading (what it is, its subject, the time window and filters, when it
+  was exported and in which time zone) and `Page n of m` at the foot of each page. Turn off the
+  browser's own headers and footers in the print dialog to avoid two sets.
+- **Change requests**, **Audit trail** and **Outbound** have **Export PDF** in their filter row: the
+  whole tab with every row it lists for the filters, not only the 50 on screen, and anything folded
+  behind **Show all** opened. The heading prints the filters and the row count. The limits of the
+  screen apply to the PDF too, and the heading says so: the audit trail loads and searches the
+  newest 2,000 entries in the chosen time, and Outbound lists up to 20 rules for each account.
+
 ## The tabs
 
 | Tab | What it shows and does |
@@ -202,6 +224,12 @@ Approval is on by default. A change is a **request**: proposed with a reason (an
 by a **different person**, then applied. Proposal, approval, rejection and apply are each an entry in
 the audit trail.
 
+A request that adds or removes rules has a **What it does** line under the reason (requests to
+block, merge or give an asset its own group describe themselves in their list): how many rules it removes and how
+many it adds. It is a count, not a judgement of wider or narrower, so read the list below it. When
+an added inbound rule is open to exactly `0.0.0.0/0` or `::/0` the line says so and is marked in
+red. A very wide range that is not one of those two, such as `0.0.0.0/1`, is not marked.
+
 1. Alice proposes: in the console, or `sg_db.py add|remove|exec|adopt` or `sg_db.py propose --plan plan.json`.
 2. Bob approves (`sg_db.py approve 12` or the console). The request's changes become *desired*.
    Alice cannot approve her own request; rejecting needs a note saying why.
@@ -270,6 +298,20 @@ To apply or reconcile in another account, the console assumes `--role-name` (def
 The **Risk overview** tab answers "where is the risk, across everything?" from the reads `sg_review.py`
 keeps for each account, for the chosen time window (24 hours to a year). Select an account name to
 open its review.
+
+**Where to focus** and **Risk by owner** list the accounts (or owners) to start with above their
+chart, with why each is critical: the figure behind each critical kind for one account, or how many
+accounts have it for an owner with several. With fewer than six accounts or owners the bubble chart
+is drawn as ranked bars, longest first. On the bubble chart the first eight to start with carry a
+number on the bubble and in a key under the chart, so a bubble can be found when its name does not
+fit. The first five are the rows of the list, with the same numbers.
+
+**Owner pack PDF**, beside **Owner tag**, prints a summary page (every owner, their accounts, how
+many have a critical problem) and then one page for each owner with their accounts, worst first,
+and why each is critical. It uses the owner tag, the kind of risk and the time window the tab was
+last drawn for. Accounts with no owner known (no owner tag, or tags that could not be read) are
+counted apart and share one page, the last, headed **No owner known**. When no owner is known for
+any account the pack says so and that page is all that follows. The pack waits until the owner tags have been looked up.
 
 - **Tiles**: accounts read, critical items to act on, high-risk sources let in, rules open to the
   internet on risky ports, outbound calls to threat lists, never-seen addresses allowed in, rules to

@@ -79,7 +79,22 @@ table.data tr:last-child td { border-bottom: none; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .read p { margin: 10px 0 6px; }
 .read pre { margin: 6px 0 0; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; overflow-x: auto; font-size: 12.5px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 4px; position: sticky; top: 0; z-index: 3; background: var(--page); padding: 6px 0; }
+.stickybar { position: sticky; top: 0; z-index: 3; background: var(--page); margin: 6px 0 4px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.secbar { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; margin-bottom: 6px; }
+.secbar a { color: var(--ink-2); text-decoration: none; white-space: nowrap; }
+.secbar a:hover { text-decoration: underline; }
+.secbar b { font-variant-numeric: tabular-nums; }
+.section, [id^="att"], .table-wrap { scroll-margin-top: 96px; }
+.sortbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-transform: inherit; letter-spacing: inherit; }
+.sortbtn:hover, .sortbtn:focus-visible { text-decoration: underline; }
+#rulesWhy:not(:empty) { margin: 0 0 10px; } #rulesWhy dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 4px 0 0; } #rulesWhy dt { font-weight: 650; white-space: nowrap; } #rulesWhy dd { margin: 0; }
+.summary-only { display: none; }
+.usebar { height: 5px; width: 72px; margin: 3px 0 0 auto; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: hidden; }
+.usebar i { display: block; height: 100%; background: var(--ink-2); }
+.pager { display: flex; gap: 10px; align-items: center; margin: 8px 0; font-size: 13px; }
+.pager[hidden] { display: none; }
+@media screen { tr.off { display: none; } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { font: inherit; font-size: 12.5px; padding: 3px 10px 3px 8px; border-radius: 999px; cursor: pointer; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: var(--surface); color: var(--ink-2); display: inline-flex; gap: 6px; align-items: center; }
 .chip::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
 .chip[aria-pressed="false"] { opacity: .45; }
@@ -163,6 +178,12 @@ details.xr-fold > summary { margin: 0 0 10px; }
 .att-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .att-item p { margin: 6px 0 0; font-size: 13.5px; }
 .att-item .tools { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.verdict { padding: 0; overflow: hidden; }
+.verdict .say { font-size: 19px; font-weight: 650; line-height: 1.35; margin: 0; padding: 16px 20px 12px; max-width: 60ch; }
+.verdict ol { list-style: none; margin: 0; padding: 0; }
+.verdict li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 10px 20px; border-top: 1px solid var(--grid); border-left: 4px solid var(--s, var(--muted)); }
+.verdict li p { margin: 2px 0 0; font-size: 13.5px; color: var(--ink-2); }
+@media (max-width: 700px) { .verdict li { grid-template-columns: 1fr; } }
 .att-sum { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
 .att-restore textarea, .xr-restore textarea { width: 100%; box-sizing: border-box; min-height: 92px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 8px; }
 .xr-restore { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; border-left: 4px solid var(--tone-risk); background: color-mix(in srgb, var(--tone-risk) 10%, var(--surface)); font-size: 13px; }
@@ -186,7 +207,17 @@ details.xr-fold > summary { margin: 0 0 10px; }
   .card { padding: 14px; }
   .chart-box { height: 240px; }
 }
-@media print { .chips, .tools, .no-print { display: none !important; } body { background: #fff; } }
+#toTop { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 20px; box-shadow: var(--shadow); }
+#toTop[hidden] { display: none; }
+@media print { .stickybar, .pager, .tools, .no-print, #toTop { display: none !important; } body { background: #fff; }
+  /* Summary PDF: the heading, the answer and Needs attention, and nothing a reader on paper cannot press */
+  body.print-summary main > :not(section:first-of-type):not(#attentionWrap) { display: none !important; }
+  body.print-summary main > section:first-of-type > :not(.eyebrow):not(h1):not(#verdict):not(#meta):not(#coverage) { display: none !important; }
+  body.print-summary button { display: none !important; }
+  body.print-summary .summary-only { display: block; }
+  body.print-summary .att-item, body.print-summary #verdict li { break-inside: avoid; }
+  @page { margin: 12mm 12mm 15mm; @bottom-left { content: "Security Tightener"; font: 8pt system-ui, sans-serif; color: #6b6a65; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt system-ui, sans-serif; color: #6b6a65; } }
+}
 </style>
 </head>
 <body>
@@ -194,6 +225,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
   <section>
     <div class="eyebrow">sg-tightener</div>
     <h1>Security Group Review</h1>
+    <div class="card verdict" id="verdict" aria-live="polite"></div>
     <p class="muted">Every inbound rule in one account set against the traffic its VPC flow logs actually carried, over time. Three timelines: who was refused (needs a rule, if wanted), how many allowed IP addresses were never seen (over-provisioned, and what to take away), and who was let in (with sources not seen in the last 24 hours apart, so DR tests, failovers and monthly batches stand out). Each source is named: this account or a range you call internal, a data centre, AWS (and which service), a SaaS provider, or the network by AS number.</p>
     <div class="card">
       <div class="pick">
@@ -208,7 +240,10 @@ details.xr-fold > summary { margin: 0 0 10px; }
     </nav>
   </section>
 
-  <div class="chips" id="chips" role="group" aria-label="Kinds of source shown" data-tab-of="traffic"></div>
+  <div class="stickybar" data-tab-of="traffic">
+    <nav class="secbar" id="secbar" aria-label="Sections of this page"></nav>
+    <div class="chips" id="chips" role="group" aria-label="Kinds of source shown"></div>
+  </div>
 
   <section class="section" id="attentionWrap" data-tab-of="traffic">
     <h2><span class="num">!</span>Needs attention</h2>
@@ -217,7 +252,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div id="attention"></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secRefused" data-tab-of="traffic">
     <h2><span class="num">1</span>Refused sources</h2>
     <p class="muted section-lede">Distinct IP addresses turned away per period, by kind. A refused IP address needs a rule only if the traffic is wanted: internal and data centre sources usually are (a new service, a moved server), AWS and SaaS sometimes (health checks, webhooks, a partner's new egress), other networks rarely (scanners), so they are drawn in grey as the defences working, and in amber only in a period far above the usual level, which can mean a probe. Select a bar, or one colour in it, to list those sources; <strong>Extract rule</strong> then turns what is listed into the inbound rules that would let it in, with everything known about each source and port.</p>
     <figure class="card" style="margin:0 0 16px"><div class="chart-tools"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div><div class="field"><span>Colour by</span><div class="seg" id="refusedBy" role="group" aria-label="Colour the refused sources by"><button type="button" data-by="kind">Kind</button><button type="button" data-by="group">Source type</button><button type="button" data-by="net">Network (AS number)</button><button type="button" data-by="class">Port class</button></div></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="scope" id="extractScope"></span><button type="button" class="btn primary" id="btnExtract">Extract rule</button></div></div><p class="gap-note small" hidden></p><div class="rcount" id="refusedCount" role="group" aria-label="Refused IP addresses in this period"></div><div class="chart-box"><canvas id="chRefused" role="img" aria-label="Stacked bars of refused source IP addresses per period, by kind of source"></canvas></div><p id="refusedZoom" class="small"></p><p id="refusedJump" class="small jump" hidden></p><p id="refusedCause" class="small jump" hidden></p></figure>
@@ -231,7 +266,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div class="table-wrap"><table class="data" id="refused"></table></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secOver" data-tab-of="traffic">
     <h2><span class="num">2</span>Over-provisioned IP addresses</h2>
     <p class="muted section-lede">For each security group with flow logs on all its interfaces, the IP addresses its rules let in that were never seen, summed over the groups. <strong>Colour by</strong> shows who they belong to: by kind, by source type, or by network (your VPCs, another account's VPC, the routes behind a VPN, private space in no VPC or named range, an AWS service and region, a SaaS provider), so you can see which kind of over-provisioning to pull back first. An IP address seen anywhere in the account in the whole read, let in or refused, is never counted. The rules in force at each time are worked back from today's through CloudTrail's record of rule changes (triangles: select one for the change). Rules open to every IP address (0.0.0.0/0) are listed below, not counted. Each bar is every never-seen IP address allowed in at the time, stacked by who it belongs to; <strong>Scale</strong> switches to one line each on a log scale (each step down a tenfold cut), so small slices show. The grey line (bars on the log scale) is the sources refused in each period: a tightening that went too far shows as refusals starting right after a triangle. <strong>After</strong>, at the right, is what the Tighten panel below would leave.</p>
     <figure class="card" style="margin:0 0 16px"><div class="chart-tools"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div><div class="field"><span>Colour by</span><div class="seg" id="overBy" role="group" aria-label="Colour the over-provisioned IP addresses by"><button type="button" data-by="kind">Kind</button><button type="button" data-by="group">Source type</button><button type="button" data-by="net">Network</button></div></div><div class="field"><span>Scale</span><div class="seg" id="overScale" role="group" aria-label="Stacked bars or one line each on a log scale"><button type="button" data-scale="stack">Stacked</button><button type="button" data-scale="log">Log, one line each</button></div></div></div><p class="gap-note small" hidden></p><div class="chart-box"><canvas id="chOver" role="img" aria-label="Never-seen IP addresses allowed in over time, stacked by who they belong to, with rule changes marked, refused sources as a line, and what the Tighten panel would leave"></canvas></div></figure>
@@ -266,10 +301,12 @@ details.xr-fold > summary { margin: 0 0 10px; }
       <button type="button" class="btn" id="btnCsv">Download the rules (CSV)</button>
       <span id="approvedBtns"></span>
     </div>
+    <p class="muted small">The bar under <b>Allowed</b> is how much of the rule was used: the dark part is <b>Seen here</b>, the IP addresses that connected through this rule, out of those it lets in. The scale is logarithmic, so 1 used out of 65,536 still shows.</p>
+    <div class="muted small" id="rulesWhy"></div>
     <div class="table-wrap"><table class="data" id="rules"></table></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secActive" data-tab-of="traffic">
     <h2><span class="num">3</span>Active sources</h2>
     <p class="muted section-lede">Distinct IP addresses let in per period. Dark: also let in during the last 24 hours. Light: not seen in the last 24 hours, the sources a rule change would hurt without warning (DR tests, failovers, month-end batches). Replies to the account's own outbound connections are left out. Select a bar to list its sources.</p>
     <figure class="card" style="margin:0 0 16px"><div class="chart-tools"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div><div class="field"><span>Colour by</span><div class="seg" id="activeBy" role="group" aria-label="Colour the active sources by"><button type="button" data-by="recency">Last 24 hours</button><button type="button" data-by="kind">Kind</button><button type="button" data-by="group">Source type</button><button type="button" data-by="net">Network (AS number)</button><button type="button" data-by="class">Port class</button></div></div></div><p class="gap-note small" hidden></p><div class="chart-box"><canvas id="chActive" role="img" aria-label="Stacked bars of active source IP addresses per period, split into those also seen in the last 24 hours and those not"></canvas></div></figure>
@@ -285,7 +322,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div class="table-wrap"><table class="data" id="networks"></table></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secPorts" data-tab-of="traffic">
     <h2><span class="num">5</span>Ports</h2>
     <p class="muted section-lede">Distinct sources per destination port over the timeline, coloured by what the port is for. Remote admin, database, Windows and directory, and container ports (marked ⚠) give control of a host or its data when reached: a refused internet source there is the rule doing its job; one let in deserves a look. Ports from 32768 up are read as one.</p>
     <div class="tools section-window"><div class="field"><span>Time window</span><select class="range-sel" aria-label="Time window"></select></div></div><p class="gap-note small" hidden></p>
@@ -316,12 +353,13 @@ details.xr-fold > summary { margin: 0 0 10px; }
     <div id="posture"></div>
   </section>
 
-  <section class="section" data-tab-of="traffic">
+  <section class="section" id="secHow" data-tab-of="traffic">
     <h2><span class="num">6</span>How it is read</h2>
     <div class="card" id="method"></div>
   </section>
   <footer id="footer"></footer>
 </main>
+<button type="button" class="btn" id="toTop" hidden aria-label="Back to top">↑ Top</button>
 <dialog class="xr" id="xr" aria-labelledby="xrTitle"><div class="xr-head"><div><div class="eyebrow">Extract rule</div><h2 id="xrTitle">New inbound rules for the refused sources</h2><div class="scope" id="xrScope"></div></div><button type="button" class="btn" id="xrClose">Close</button></div><div class="xr-body" id="xrBody"></div></dialog>
 <script type="application/json" id="data">{{DATA}}</script>
 <script>/*{{CHART_JS}}*/</script>
@@ -1063,10 +1101,18 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (scroll) document.getElementById(kind === "refused" ? "refusedFilter" : "activeFilter").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
+  // The answer, before anything else on the page: how much needs attention in this time window, in one sentence
+  const verdictLine = (counts, shown) => { const parts = ["critical", "high", "medium"].filter((k) => counts[k]).map((k) => `${Number(counts[k]).toLocaleString("en-GB")} ${k}`), n = parts.length ? ["critical", "high", "medium"].reduce((t, k) => t + (counts[k] || 0), 0) : 0; return !n ? "Nothing needs attention in this time window." : `${n.toLocaleString("en-GB")} ${n === 1 ? "finding needs" : "findings need"} attention: ${parts.join(", ")}.${shown ? ` Start with ${n === 1 ? "this one" : shown < n ? `these ${shown}, the worst first` : shown === 2 ? "these two" : `these ${shown}`}.` : ""}`; };
+  function verdict(items, counts) {
+    const top = items.slice(0, 3);
+    $("#verdict").innerHTML = `<button type="button" class="btn no-print" id="btnSummary" style="float:right" title="The answer, the first things to do and every Needs attention item, as a PDF to send on">Summary PDF</button><p class="say">${esc(verdictLine(counts, top.length))}</p><p class="small muted summary-only" id="verdictWin"></p>${top.length ? `<ol>${top.map((it, i) => `<li style="--s:var(${SEV_VAR[it.sev] || "--muted"})"><div><div class="att-top">${sevPill(it.sev, `${SEV_NAME[it.sev]} · ${it.label}`)}<strong>${esc(it.title)}</strong>${it.target ? `<span class="small muted">${esc(it.target)}</span>` : ""}</div><p><strong>Do:</strong> ${esc(it.action)}</p></div><button type="button" class="btn no-print" data-att-go="${i}">See the evidence</button></li>`).join("")}</ol>` : ""}`;
+  }
+
   function attention() {
     const rep = state.rep;
     const items = rep.attention || [];
     const counts = rep.summary.attention || {};
+    verdict(items, counts);
     const sum = ["critical", "high", "medium"].filter((k) => counts[k]).map((k) => sevPill(k, `${num(counts[k])} ${SEV_NAME[k].toLowerCase()}`)).join(" ");
     const v = rep.summary.verdicts || {};
     const quiet = (v.info || 0) + (v.low || 0);
@@ -1081,7 +1127,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
       const cmd = it.restore ? restoreCmd(it.restore) : it.cli || "";
       const why = it.restore ? "This puts the revoked entry back exactly as it was." : "This is the change the action describes.";
       const restore = cmd ? `<div class="att-restore" id="attR${i}" hidden><p class="small">${why} Nothing has been applied: run it after the change has been approved.</p><textarea id="attT${i}" readonly spellcheck="false">${esc(cmd)}</textarea><div class="tools"><button type="button" class="btn" data-copy="attT${i}">Copy the command</button></div></div>` : "";
-      return `<div class="att-item" style="--s:var(${SEV_VAR[it.sev] || "--muted"})">
+      return `<div class="att-item" id="att${i}" style="--s:var(${SEV_VAR[it.sev] || "--muted"})">
         <div class="att-top">${sevPill(it.sev, `${SEV_NAME[it.sev]} · ${it.label}`)}<strong>${esc(it.title)}</strong>${it.target ? `<span class="small muted">${esc(it.target)}</span>` : ""}</div>
         <p>${esc(it.reason)}</p>
         <p><strong>Do:</strong> ${esc(it.action)}</p>
@@ -1191,6 +1237,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     state.tab = t;
     for (const b of document.querySelectorAll(".tabs [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === t));
     for (const el of document.querySelectorAll("[data-tab-of]")) el.hidden = el.dataset.tabOf !== t;
+    if (state.rep) secbar();
     for (const c of Object.values(state.charts)) { try { c.resize(); } catch (_) { /* hidden */ } }
   }
 
@@ -1254,13 +1301,37 @@ details.xr-fold > summary { margin: 0 0 10px; }
     return state.rep.refused.filter((x) => state.cats.has(x.cat) && inPick(x, "refused") && seenOk(x, "refused")).sort((a, b) => order(a.cat) - order(b.cat) || b.flows - a.flows);
   }
 
+  // Sections of the Traffic view, with the count a reader would act on. A count of null shows no number.
+  const secItems = (s, rules) => [["attentionWrap", "Needs attention", (s.attention?.critical || 0) + (s.attention?.high || 0) + (s.attention?.medium || 0)], ["secRefused", "Refused", s.refused], ["secOver", "Rules to change", rules.filter((r) => ["tighten", "unused", "open"].includes(r.status)).length], ["secActive", "Active", s.active], ["networksWrap", "Where from", null], ["secPorts", "Ports", null], ["secHow", "How it is read", null]];
+  function secbar() {
+    if (state.tab !== "traffic") return;  // every Traffic section is hidden on another tab: showTab draws the bar on the way back
+    $("#secbar").innerHTML = secItems(state.rep.summary, state.rep.rules).filter(([id]) => !document.getElementById(id).hidden).map(([id, name, n]) => `<a href="#${id}">${esc(name)}${n == null ? "" : ` <b>${num(n)}</b>`}</a>`).join("");
+  }
+  // Long tables show 50 rows at a time on screen. Every row stays in the page, so print, PDF and Show all lose nothing.
+  const PER = 50, pgAt = {};
+  const pageSpan = (n, at) => { const p = Math.max(0, Math.min(at || 0, Math.ceil(n / PER) - 1)); return [p * PER, Math.min(n, (p + 1) * PER)]; };
+  function paged(id, reset) {
+    const t = document.getElementById(id), rows = [...t.querySelectorAll(":scope > tbody > tr")], n = rows.length, wrap = t.closest(".table-wrap");
+    let bar = wrap.nextElementSibling;
+    if (!bar || !bar.classList.contains("pager")) { bar = document.createElement("div"); bar.className = "pager"; bar.dataset.pager = id; wrap.after(bar); }
+    if (reset && pgAt[id] !== "all") pgAt[id] = 0;
+    const all = pgAt[id] === "all" || n <= PER, [a, b] = all ? [0, n] : pageSpan(n, pgAt[id]);
+    if (!all) pgAt[id] = a / PER;
+    rows.forEach((r, i) => r.classList.toggle("off", i < a || i >= b));
+    bar.hidden = n <= PER;
+    bar.innerHTML = all ? `<span>All ${num(n)} rows</span><button type="button" class="btn mini" data-pg="pages">Show 50 at a time</button>`
+      : `<button type="button" class="btn mini" data-pg="-1"${a ? "" : " disabled"}>‹ Previous</button><span>${num(a + 1)} to ${num(b)} of ${num(n)}</span><button type="button" class="btn mini" data-pg="1"${b < n ? "" : " disabled"}>Next ›</button><button type="button" class="btn mini" data-pg="all">Show all</button>`;
+  }
+  // Sort a table's rows by one of their fields; no choice keeps the order the page worked out. Names sort as text, the rest as numbers.
+  const sortRows = (rows, s) => s ? [...rows].sort((a, b) => (typeof a[s.key] === "string" ? a[s.key].localeCompare(b[s.key], undefined, { numeric: true }) : (a[s.key] || 0) - (b[s.key] || 0)) * s.dir) : rows;
+  const sortTh = (tbl, key, label, cls = "") => { const s = state.sort?.[tbl], on = s?.key === key; return `<th${cls ? ` class="${cls}"` : ""}${on ? ` aria-sort="${s.dir > 0 ? "ascending" : "descending"}"` : ""}><button type="button" class="sortbtn" data-sort="${tbl}:${key}" title="Sort by ${label.toLowerCase()}">${label}<span aria-hidden="true">${on ? (s.dir > 0 ? " ▲" : " ▼") : ""}</span></button></th>`; };
   function tables() {
     const rep = state.rep;
     const sel = state.cats;
     networks();
     seenBar("refused");
     seenBar("active");
-    const ref = refusedShown();
+    const ref = sortRows(refusedShown(), state.sort?.refused);
     refusedCount();
     filterNote("#refusedFilter", "refused", ref.length, rep.summary.refused);
     const b = state.bin?.kind === "refused" ? state.bin : null;
@@ -1268,7 +1339,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     $("#btnExtract").disabled = !ref.length;
     const tgt = (t) => `<div class="small">${esc(t.kind)} <code>${esc(t.eni)}</code> · ${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> · ${num(t.flows)} flows${t.by ? ` · <span class="${t.by.startsWith("Network ACL") ? "acl" : ""}">refused by ${esc(t.by)}</span>` : ""}</div>`;
     $("#refused").innerHTML = ref.length
-      ? `<thead><tr><th>Source</th><th>Refused at</th><th class="num-cell">Flows</th><th>First seen</th><th>Last seen</th><th></th></tr></thead><tbody>${ref.map((x) => `<tr><td>${srcCell(x)}${riskPill(x)}${verdictBlock(x.verdict)}</td><td>${targetsInPick(x, "refused").map(tgt).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td><td><button type="button" class="btn mini" data-extract="${esc(x.src)}">Extract rule</button></td></tr>`).join("")}</tbody>`
+      ? `<thead><tr>${sortTh("refused", "src", "Source")}<th>Refused at</th>${sortTh("refused", "flows", "Flows", "num-cell")}${sortTh("refused", "first", "First seen")}${sortTh("refused", "last", "Last seen")}<th></th></tr></thead><tbody>${ref.map((x) => `<tr><td>${srcCell(x)}${riskPill(x)}${verdictBlock(x.verdict)}</td><td>${targetsInPick(x, "refused").map(tgt).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td><td><button type="button" class="btn mini" data-extract="${esc(x.src)}">Extract rule</button></td></tr>`).join("")}</tbody>`
       : `<tbody><tr><td class="muted">No refused source of the kinds shown${state.bin ? " in this period" : ""}.</td></tr></tbody>`;
     $("#suggestWrap").hidden = !rep.suggestions.length;
     $("#suggest").innerHTML = `<thead><tr><th>Security group</th><th>Port</th><th>From</th><th class="num-cell">Sources</th><th class="num-cell">Flows</th><th>Ranges to add, if wanted</th></tr></thead><tbody>${rep.suggestions.map((x) => `<tr><td>${esc(x.name)} <code class="small">${esc(x.group)}</code><div class="muted small">${esc(x.region)}</div></td><td>${esc(x.ports)}<div>${pcChip(x.pc)} <span class="muted small">${esc(x.pc?.svc || "")}</span></div></td><td class="small">${x.from.map(esc).join("<br>")}</td><td class="num-cell">${num(x.sources)}</td><td class="num-cell">${num(x.flows)}</td><td><code class="small">${x.cidrs.map(esc).join("<br>")}</code></td></tr>`).join("")}</tbody>`;
@@ -1279,25 +1350,34 @@ details.xr-fold > summary { margin: 0 0 10px; }
     $("#rulesNote").innerHTML = state.mark
       ? `The rules today of the ${plural(new Set(state.mark.map((m) => m.group)).size, "group")} changed then. <a href="#" data-unmark>Show all</a>`
       : `${plural(rep.rules.length, "rule")} on groups in use (one line per source range). Tighten: a private rule wider than /24, or a public range, with IP addresses never seen; the suggested ranges keep every IP address seen. Unused: nothing matched it in the evidence window. Seen here counts connections to the group's own interfaces matching the rule's protocol and ports; seen elsewhere, the IP addresses in its range seen anywhere else in the account.${st.watch ? ` ${plural(st.watch, "rule")} with under 30 days of flow logs ${st.watch === 1 ? "is" : "are"} marked Too early: read a longer range first.` : ""}`;
+    const refs = noteRefs(rules.map((r) => r.note));
+    $("#rulesWhy").innerHTML = Object.keys(refs).length ? `<strong>Reasons shared by more than one rule</strong><dl>${Object.entries(refs).map(([t, k]) => `<dt>Reason ${k}</dt><dd>${esc(t)}</dd>`).join("")}</dl>` : "";
     $("#rules").innerHTML = rules.length
-      ? `<thead><tr><th>Status</th><th>Security group</th><th>Rule</th><th class="num-cell">Allowed</th><th class="num-cell">Seen here</th><th class="num-cell">Seen elsewhere</th><th class="num-cell">Never seen</th><th>Last used</th><th>Change to</th></tr></thead><tbody>${rules.map(ruleRow).join("")}</tbody>`
+      ? `<thead><tr><th>Status</th><th>Security group</th><th>Rule</th><th class="num-cell">Allowed</th><th class="num-cell">Seen here</th><th class="num-cell">Seen elsewhere</th><th class="num-cell">Never seen</th><th>Last used</th><th>Change to</th></tr></thead><tbody>${rules.map((r) => ruleRow(r, refs)).join("")}</tbody>`
       : `<tbody><tr><td class="muted">${act ? "No rule to act on: every rule is in use, too early to judge, or not logged. Choose Every rule to see them all." : "No rule on groups in use."}</td></tr></tbody>`;
     $("#approvedBtns").innerHTML = Object.keys(DATA.approved || {}).map((r) => `<button type="button" class="btn" data-approved="${esc(r)}">approved.json, ${esc(r)}</button>`).join(" ");
-    const actv = rep.active.filter((x) => sel.has(x.cat) && inPick(x, "active") && seenOk(x, "active")).sort((a, b) => (a.today === b.today ? b.flows - a.flows : a.today ? 1 : -1));
+    const actv = sortRows(rep.active.filter((x) => sel.has(x.cat) && inPick(x, "active") && seenOk(x, "active")).sort((a, b) => (a.today === b.today ? b.flows - a.flows : a.today ? 1 : -1)), state.sort?.active);
     filterNote("#activeFilter", "active", actv.length, rep.summary.active);
     $("#active").innerHTML = actv.length
-      ? `<thead><tr><th>Source</th><th>Let in to</th><th class="num-cell">Flows</th><th class="num-cell">Days seen</th><th>First seen</th><th>Last seen</th></tr></thead><tbody>${actv.map((x) => `<tr><td>${srcCell(x)}${verdictBlock(x.verdict)}${x.today ? "" : ` <span class="pill new">not in the last 24 hours</span>`}${!x.today && x.days <= 3 ? `<div class="small dr">Seen on only ${plural(x.days, "day")}: a DR test, batch or failover? Keep it in any tightened rule.</div>` : ""}</td><td>${targetsInPick(x, "active").map((t) => `<div class="small">${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> on <code>${esc(t.eni)}</code>${t.groups.length ? ` <span class="muted">(${t.groups.map(esc).join(", ")})</span>` : ""}</div>`).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="num-cell">${num(x.days)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td></tr>`).join("")}</tbody>`
+      ? `<thead><tr>${sortTh("active", "src", "Source")}<th>Let in to</th>${sortTh("active", "flows", "Flows", "num-cell")}${sortTh("active", "days", "Days seen", "num-cell")}${sortTh("active", "first", "First seen")}${sortTh("active", "last", "Last seen")}</tr></thead><tbody>${actv.map((x) => `<tr><td>${srcCell(x)}${verdictBlock(x.verdict)}${x.today ? "" : ` <span class="pill new">not in the last 24 hours</span>`}${!x.today && x.days <= 3 ? `<div class="small dr">Seen on only ${plural(x.days, "day")}: a DR test, batch or failover? Keep it in any tightened rule.</div>` : ""}</td><td>${targetsInPick(x, "active").map((t) => `<div class="small">${esc(portsOf(t))} ${pcChip(t.pc)} <span class="muted">${esc(t.pc?.svc || "")}</span> on <code>${esc(t.eni)}</code>${t.groups.length ? ` <span class="muted">(${t.groups.map(esc).join(", ")})</span>` : ""}</div>`).join("")}</td><td class="num-cell">${num(x.flows)}</td><td class="num-cell">${num(x.days)}</td><td class="small">${esc(when(x.first))}${firstEver(x)}</td><td class="small">${esc(when(x.last))}</td></tr>`).join("")}</tbody>`
       : `<tbody><tr><td class="muted">No active source of the kinds shown${state.bin ? " in this period" : ""}.</td></tr></tbody>`;
+    paged("refused", true);
+    paged("active", true);
+    secbar();
   }
 
-  function ruleRow(r) {
+  // Share of the bar to fill for a rule that let in `allowed` addresses and saw `seen` of them. Logarithmic: 1 of 65,536 is 6%, not invisible.
+  const usedShare = (allowed, seen) => allowed > 0 ? Math.round(Math.min(1, Math.log10(Math.max(0, seen) + 1) / Math.log10(allowed + 1)) * 100) : 0;
+  // A reason shared by two or more rules is written once above the table and each row carries its letter; a reason on one rule stays in its row.
+  const noteRefs = (notes) => { const n = {}; for (const t of notes) if (t) n[t] = (n[t] || 0) + 1; return Object.fromEntries(Object.keys(n).filter((t) => n[t] > 1).map((t, i) => [t, String.fromCharCode(65 + i % 26) + (i >= 26 ? Math.floor(i / 26) : "")])); };
+  function ruleRow(r, refs = {}) {
     const tone = STATUS_TONE[r.status] || "--muted";
     const saved = r.suggest_size != null ? r.allowed - r.suggest_size : null;
     const change = r.status === "unused" ? `<strong>Remove</strong><div class="muted small">nothing matched it in ${num(r.days)} days</div>`
       : r.suggest.length ? `<code class="small">${r.suggest.slice(0, 8).map(esc).join("<br>")}${r.suggest.length > 8 ? `<br>… ${r.suggest.length - 8} more` : ""}</code><div class="muted small">${plural(r.suggest.length, "range")}, ${r.v6 ? `${big(r.suggest_size)} /64 subnet${r.suggest_size === 1 ? "" : "s"}` : r.suggest_size === 1 ? "1 IP address" : `${big(r.suggest_size)} IP addresses`}; ${big(saved)} fewer${r.unattributed ? `; keeps ${num(r.unattributed)} seen on deleted interfaces` : ""}</div>`
       : r.status === "open" ? `<div class="small">Let in by it: ${[...new Set(r.top.map((x) => x.name))].slice(0, 4).map(esc).join(", ") || "no one seen"}</div>` : "";
     const top = r.top.length ? `<details class="small"><summary>Who uses it (${num(r.here)})</summary>${r.top.map((x) => `<div><code>${esc(x.src)}</code> ${esc(x.name)} · ${num(x.flows)} flows</div>`).join("")}</details>` : "";
-    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
+    return `<tr><td><span class="pill" style="--p:var(${tone})">${esc(STATUS[r.status] || r.status)}</span>${r.note ? (refs[r.note] ? `<div class="muted small" title="${esc(r.note)}">Reason ${refs[r.note]}</div>` : `<div class="muted small">${esc(r.note)}</div>`) : ""}</td><td>${esc(r.gname)} <code class="small">${esc(r.group)}</code><div class="muted small">${esc(r.region)} · ${plural(r.enis, "interface")}</div></td><td>${esc(r.ports)} from <code>${esc(r.source)}</code><div>${pcChip(r.pc)} <span class="muted small">${esc(r.pc?.svc || "")}</span></div>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}${top}</td><td class="num-cell">${big(r.allowed)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}<div class="usebar" role="img" aria-label="${num(r.here + (r.unattributed || 0))} of ${big(r.allowed)} used this rule"><i style="width:${usedShare(r.allowed, r.here + (r.unattributed || 0))}%"></i></div></td><td class="num-cell">${num(r.here)}${r.unattributed ? `<div class="muted small">+${num(r.unattributed)} deleted</div>` : ""}</td><td class="num-cell">${num(r.elsewhere)}</td><td class="num-cell">${big(r.never)}${r.v6 ? `<div class="muted small">/64 subnets</div>` : ""}</td><td class="small">${r.last_used ? esc(when(r.last_used)) : EMPTY}<div class="muted">evidence ${num(r.days)} days</div></td><td>${change}</td></tr>`;
   }
 
   function csv() {
@@ -1680,6 +1760,23 @@ details.xr-fold > summary { margin: 0 0 10px; }
     const one = e.target.closest("[data-extract]");
     if (one) { openExtract(one.dataset.extract); return; }
     if (e.target.closest("[data-clear]")) { e.preventDefault(); state.bin = null; state.only = null; tables(); return; }
+    const ag = e.target.closest("[data-att-go]");
+    if (e.target.closest("#btnSummary")) {
+      const t = document.title, tab = state.tab, opened = [...document.querySelectorAll("#attention details:not([open])")];
+      const done = () => { document.title = t; document.body.classList.remove("print-summary"); for (const d of opened) d.open = false; showTab(tab); window.removeEventListener("afterprint", done); };
+      $("#verdictWin").textContent = `Time window: ${$("#range").selectedOptions[0]?.textContent.trim() || "the whole read"}. Exported ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC.`;
+      window.addEventListener("afterprint", done);
+      for (const d of opened) d.open = true;
+      showTab("traffic");
+      document.body.classList.add("print-summary");
+      document.title = `${t} - summary - ${new Date().toISOString().slice(0, 10)}`;
+      window.print(); return;
+    }
+    const so = e.target.closest("[data-sort]");
+    if (so) { const [tbl, key] = so.dataset.sort.split(":"), cur = (state.sort ||= {})[tbl]; state.sort[tbl] = cur?.key !== key ? { key, dir: key === "src" ? 1 : -1 } : cur.dir === (key === "src" ? 1 : -1) ? { key, dir: -cur.dir } : null; tables(); document.querySelector(`[data-sort="${so.dataset.sort}"]`)?.focus(); return; }
+    const pg = e.target.closest("[data-pg]");
+    if (pg) { const id = pg.closest("[data-pager]").dataset.pager, v = pg.dataset.pg; pgAt[id] = v === "all" ? "all" : v === "pages" ? 0 : (pgAt[id] || 0) + Number(v); paged(id); if (v !== "all") document.getElementById(id).closest(".table-wrap").scrollIntoView({ block: "start" }); return; }
+    if (ag) { showTab("traffic"); document.getElementById(`att${ag.dataset.attGo}`)?.scrollIntoView({ block: "start" }); return; }
     const al = e.target.closest("[data-att-list]");
     if (al) { const it = state.rep.attention[+al.dataset.attList]; showOnly(it); return; }
     const ax = e.target.closest("[data-att-extract]");
@@ -1702,6 +1799,9 @@ details.xr-fold > summary { margin: 0 0 10px; }
   $("#netQ").addEventListener("input", networks);
   $("#netShow").addEventListener("change", networks);
   showTab(location.hash.slice(1));
+  // Back to top: shown once the reader is more than a screen down, and never printed
+  $("#toTop").addEventListener("click", () => window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  window.addEventListener("scroll", () => { $("#toTop").hidden = window.scrollY < window.innerHeight; }, { passive: true });
 })();
 </script>
 </body>
