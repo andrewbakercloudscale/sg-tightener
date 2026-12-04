@@ -33,7 +33,7 @@ def _analyse(tmp_fields=RECOMMENDED_FIELDS, hours=48):
 
 def _plan(approved):
     plan = sg_tightener.plan_from_approved(approved, REGION)
-    with open("plan.json", "w") as fh:
+    with open("plan.json", "w", encoding="utf-8") as fh:
         json.dump(plan, fh)
     return plan
 
@@ -61,7 +61,7 @@ def test_round_trip_restores_the_exact_original_rules(estate, observed):
     db = {r[3] for r in tightened[estate.groups["db"]]}
     assert "10.4.2.10/32" in db or "10.4.2.10/31" in db
 
-    manifest = json.load(open("manifest.json"))
+    manifest = json.load(open("manifest.json", encoding="utf-8"))
     assert manifest["complete"] is True
     assert manifest["integrity"]["by"].startswith("arn:aws:")  # signed by the caller
     assert sg_tightener.verify(manifest)[0] == "ok"
@@ -73,10 +73,10 @@ def test_revert_refuses_an_edited_manifest(estate, observed):
     approved = _analyse()
     plan = _plan(approved)
     sg_tightener.apply_plan(plan, REGION, manifest_path="manifest.json")
-    with open("manifest.json") as fh:
+    with open("manifest.json", encoding="utf-8") as fh:
         manifest = json.load(fh)
     manifest["groups"][0]["revoked"][0]["IpRanges"] = [{"CidrIp": "0.0.0.0/0"}]
-    with open("manifest.json", "w") as fh:
+    with open("manifest.json", "w", encoding="utf-8") as fh:
         json.dump(manifest, fh)
     tightened = estate.snapshot()
     with pytest.raises(SystemExit, match="SHA-256 does not match"):
@@ -87,11 +87,11 @@ def test_revert_refuses_an_edited_manifest(estate, observed):
 def test_cli_plan_is_signed_and_apply_refuses_it_once_edited(estate, observed):
     _analyse()
     assert sg_tightener.main(["plan", "--region", REGION, "--approved", "approved.json", "--out", "p.json"]) == 0
-    with open("p.json") as fh:
+    with open("p.json", encoding="utf-8") as fh:
         plan = json.load(fh)
     assert sg_tightener.verify(plan)[0] == "ok"
     plan["groups"] = plan["groups"][:1]
-    with open("p.json", "w") as fh:
+    with open("p.json", "w", encoding="utf-8") as fh:
         json.dump(plan, fh)
     with pytest.raises(SystemExit, match="allow-modified"):
         sg_tightener.main(["apply", "--plan", "p.json", "--yes"])
@@ -110,7 +110,7 @@ def test_a_group_only_gets_sources_that_reached_it(estate, observed):
     """Regression: approved.json held source IPs only, so the database on
     5432 was granted the office clients that only ever called the API on 443."""
     _plan(_analyse())
-    plan = json.load(open("plan.json"))
+    plan = json.load(open("plan.json", encoding="utf-8"))
     assert plan["attribution"] == "per-group"
     db = _granted(plan, estate.groups["db"])
     assert not _reaches(db, "10.20.33.11")
@@ -123,7 +123,7 @@ def test_a_group_only_gets_sources_that_reached_it(estate, observed):
 
 def test_approved_json_records_each_destination(estate, observed):
     _analyse()
-    approved = json.load(open("approved.json"))
+    approved = json.load(open("approved.json", encoding="utf-8"))
     assert approved["schema"] == sg_tightener.APPROVED_SCHEMA_V2
     flows = {(f["src"], f["dst"], f["dstport"], f["protocol"]) for f in approved["flows"]}
     assert ("10.20.33.11", "10.4.2.10", 443, "6") in flows
@@ -233,7 +233,7 @@ def test_failure_mid_apply_lists_the_failed_call_too_and_reverts_cleanly(estate,
         with pytest.raises(SystemExit, match="HALTED"):
             sg_tightener.apply_plan(plan, REGION, manifest_path="manifest.json")
 
-    manifest = json.load(open("manifest.json"))
+    manifest = json.load(open("manifest.json", encoding="utf-8"))
     assert manifest["complete"] is False
     first, second = manifest["groups"]
     assert first["revoked"] and first["authorised"]
@@ -697,7 +697,7 @@ def test_sg_extend_unknown_explicit_group_is_reported_not_fatal(estate):
                             "--groups", f"{estate.groups['api']},sg-0123456789abcdef0")
     assert rc == 0
     assert {(r[2], r[3]) for r in added[estate.groups["api"]]} == {(8443, "10.4.5.7/32")}
-    manifest = json.load(open(next(p for p in __import__("os").listdir(".") if p.startswith("sg_extend-"))))
+    manifest = json.load(open(next(p for p in __import__("os").listdir(".") if p.startswith("sg_extend-")), encoding="utf-8"))
     status = {g["group_id"]: g["status"] for g in manifest["groups"]}
     assert status["sg-0123456789abcdef0"] == "NOT_FOUND" and manifest["complete"] is True
 
@@ -722,5 +722,5 @@ def test_sg_diagnose_finds_what_the_tightening_broke(estate, observed, monkeypat
     assert rc == 0
     assert "10.30.0.5 -> 10.4.1.20 tcp/5432" in out and "CAUSED BY TIGHTENING" in out
     assert f"--groups {estate.groups['db']}" in out and "--ports 5432" in out
-    approved = json.load(open("approved.json"))
+    approved = json.load(open("approved.json", encoding="utf-8"))
     assert any(f["src"] == "10.30.0.5" and f["dstport"] == 5432 for f in approved["flows"])
