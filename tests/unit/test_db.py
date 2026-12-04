@@ -352,7 +352,7 @@ def test_bridge_is_refused_only_for_new_rules_that_do_not_fit(store, monkeypatch
     assert [(op, r) for _, op, r, _ in store.pending(ACCT, "eu-west-2", strategy="bridge")] == [
         ("remove", SSH_WORLD), ("add", more), ("remove", old)]
     monkeypatch.setattr(sg_db, "rule_limit", lambda: 1)  # outbound is held to it too
-    with pytest.raises(Refused, match="1 to add; it holds 1, the limit is 1"):
+    with pytest.raises(Refused, match=r"1 to add; it holds 1, the limit is 1\). Choose .* \(room\) or .* \(remove-first\)"):
         store.pending(ACCT, "eu-west-2", strategy="bridge")
 
 
@@ -382,6 +382,16 @@ def test_a_tool_change_is_made_to_desired_and_nothing_else_is(store):
         store.synced(ACCT, REGION, "sg-1", group({other: ""}), "alice", "sg_extend", "x", desired_too=True, only=[])
     assert store.rules(ACCT, REGION, "sg-1", "synced") == {ALL_OUT: "all", SSH_WORLD: "temp", HTTPS_VPC: "back"}
     assert store.rules(ACCT, REGION, "sg-1", "desired") == {ALL_OUT: "all", HTTPS_VPC: "back", waiting: "app"}
+    with store:  # a rule it names is wanted once AWS holds it, even one the database held and was about to remove
+        store.synced(ACCT, REGION, "sg-1", group({ALL_OUT: "all", SSH_WORLD: "now mine", HTTPS_VPC: "back"}), "alice",
+                     "sg_extend", "x", desired_too=True, only=[SSH_WORLD])  # fmt: skip
+    assert store.rules(ACCT, REGION, "sg-1", "desired")[SSH_WORLD] == "now mine"
+    with store:  # a group the database has not seen is taken whole: there is no last read to keep the rest as
+        store.synced(ACCT, REGION, "sg-9", group({own: "", other: ""}), "alice", "sg_extend", "x", desired_too=True, only=[own])
+    assert set(store.rules(ACCT, REGION, "sg-9", "desired")) == set(store.rules(ACCT, REGION, "sg-9", "synced")) == {own, other}
+    with store:  # and one that is gone is recorded as gone, with the rules it had
+        gone = store.synced(ACCT, REGION, "sg-9", None, "alice", "sg_extend", "x", desired_too=True, only=[own])
+    assert len(gone["removed"]) == 2 and "sg-9" not in store.groups(ACCT, REGION)
 
 
 def test_bridge_without_room_is_refused(store, monkeypatch):

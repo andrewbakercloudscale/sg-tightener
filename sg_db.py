@@ -931,13 +931,15 @@ class Store:
         and with ``desired_too`` make the same change to desired: the rules AWS now holds that synced did not go
         in, those it no longer holds come out. The rest of desired stays, so a change made outside the tool or
         one not applied yet is still pending. ``only`` is for a caller that could not first read what changed
-        outside: just the rules it names are taken from AWS, and every other rule stays as last read, so the next
-        read records it as the outside change it is. Records what AWS now holds that differs."""
+        outside: just the rules it names are taken from AWS (wanted if AWS holds them, not wanted if it does
+        not), and every other rule stays as last read, so the next read records it as the outside change it is.
+        A group the database does not have yet, or one that is gone, is taken whole all the same.
+        Records what AWS now holds that differs."""
         have = self.rules(account, region, gid, "synced")
         new = (live or {}).get("rules", {})
-        if only is not None:
-            own = set(only)
-            new = {r: new.get(r, have.get(r)) for r in set(have) | set(new) if (r in new if r in own else r in have)}
+        own = None if only is None or live is None or gid not in self.groups(account, region) else set(only)
+        if own is not None:
+            new = {**{r: d for r, d in have.items() if r not in own}, **{r: new[r] for r in own if r in new}}
         detail = {"added": [_rule_json(r, d) for r, d in sorted(new.items()) if r not in have],
                   "removed": [_rule_json(r, d) for r, d in sorted(have.items()) if r not in new]}  # fmt: skip
         if live is None:
@@ -946,10 +948,10 @@ class Store:
             self._put_group(account, region, gid, live)
             self._set_rules(account, region, gid, "synced", new)
             if desired_too:
-                want = self.rules(account, region, gid, "desired")
+                want, mine = self.rules(account, region, gid, "desired"), set(have) ^ set(new) if own is None else own
                 self._set_rules(account, region, gid, "desired",
-                                {**{r: new.get(r, d) for r, d in want.items() if r in new or r not in have},
-                                 **{r: d for r, d in new.items() if r not in have}})  # fmt: skip
+                                {**{r: new.get(r, d) for r, d in want.items() if r in new or r not in mine},
+                                 **{r: new[r] for r in mine if r in new}})  # fmt: skip
         self.audit(actor, origin, action, account, region, gid, detail, reason, ticket)
         self._touch(account, region)
         return detail
@@ -1256,8 +1258,7 @@ class TrackedEC2:
                                        name.replace("_", "-"), self._reason, desired_too=True, only=own)  # fmt: skip
                     done = self._store.settle(self._account, self._region)
                 if done:
-                    LOG.info("%s: this change made every change of request(s) %s, now marked applied", gid,
-                             ", ".join(f"#{i}" for i in done))
+                    LOG.info("request(s) %s are now fully in AWS: marked applied", ", ".join(f"#{i}" for i in done))
             return res
 
         return write

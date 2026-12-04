@@ -94,11 +94,13 @@ def test_a_strict_tool_makes_one_read_for_each_write(estate):
     assert len(calls) == 1
 
 
-def test_a_rule_added_outside_during_the_run_is_not_taken_as_the_tools(waiting):
+def test_a_rule_added_outside_during_the_run_is_not_taken_as_the_tools(waiting, caplog):
     ec2, db, store, account = waiting
     t = sg_db.track(ec2, REGION, "sg_extend", reason="break-glass", strict=False)
     ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(3389, WORLD)])  # after the tool's first read
-    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    with caplog.at_level("WARNING"):
+        t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    assert f"{db} was changed outside sg-tightener" in caplog.text
     assert ("remove", 3389, WORLD) in _pending(store, account)
     by = {(e["origin"], e["action"]): e["detail"] for e in store.log(limit=1000)}
     assert [r["source"] for r in by[("sg_extend", "authorize-security-group-ingress")]["added"]] == ["10.9.0.0/16"]
@@ -135,7 +137,7 @@ def test_break_glass_that_makes_an_approved_change_marks_it_applied(waiting, cap
     with caplog.at_level("INFO"):
         t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(5432, "10.4.1.0/24")])
     (req,) = store.requests()
-    assert req["status"] == "applied" and f"request(s) #{req['id']}, now marked applied" in caplog.text
+    assert req["status"] == "applied" and f"request(s) #{req['id']} are now fully in AWS" in caplog.text
 
 
 def test_aws_is_not_asked_inside_the_database_transaction(waiting):
