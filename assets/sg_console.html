@@ -3221,7 +3221,8 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   function logW(v, max) { return v <= 0 || max <= 0 ? 0 : Math.max(1, Math.min(100, (Math.log10(v + 1) / Math.log10(max + 1)) * 100)).toFixed(1); }
   // One heading for every PDF: what it is, its subject, the window and filters, then when it was exported. The arguments are HTML.
-  const pdfHead = (kind, title, sub) => `<div class="pdf-head"><div class="eyebrow">Security Tightener · ${kind}</div>${title ? `<h2 style="margin:2px 0 4px">${title}</h2>` : ""}${sub ? `<p class="muted small">${sub}</p>` : ""}<p class="muted small">Exported ${esc(when(Date.now() / 1000))}</p></div>`;
+  const zone = (d = new Date()) => new Intl.DateTimeFormat(LOC, {timeZoneName: "short"}).formatToParts(d).find((p) => p.type === "timeZoneName")?.value ?? "";
+  const pdfHead = (kind, title, sub) => `<div class="pdf-head"><div class="eyebrow">Security Tightener · ${kind}</div>${title ? `<h2 style="margin:2px 0 4px">${title}</h2>` : ""}${sub ? `<p class="muted small">${sub}</p>` : ""}<p class="muted small">Exported ${esc(when(Date.now() / 1000))} ${esc(zone())}</p></div>`;
   // What the reader had filtered a tab by, read off its filter row: chosen options, search words, ticked boxes.
   const filtersOf = (sec) => [...sec.querySelectorAll(":scope > .tools select, :scope > .tools input:not([data-setting])")].map((e) => e.tagName === "SELECT" ? e.selectedOptions[0]?.textContent.trim() : e.type === "checkbox" ? (e.checked ? e.closest("label")?.textContent.trim() : "") : e.value.trim() ? `${e.closest(".combo") ? "account" : "search"} "${e.value.trim()}"` : "").filter(Boolean).join(" · ");
   // Tabs with no PDF of their own: redraw with every row, print the tab, then put the 50-row pages back.

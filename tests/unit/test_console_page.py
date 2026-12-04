@@ -107,10 +107,14 @@ def test_every_pdf_gets_its_heading_from_one_place():
     assert PAGE.count('class="eyebrow">Security Tightener ·') == 1, "a PDF heading is built by hand again: use pdfHead"
     assert PAGE.count("pdfHead(") >= 12
     got = _js(["pdfHead"], ['pdfHead("audit", "Rules", "last 30 days")', 'pdfHead("Risk overview", "", "")'],
-              before='const esc = (s) => String(s), when = () => "2 Dec 2026, 10:00";')
+              before='const esc = (s) => String(s), when = () => "2 Dec 2026, 10:00", zone = () => "GMT+2";')
     assert got[0] == ('<div class="pdf-head"><div class="eyebrow">Security Tightener · audit</div><h2 style="margin:2px 0 4px">Rules</h2>'
-                      '<p class="muted small">last 30 days</p><p class="muted small">Exported 2 Dec 2026, 10:00</p></div>')
-    assert got[1] == '<div class="pdf-head"><div class="eyebrow">Security Tightener · Risk overview</div><p class="muted small">Exported 2 Dec 2026, 10:00</p></div>'
+                      '<p class="muted small">last 30 days</p><p class="muted small">Exported 2 Dec 2026, 10:00 GMT+2</p></div>')
+    assert got[1] == '<div class="pdf-head"><div class="eyebrow">Security Tightener · Risk overview</div><p class="muted small">Exported 2 Dec 2026, 10:00 GMT+2</p></div>'
+    # the time printed is this computer's own, so the heading names the zone: a PDF is read somewhere else
+    assert _js(["zone"], ["zone(new Date(Date.UTC(2026, 11, 4)))"], before='process.env.TZ = "Asia/Tokyo";') == ["GMT+9"]
+    assert _js(["zone"], ["zone(new Date(Date.UTC(2026, 11, 4)))"], before='process.env.TZ = "UTC";') == ["UTC"]
+    assert _js(["zone"], ["zone(new Date(Date.UTC(2026, 5, 4)))", "zone(new Date(Date.UTC(2026, 11, 4)))"], before='process.env.TZ = "Europe/London";') == ["BST", "GMT"]
     foot = _css_block("@page { margin: 12mm 12mm 15mm;")
     assert '@bottom-right { content: "Page " counter(page) " of " counter(pages);' in foot
 

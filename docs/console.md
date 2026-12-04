@@ -119,8 +119,8 @@ Old bookmarks ending in `?token=…` still work.
 - **Counts and money** print as `1,234` on every computer, whatever the browser's language, the same as the
   review page. Dates are unchanged.
 - **Every PDF** has the same heading (what it is, its subject, the time window and filters, when it
-  was exported) and `Page n of m` at the foot of each page. Turn off the browser's own headers and
-  footers in the print dialog to avoid two sets.
+  was exported and in which time zone) and `Page n of m` at the foot of each page. Turn off the
+  browser's own headers and footers in the print dialog to avoid two sets.
 - **Change requests**, **Audit trail** and **Outbound** have **Export PDF** in their filter row: the
   whole tab with every row it lists for the filters, not only the 50 on screen, and anything folded
   behind **Show all** opened. The heading prints the filters and the row count. The limits of the
