@@ -28,7 +28,7 @@ Usage:
   sg_db.py add       --region R --group sg-… --proto tcp --port 443 --source 10.20.0.0/24 --reason "…" [--ticket CHG-1]
   sg_db.py remove    --region R --group sg-… (--proto tcp --port 22 --source 0.0.0.0/0 | --all) --reason "…"
   sg_db.py exec      --reason "…" -- aws ec2 revoke-security-group-ingress --region R --group-id sg-… --ip-permissions '…'
-  sg_db.py apply     --region R [--group sg-…] [--yes]
+  sg_db.py apply     --region R [--group sg-…] [--yes] [--strategy room|bridge|remove-first]
   sg_db.py adopt     --region R [--group sg-…] --reason "…"
   sg_db.py create-group --region R --vpc vpc-… --name N --description D --reason "…"
   sg_db.py log       [--region R] [--group sg-…] [--since 7d] [--json]
@@ -113,11 +113,11 @@ def rule_limit() -> int:
 APPLY_STRATEGIES = {
     "room": "Add first, then swap: new rules go in while the group has free rules; after that one old rule is "
             "removed for each new one, the one with least impact first (fewest flows in the flow logs)",
-    "bridge": "Bridge: a temporary rule per port spanning the old and new sources goes in first, the rules are "
-              "swapped underneath it, then it is removed",
+    # "bridge" no longer adds a rule of its own; the key stays so saved settings and scripts keep working
+    "bridge": "Add everything first, or refuse: every new rule goes in before any old rule is removed, so nothing is cut off "
+              "and nothing wider is added; refused for a group without the free rules for that",
     "remove-first": "Remove first: every old rule goes, then the new ones are added (a gap while it runs)",
 }
-BRIDGE_DESC = "sg-tightener temporary bridge while rules are replaced"
 
 
 def _net(src: str):
@@ -170,39 +170,6 @@ def _room_order(rm: list, add: list, held: int, limit: int, want: list, hits: di
         n += 1
     return out + rm
 
-
-def _bridge_order(gid: str, rm: list, add: list, held: int, wanted: int, limit: int) -> list:
-    """Temporary rules, one per (protocol, ports, IP version) of the rules removed: the smallest block spanning
-    every old and new source there. One that is an old rule itself is kept to the end instead of added."""
-    spans: dict = {}
-    for _, _, r, _ in rm + add:
-        n = _net(r[4])
-        if n is None:
-            continue
-        k = (r[0], r[1], r[2], r[3], n.version)
-        lo, hi = spans.get(k, (n, n))
-        spans[k] = (min(lo, n, key=lambda x: int(x.network_address)),
-                    max(hi, n, key=lambda x: int(x.broadcast_address)))
-    keys_rm = {(r[0], r[1], r[2], r[3], _net(r[4]).version) for _, _, r, _ in rm if _net(r[4]) is not None}
-    bridges, kept = [], []
-    for k in sorted(keys_rm, key=str):
-        lo, hi = spans[k]
-        first, last = int(lo.network_address), int(hi.broadcast_address)
-        bits = 32 if k[4] == 4 else 128
-        plen = bits - max(0, (first ^ last).bit_length())
-        net = ipaddress.ip_network((first >> (bits - plen) << (bits - plen), plen))
-        rule = (k[0], k[1], k[2], k[3], str(net))
-        old = next((x for x in rm if x[2] == rule), None)
-        if old:
-            kept.append(old)  # the old wide rule is the bridge: it simply goes last
-        elif rule not in {x[2] for x in add}:
-            bridges.append(rule)
-    if held + len(bridges) > limit or wanted + len(bridges) > limit:
-        raise Refused(f"{gid}: not enough free rules for the bridge ({len(bridges)} needed; the group holds {held} "
-                      f"and will hold {wanted}, the limit is {limit}). Choose \"Add first, then swap\".")
-    mid = [x for x in rm if x not in kept]
-    return ([(gid, "add", b, BRIDGE_DESC) for b in bridges] + mid + add
-            + [(gid, "remove", b, BRIDGE_DESC) for b in bridges] + kept)
 
 class Refused(RuntimeError):
     """The database will not do this as things stand (external changes, unapplied changes)."""
@@ -478,8 +445,9 @@ class Store:
         ``strategy`` (see APPLY_STRATEGIES) is how a group moves from the rules it holds to the rules wanted:
         "room" adds first while the group has free rules, then removes one old rule (least impact first) for each
         further add (``hits``: flow-log use per inbound rule, {hit_key: (flows, last used)}, ranks that); "bridge"
-        first adds a temporary rule per port spanning the old and new sources, swaps the
-        rules underneath it, then removes it; "remove-first" removes every old rule, then adds the new ones."""
+        adds every new rule before it removes an old one and refuses a group with no room for that (it adds no
+        rule of its own: a temporary rule spanning the sources would be wider than any of them); "remove-first"
+        removes every old rule, then adds the new ones."""
         if strategy not in APPLY_STRATEGIES:
             raise Refused(f"unknown apply strategy {strategy!r}: one of {', '.join(APPLY_STRATEGIES)}")
         limit = rule_limit()
@@ -492,8 +460,10 @@ class Store:
                 held = sum(1 for r in have if r[0] == d)
                 if strategy == "remove-first":
                     out += rm + add
-                elif strategy == "bridge":
-                    out += _bridge_order(gid, rm, add, held, sum(1 for r in want if r[0] == d), limit)
+                elif strategy == "bridge" and add and held + len(add) > limit:
+                    raise Refused(f"{gid}: \"Add everything first, or refuse\" (bridge) adds every new rule before it removes an "
+                                  f"old one, and the group has no room for that ({len(add)} to add; it holds {held}, "
+                                  f"the limit is {limit}). Choose \"Add first, then swap\" (room) or \"Remove first\" (remove-first).")
                 else:
                     out += _room_order(rm, add, held, limit, [r for r in want if r[0] == d], hits)
         return out
@@ -956,11 +926,21 @@ class Store:
         return done
 
     def synced(self, account: str, region: str, gid: str, live: dict | None, actor: str, origin: str,
-               action: str, reason: str = "", ticket: str = "", desired_too: bool = False) -> dict:  # fmt: skip
+               action: str, reason: str = "", ticket: str = "", desired_too: bool = False,
+               only: Iterable[Rule] | None = None) -> dict:  # fmt: skip
         """After a change this tool (or sg_tightener, sg_extend, sg_compact) made: take AWS's group as synced,
-        and with ``desired_too`` as desired as well. Records what AWS now holds that differs."""
+        and with ``desired_too`` make the same change to desired: the rules AWS now holds that synced did not go
+        in, those it no longer holds come out. The rest of desired stays, so a change made outside the tool or
+        one not applied yet is still pending. ``only`` is for a caller that could not first read what changed
+        outside: just the rules it names are taken from AWS (wanted if AWS holds them, not wanted if it does
+        not), and every other rule stays as last read, so the next read records it as the outside change it is.
+        A group the database does not have yet, or one that is gone, is taken whole all the same.
+        Records what AWS now holds that differs."""
         have = self.rules(account, region, gid, "synced")
         new = (live or {}).get("rules", {})
+        own = None if only is None or live is None or gid not in self.groups(account, region) else set(only)
+        if own is not None:
+            new = {**{r: d for r, d in have.items() if r not in own}, **{r: new[r] for r in own if r in new}}
         detail = {"added": [_rule_json(r, d) for r, d in sorted(new.items()) if r not in have],
                   "removed": [_rule_json(r, d) for r, d in sorted(have.items()) if r not in new]}  # fmt: skip
         if live is None:
@@ -969,7 +949,10 @@ class Store:
             self._put_group(account, region, gid, live)
             self._set_rules(account, region, gid, "synced", new)
             if desired_too:
-                self._set_rules(account, region, gid, "desired", new)
+                want, mine = self.rules(account, region, gid, "desired"), set(have) ^ set(new) if own is None else own
+                self._set_rules(account, region, gid, "desired",
+                                {**{r: new.get(r, d) for r, d in want.items() if r in new or r not in mine},
+                                 **{r: new[r] for r in mine if r in new}})  # fmt: skip
         self.audit(actor, origin, action, account, region, gid, detail, reason, ticket)
         self._touch(account, region)
         return detail
@@ -1197,14 +1180,14 @@ def _push(store: Store, ec2, account: str, region: str, actor: str, gid: str, re
 class TrackedEC2:
     """An EC2 client for sg_tightener, sg_extend and sg_compact: before the first change it imports the region
     (first use) or checks nothing changed outside the tool, and after each rule change it records what AWS now
-    holds for that group, as desired and synced, in the audit trail."""
+    holds for that group as synced and makes that one change to desired, in the audit trail."""
 
     WRITES = ("authorize_security_group_ingress", "revoke_security_group_ingress",
               "authorize_security_group_egress", "revoke_security_group_egress", "modify_security_group_rules")  # fmt: skip
 
     def __init__(self, ec2, region: str, tool: str, reason: str = "", store: Store | None = None,
                  account: str = "", arn: str = "", strict: bool = True, undo: bool = False):  # fmt: skip
-        self._ec2, self._region, self._tool, self._reason = ec2, region, tool, reason
+        self._ec2, self._region, self._tool, self._reason, self._strict = ec2, region, tool, reason, strict
         self._store = store or Store()
         if not account:
             account, arn = account_of()
@@ -1231,16 +1214,24 @@ class TrackedEC2:
             raise SystemExit(f"the database has changes for {region} not yet applied (sg_db.py diff --region {region}). "
                              f"Apply them (sg_db.py apply) or put them back before running {tool}.")  # fmt: skip
 
-    def record(self, gid: str) -> None:
-        """Take what AWS now holds for the group as desired and synced when the database says otherwise: after a
-        change whose record failed, or one that turned out to be made already (a second revert)."""
+    def record(self, gid: str, *, restored: Iterable[dict], taken: Iterable[dict]) -> None:
+        """After a revert of the group: whatever AWS holds that the database does not know of is recorded as an
+        external change (a change whose record failed is one), and desired is put right for the rules the revert
+        was for, whether or not it had to make a call: the inbound permissions it ``restored`` that AWS holds go
+        in, those it has ``taken`` away that AWS no longer holds come out. Nothing else in desired changes."""
         with self._store.region_lock(self._account, self._region):
-            live = read_live(self._ec2, self._account, [gid]).get(gid)
-            new = (live or {}).get("rules", {})
-            if any(self._store.rules(self._account, self._region, gid, s) != new for s in ("synced", "desired")):
-                with self._store:
-                    self._store.synced(self._account, self._region, gid, live, self._actor, self._tool, "recorded",
-                                       self._reason, desired_too=True)  # fmt: skip
+            live = read_live(self._ec2, self._account, [gid])
+            new = live.get(gid, {}).get("rules", {})
+            with self._store:
+                ext = self._store.observe(self._account, self._region, live, self._actor, only=[gid])
+                if gid in live:
+                    self._store.desire(
+                        self._account, self._region, gid, self._actor, self._reason or self._tool, origin=self._tool,
+                        add={r: new[r] for r in rules_from_permissions(restored, IN, self._account) if r in new},
+                        remove=[r for r in rules_from_permissions(taken, IN, self._account) if r not in new])
+            if ext:
+                LOG.warning("%s was changed outside sg-tightener; recorded in the audit trail (sg_db.py reconcile "
+                            "--regions %s)", gid, self._region)
 
     def __getattr__(self, name):
         attr = getattr(self._ec2, name)
@@ -1250,12 +1241,28 @@ class TrackedEC2:
         def write(**kw):
             # the change and its record under the region's lock: a read between them would call it external
             with self._store.region_lock(self._account, self._region):
+                gid, own = kw.get("GroupId", ""), None
+                if not self._strict:  # a strict tool started with nothing waiting; these two go ahead whatever is
+                    try:  # what changed outside since the last read is recorded as that, not as part of this change
+                        before = read_live(self._ec2, self._account, [gid])  # AWS is not asked inside a transaction
+                        with self._store:
+                            ext = self._store.observe(self._account, self._region, before, self._actor, only=[gid])
+                        if ext:
+                            LOG.warning("%s was changed outside sg-tightener; recorded in the audit trail (sg_db.py "
+                                        "reconcile --regions %s)", gid, self._region)
+                    except Exception as exc:  # noqa: BLE001 - a read that fails does not hold back the change
+                        # ... but then only the rules this call names can be told from an outside change (a call
+                        # that names none, modify_security_group_rules, is left for the next read to record)
+                        own = rules_from_permissions(kw.get("IpPermissions"), OUT if "egress" in name else IN, self._account)
+                        LOG.warning("%s: could not check for outside changes before the change: %s", gid, exc)
                 res = attr(**kw)
-                gid = kw.get("GroupId", "")
                 live = read_live(self._ec2, self._account, [gid]).get(gid)
                 with self._store:
                     self._store.synced(self._account, self._region, gid, live, self._actor, self._tool,
-                                       name.replace("_", "-"), self._reason, desired_too=True)  # fmt: skip
+                                       name.replace("_", "-"), self._reason, desired_too=True, only=own)  # fmt: skip
+                    done = self._store.settle(self._account, self._region)
+                if done:
+                    LOG.info("request(s) %s are now fully in AWS: marked applied", ", ".join(f"#{i}" for i in done))
             return res
 
         return write

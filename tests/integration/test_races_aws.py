@@ -233,7 +233,7 @@ def _tracked_write(est, st, made):
 
 WRITERS = {
     "a write by sg_tightener, sg_compact or sg_extend": _tracked_write,
-    "their record of a group": lambda est, st, made: made["tracked"].record(est.groups["db"]),
+    "their record of a group": lambda est, st, made: made["tracked"].record(est.groups["db"], restored=[], taken=[]),
     "an asset revert": lambda est, st, made: sg_assets.revert(st, est.ec2, ACCOUNT, REGION, est.enis["10.4.2.10"], "tests", "why"),
     "a block": lambda est, st, made: sg_remediate.apply_block(st, est.ec2, ACCOUNT, made["block"], "tests"),
 }

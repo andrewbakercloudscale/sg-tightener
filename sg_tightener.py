@@ -2453,9 +2453,10 @@ def revert_from_manifest(manifest_path: str, *, allow_modified: bool = False, to
                 LOG.warning("revert: could not re-authorise original rules on %s: %s", gid, exc)
         # A rule found already as wanted made no call, so nothing recorded it. Also after a failed step: the change
         # may have reached AWS with only its record lost, and the next sg_db apply would then take the restored rules
-        # away. The price: a change still waiting in the database for this group is dropped, as any revert drops it
+        # away. Only the manifest's own rules are put right: any other change waiting in the database stays waiting
         try:
-            ec2.record(gid)
+            ec2.record(gid, restored=_clean_permissions(grp.get("revoked") or []),
+                       taken=_clean_permissions(grp.get("authorised") or []))
         except Exception as exc:  # noqa: BLE001
             failures += 1
             LOG.warning("revert: could not record %s in the database (run revert again): %s", gid, exc)

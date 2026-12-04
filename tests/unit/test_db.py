@@ -313,16 +313,85 @@ def test_room_removes_least_impact_first(store, monkeypatch):
     assert [r[4] for _, op, r, _ in store.pending(ACCT, "eu-west-2", strategy="room", hits=hits)][0] == "10.0.0.0/16"
 
 
-def test_bridge_keeps_the_wide_rule_or_adds_a_span(store, monkeypatch):
+def test_bridge_adds_every_new_rule_first_and_no_rule_of_its_own(store, monkeypatch):
     narrow = _plan(store, 60, monkeypatch)
-    # the one rule removed spans every new source: it is the bridge, and simply goes last
     assert [(op, r[4]) for _, op, r, _ in store.pending(ACCT, REGION, strategy="bridge")] == [
         *[("add", r[4]) for r in narrow], ("remove", "10.0.0.0/16")]
     with store:
         store.desire(ACCT, REGION, "sg-1", "alice", "more", add={(IN, "tcp", 443, 443, "10.1.0.0/24"): ""})
-    got = [(op, r[4], d) for _, op, r, d in store.pending(ACCT, REGION, strategy="bridge")]
-    assert got[0] == ("add", "10.0.0.0/15", sg_db.BRIDGE_DESC) and got[-1] == ("remove", "10.0.0.0/15", sg_db.BRIDGE_DESC)
-    assert ("remove", "10.0.0.0/16", "vpc https") in got[1:-1]
+    # a new source outside the old rule: it used to add 10.0.0.0/15 here, a rule spanning them all that nobody asked for
+    assert [(op, r[4]) for _, op, r, _ in store.pending(ACCT, REGION, strategy="bridge")] == [
+        *[("add", r[4]) for r in narrow], ("add", "10.1.0.0/24"), ("remove", "10.0.0.0/16")]
+
+
+def test_no_strategy_adds_a_rule_that_is_not_wanted(store, monkeypatch):
+    """Two private ranges on one port: the smallest block spanning them is 0.0.0.0/0, which bridge used to add."""
+    monkeypatch.setattr(sg_db, "rule_limit", lambda: 60)
+    old = [(IN, "tcp", 443, 443, "10.0.0.0/8"), (IN, "tcp", 443, 443, "172.16.0.0/12")]
+    new = [(IN, "tcp", 443, 443, "10.4.2.0/24"), (IN, "tcp", 443, 443, "172.16.5.0/24")]
+    with store:
+        store.import_region(ACCT, "eu-west-2", {"sg-2": group({r: "" for r in old})}, "alice")
+        store.desire(ACCT, "eu-west-2", "sg-2", "alice", "narrow", remove=old, add={r: "" for r in new})
+    for strategy in sg_db.APPLY_STRATEGIES:
+        got = store.pending(ACCT, "eu-west-2", strategy=strategy)
+        assert sorted(r for _, op, r, _ in got if op == "add") == new, strategy
+        assert sorted(r for _, op, r, _ in got if op == "remove") == old, strategy
+    assert [op for _, op, _, _ in store.pending(ACCT, "eu-west-2", strategy="bridge")] == ["add", "add", "remove", "remove"]
+
+
+def test_bridge_is_refused_only_for_new_rules_that_do_not_fit(store, monkeypatch):
+    old, more = (OUT, "tcp", 443, 443, "10.0.0.0/16"), (OUT, "tcp", 443, 443, "10.0.5.0/24")
+    with store:
+        store.import_region(ACCT, "eu-west-2", {"sg-2": group({old: "", HTTPS_VPC: "", SSH_WORLD: ""})}, "alice")
+        store.desire(ACCT, "eu-west-2", "sg-2", "alice", "tidy", remove=[SSH_WORLD])
+    monkeypatch.setattr(sg_db, "rule_limit", lambda: 1)  # the group holds more than the limit and adds nothing
+    assert [(op, r) for _, op, r, _ in store.pending(ACCT, "eu-west-2", strategy="bridge")] == [("remove", SSH_WORLD)]
+    with store:
+        store.desire(ACCT, "eu-west-2", "sg-2", "alice", "narrow", remove=[old], add={more: ""})
+    monkeypatch.setattr(sg_db, "rule_limit", lambda: 2)  # exactly the room the outbound add needs
+    assert [(op, r) for _, op, r, _ in store.pending(ACCT, "eu-west-2", strategy="bridge")] == [
+        ("remove", SSH_WORLD), ("add", more), ("remove", old)]
+    monkeypatch.setattr(sg_db, "rule_limit", lambda: 1)  # outbound is held to it too
+    with pytest.raises(Refused, match=r"1 to add; it holds 1, the limit is 1\). Choose .* \(room\) or .* \(remove-first\)"):
+        store.pending(ACCT, "eu-west-2", strategy="bridge")
+
+
+def test_a_tool_change_is_made_to_desired_and_nothing_else_is(store):
+    """sg_extend and revert run with changes still waiting: recording theirs must not settle the others."""
+    waiting, own = (IN, "tcp", 5432, 5432, "10.4.1.0/24"), (IN, "tcp", 8443, 8443, "10.9.0.0/16")
+    with store:
+        store.desire(ACCT, REGION, "sg-1", "alice", "app subnet", add={waiting: "app"})  # not applied yet
+        store.observe(ACCT, REGION, {"sg-1": group({HTTPS_VPC: "vpc https", ALL_OUT: "", SSH_WORLD: "temp"})}, "reconciler")
+        # the tool adds one rule and removes one
+        store.synced(ACCT, REGION, "sg-1", group({ALL_OUT: "all", SSH_WORLD: "temp", own: "break-glass"}), "alice",
+                     "sg_extend", "authorize-security-group-ingress", desired_too=True)  # fmt: skip
+    # a rule wanted and held takes the description AWS has for it, as it always did
+    assert store.rules(ACCT, REGION, "sg-1", "desired") == {ALL_OUT: "all", own: "break-glass", waiting: "app"}
+    assert sorted(store.pending(ACCT, REGION)) == [("sg-1", "add", waiting, "app"), ("sg-1", "remove", SSH_WORLD, "temp")]
+    # a caller that could not read what changed outside names its own rules: the others it finds stay unwanted
+    other = (IN, "tcp", 3389, 3389, "0.0.0.0/0")
+    with store:
+        store.synced(ACCT, REGION, "sg-1", group({ALL_OUT: "all", SSH_WORLD: "temp", other: "", HTTPS_VPC: "back"}),
+                     "alice", "sg_extend", "authorize-security-group-ingress", desired_too=True, only=[HTTPS_VPC, own])  # fmt: skip
+    assert store.rules(ACCT, REGION, "sg-1", "desired") == {ALL_OUT: "all", HTTPS_VPC: "back", waiting: "app"}
+    # ... and are left for the next read to record as the outside change they are
+    assert store.rules(ACCT, REGION, "sg-1", "synced") == {ALL_OUT: "all", SSH_WORLD: "temp", HTTPS_VPC: "back"}
+    assert [r["source"] for r in store.log()[-1]["detail"]["added"] + store.log()[-1]["detail"]["removed"]] == [
+        "10.0.0.0/16", "10.9.0.0/16"]
+    with store:  # a call that names no rule of its own changes nothing
+        store.synced(ACCT, REGION, "sg-1", group({other: ""}), "alice", "sg_extend", "x", desired_too=True, only=[])
+    assert store.rules(ACCT, REGION, "sg-1", "synced") == {ALL_OUT: "all", SSH_WORLD: "temp", HTTPS_VPC: "back"}
+    assert store.rules(ACCT, REGION, "sg-1", "desired") == {ALL_OUT: "all", HTTPS_VPC: "back", waiting: "app"}
+    with store:  # a rule it names is wanted once AWS holds it, even one the database held and was about to remove
+        store.synced(ACCT, REGION, "sg-1", group({ALL_OUT: "all", SSH_WORLD: "now mine", HTTPS_VPC: "back"}), "alice",
+                     "sg_extend", "x", desired_too=True, only=[SSH_WORLD])  # fmt: skip
+    assert store.rules(ACCT, REGION, "sg-1", "desired")[SSH_WORLD] == "now mine"
+    with store:  # a group the database has not seen is taken whole: there is no last read to keep the rest as
+        store.synced(ACCT, REGION, "sg-9", group({own: "", other: ""}), "alice", "sg_extend", "x", desired_too=True, only=[own])
+    assert set(store.rules(ACCT, REGION, "sg-9", "desired")) == set(store.rules(ACCT, REGION, "sg-9", "synced")) == {own, other}
+    with store:  # and one that is gone is recorded as gone, with the rules it had
+        gone = store.synced(ACCT, REGION, "sg-9", None, "alice", "sg_extend", "x", desired_too=True, only=[own])
+    assert len(gone["removed"]) == 2 and "sg-9" not in store.groups(ACCT, REGION)
 
 
 def test_bridge_without_room_is_refused(store, monkeypatch):
