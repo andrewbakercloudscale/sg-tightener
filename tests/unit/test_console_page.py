@@ -243,9 +243,21 @@ def test_the_first_eight_bubbles_are_numbered_the_same_on_the_chart_the_list_and
 def test_the_owner_pack_counts_owners_and_gives_each_their_own_page():
     got = _js(["packSummary"], ["packSummary(4, 41, 2, 7)", "packSummary(1, 1, 1, 1)", "packSummary(3, 9, 0, 0)", "packSummary(2, 41, 1, 9, 12)", "packSummary(0, 3, 0, 3, 3)"])
     assert got[3:] == [
-        "2 owners for 29 accounts, and 12 accounts with no owner named. 9 accounts have at least one critical problem, under 1 owner.",
-        "0 owners for 0 accounts, and 3 accounts with no owner named. 3 accounts have at least one critical problem.",
+        "2 owners for 29 accounts, and 12 accounts with no owner known. 9 accounts have at least one critical problem, under 1 owner.",
+        "No owner is known for any of the 3 accounts. 3 accounts have at least one critical problem.",
     ]
+    assert _js(["packSummary"], ["packSummary(0, 1, 0, 0, 1)"]) == ["No owner is known for the one account. No account has a critical problem."]
+    follows = _js(["packFollows"], ["packFollows(3, 0)", "packFollows(3, 2)", "packFollows(0, 5)"])
+    assert follows[:2] == ["One page for each owner follows.", "One page for each owner follows, then one for the accounts with no owner known."]
+    assert "for each owner" not in follows[2] and follows[2].startswith("No page is addressed to anyone")
+    groups = _js(["noOwner", "NO_OWNER", "packGroups"], [
+        'packGroups([{label: "Owner not looked up yet", accounts: ["a", "b"], x: 5, y: 900, lvl: 3}, {label: "Team B", accounts: ["c"], x: 1, y: 10, lvl: 1},'
+        ' {label: "No owner tag", accounts: ["d"], x: 2, y: 30, lvl: 2}, {label: "Team A", accounts: ["e"], x: 1, y: 200, lvl: 3}]).owners',
+        'packGroups([{label: "Team A", accounts: ["e"], x: 1, y: 200, lvl: 3}]).owners.length',
+    ])
+    assert [g["label"] for g in groups[0]] == ["Team A", "Team B", "No owner known"], "nobody is addressed as 'Owner not looked up yet'; the unowned accounts come last, as one group"
+    assert groups[0][2] == {"label": "No owner known", "accounts": ["a", "b", "d"], "x": 7, "y": 930, "lvl": 3} and groups[1] == 1
+    assert '${OWN.tag ? `owner tag <b>${esc(OWN.tag)}</b>` : "no owner tag known"} · ${esc(PACK_RANGE)}' in PAGE, "with no tag known the heading read 'owner tag owner'"
     assert _js(["noOwner"], ['noOwner("Owner not looked up yet")', 'noOwner("No owner tag")', 'noOwner("No cost-centre tag")', 'noOwner("Team A")', 'noOwner("No way")']) == [True, True, True, False, False]
     assert got[:3] == [
         "4 owners for 41 accounts. 7 accounts have at least one critical problem, under 2 owners.",
@@ -255,6 +267,8 @@ def test_the_owner_pack_counts_owners_and_gives_each_their_own_page():
     assert PAGE.count("#cardPrint .pack-page { break-before: page; }") == 1, "every owner would run on from the last"
     pack = PAGE[PAGE.index("  function ownerPack() {"):PAGE.index('  $("mOwnPack").addEventListener("click", ownerPack);')]
     assert pack.count("pdfHead(") == 2 and 'document.body.classList.remove("print-card")' in pack and 'box.innerHTML = "";' in pack
+    for wired in ("{named, owners} = packGroups(items)", "PACK_A.filter(isCrit).length, unowned))}", "esc(packFollows(named.length, unowned))", 'o.label === NO_OWNER ? `${accs.length === 1 ? "has" : "have"} no owner known`'):
+        assert wired in pack, f"the pack no longer uses {wired[:40]}"
     assert "CUR = OWN;" in pack, "the pack would count risk by whichever chart was drawn last"
     assert pack.index("M.owners_pending") < pack.index("focusItems(PACK_A)"), "a pack printed during the tag lookup files every account under one stand-in owner"
     assert "esc(PACK_RANGE)" in pack and '$("mRange")' not in pack, "the window printed must be the one the figures were drawn for"

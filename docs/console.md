@@ -309,8 +309,9 @@ fit. The first five are the rows of the list, with the same numbers.
 **Owner pack PDF**, beside **Owner tag**, prints a summary page (every owner, their accounts, how
 many have a critical problem) and then one page for each owner with their accounts, worst first,
 and why each is critical. It uses the owner tag, the kind of risk and the time window the tab was
-last drawn for. Accounts with no owner named are counted apart and get a page of their own, and the
-pack waits until the owner tags have been looked up.
+last drawn for. Accounts with no owner known (no owner tag, or tags that could not be read) are
+counted apart and share one page, the last, headed **No owner known**. When no owner is known for
+any account the pack says so and that page is all that follows. The pack waits until the owner tags have been looked up.
 
 - **Tiles**: accounts read, critical items to act on, high-risk sources let in, rules open to the
   internet on risky ports, outbound calls to threat lists, never-seen addresses allowed in, rules to
