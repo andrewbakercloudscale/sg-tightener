@@ -113,7 +113,7 @@ def rule_limit() -> int:
 APPLY_STRATEGIES = {
     "room": "Add first, then swap: new rules go in while the group has free rules; after that one old rule is "
             "removed for each new one, the one with least impact first (fewest flows in the flow logs)",
-    "bridge": "Add everything first: every new rule goes in before any old rule is removed, so nothing is cut off "
+    "bridge": "Add everything first, or refuse: every new rule goes in before any old rule is removed, so nothing is cut off "
               "and nothing wider is added; refused for a group without the free rules for that",
     "remove-first": "Remove first: every old rule goes, then the new ones are added (a gap while it runs)",
 }
@@ -460,7 +460,7 @@ class Store:
                 if strategy == "remove-first":
                     out += rm + add
                 elif strategy == "bridge" and add and held + len(add) > limit:
-                    raise Refused(f"{gid}: \"Add everything first\" (bridge) adds every new rule before it removes an "
+                    raise Refused(f"{gid}: \"Add everything first, or refuse\" (bridge) adds every new rule before it removes an "
                                   f"old one, and the group has no room for that ({len(add)} to add; it holds {held}, "
                                   f"the limit is {limit}). Choose \"Add first, then swap\" (room) or \"Remove first\" (remove-first).")
                 else:
@@ -1254,7 +1254,10 @@ class TrackedEC2:
                 with self._store:
                     self._store.synced(self._account, self._region, gid, live, self._actor, self._tool,
                                        name.replace("_", "-"), self._reason, desired_too=True, only=own)  # fmt: skip
-                    self._store.settle(self._account, self._region)
+                    done = self._store.settle(self._account, self._region)
+                if done:
+                    LOG.info("%s: this change made every change of request(s) %s, now marked applied", gid,
+                             ", ".join(f"#{i}" for i in done))
             return res
 
         return write

@@ -129,11 +129,24 @@ def test_a_read_that_fails_does_not_hold_back_break_glass(waiting, caplog):
     assert ("out", "tcp", 8443, 8443, "10.9.0.0/16") in store.rules(account, REGION, db, "desired")
 
 
-def test_break_glass_that_makes_an_approved_change_marks_it_applied(waiting):
+def test_break_glass_that_makes_an_approved_change_marks_it_applied(waiting, caplog):
     ec2, db, store, _account = waiting
     t = sg_db.track(ec2, REGION, "sg_extend", reason="break-glass", strict=False)
-    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(5432, "10.4.1.0/24")])
-    assert [r["status"] for r in store.requests()] == ["applied"]
+    with caplog.at_level("INFO"):
+        t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(5432, "10.4.1.0/24")])
+    (req,) = store.requests()
+    assert req["status"] == "applied" and f"request(s) #{req['id']}, now marked applied" in caplog.text
+
+
+def test_aws_is_not_asked_inside_the_database_transaction(waiting):
+    """The transaction's lock is one for the whole database: a slow describe inside it would hold up every writer."""
+    ec2, db, _store, _account = waiting
+    faulty, held = _Faulty(ec2), []
+    t = sg_db.track(faulty, REGION, "sg_extend", reason="break-glass", strict=False)
+    faulty.describe_security_groups = lambda **kw: held.append(t._store.db.held) or ec2.describe_security_groups(**kw)
+    t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16")])
+    t.record(db, restored=[], taken=[])
+    assert held == [False, False, False]
 
 
 def test_revert_records_only_the_rules_it_was_for_and_only_as_aws_holds_them(waiting):

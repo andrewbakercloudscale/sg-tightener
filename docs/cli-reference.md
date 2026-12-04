@@ -78,7 +78,9 @@ python sg_db.py add       --region R --group sg-… --proto tcp --port 443 --sou
                           --reason "…" [--ticket CHG-1] [--direction in|out] [--description D]
 python sg_db.py remove    --region R --group sg-… (--proto tcp --port 22 --source 0.0.0.0/0 | --all) --reason "…"
 python sg_db.py exec      --reason "…" [--no-apply] -- aws ec2 revoke-security-group-ingress --region R --group-id sg-… ...
-python sg_db.py apply     --region R [--group sg-…] [--yes] [--reason "…"]
+python sg_db.py apply     --region R [--group sg-…] [--yes] [--reason "…"] [--strategy room|bridge|remove-first]
+                          # room (default): add while there is room, then swap; bridge: add every new rule
+                          # first, refused for a group without the room; remove-first: remove, then add
 python sg_db.py adopt     --region R [--group sg-…] --reason "…"
 python sg_db.py create-group --region R --vpc vpc-… --name N --description D --reason "…"
 python sg_db.py log       [--region R] [--group sg-…] [--since 7d] [--json]
