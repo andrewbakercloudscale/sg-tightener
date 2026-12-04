@@ -448,5 +448,6 @@ written to the audit trail and taken as synced, while desired stays, so `apply` 
 sg_tightener, sg_compact and sg_extend write through `TrackedEC2`, a wrapper around the EC2 client that
 checks the region before the first write and, after each authorize or revoke, reads the group back,
 records it as synced and makes that one change to desired. sg_extend and revert run whatever is waiting,
-so they first read the group and record what changed outside: anything else pending stays pending. The audit table is append-only (PostgreSQL triggers) and each row carries
-the SHA-256 of itself and the row before it. See [the database](database.md).
+so they first read the group and record what changed outside: anything else pending stays pending. The
+audit table is append-only (PostgreSQL triggers) and each row carries the SHA-256 of itself and the row
+before it. See [the database](database.md).

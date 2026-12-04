@@ -151,7 +151,7 @@ def test_aws_is_not_asked_inside_the_database_transaction(waiting):
     assert held == [False, False, False]
 
 
-def test_revert_records_only_the_rules_it_was_for_and_only_as_aws_holds_them(waiting):
+def test_revert_records_only_the_rules_it_was_for_and_only_as_aws_holds_them(waiting, caplog):
     """What revert hands to record: the rules it restored and those it took away, whether or not it made a call."""
     ec2, db, store, account = waiting
     t = sg_db.track(ec2, REGION, "sg_tightener revert", strict=False)
@@ -159,8 +159,10 @@ def test_revert_records_only_the_rules_it_was_for_and_only_as_aws_holds_them(wai
     t.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(9000, "10.9.0.0/16"), gone])  # wanted and held
     ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[_perm(8443, "10.9.0.0/16"), back])  # restored, record lost
     ec2.revoke_security_group_ingress(GroupId=db, IpPermissions=[_perm(9000, "10.9.0.0/16"), gone])  # taken away, record lost
-    t.record(db, restored=[_perm(8443, "10.9.0.0/16"), back, _perm(8444, "10.9.0.0/16")],  # 8444 could not be restored
-             taken=[_perm(9000, "10.9.0.0/16"), gone, _perm(5432, "10.0.0.0/8")])  # 5432 could not be taken away: still wanted
+    with caplog.at_level("WARNING"):
+        t.record(db, restored=[_perm(8443, "10.9.0.0/16"), back, _perm(8444, "10.9.0.0/16")],  # 8444 could not be restored
+                 taken=[_perm(9000, "10.9.0.0/16"), gone, _perm(5432, "10.0.0.0/8")])  # 5432 could not be taken away: still wanted
+    assert f"{db} was changed outside sg-tightener" in caplog.text
     want = store.rules(account, REGION, db, "desired")
     assert back_rule in want and gone_rule not in want
     assert _pending(store, account) == [("add", 5432, "10.4.1.0/24"), ("remove", 22, WORLD)]

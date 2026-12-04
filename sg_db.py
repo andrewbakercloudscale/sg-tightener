@@ -113,6 +113,7 @@ def rule_limit() -> int:
 APPLY_STRATEGIES = {
     "room": "Add first, then swap: new rules go in while the group has free rules; after that one old rule is "
             "removed for each new one, the one with least impact first (fewest flows in the flow logs)",
+    # "bridge" no longer adds a rule of its own; the key stays so saved settings and scripts keep working
     "bridge": "Add everything first, or refuse: every new rule goes in before any old rule is removed, so nothing is cut off "
               "and nothing wider is added; refused for a group without the free rules for that",
     "remove-first": "Remove first: every old rule goes, then the new ones are added (a gap while it runs)",
@@ -1222,12 +1223,15 @@ class TrackedEC2:
             live = read_live(self._ec2, self._account, [gid])
             new = live.get(gid, {}).get("rules", {})
             with self._store:
-                self._store.observe(self._account, self._region, live, self._actor, only=[gid])
+                ext = self._store.observe(self._account, self._region, live, self._actor, only=[gid])
                 if gid in live:
                     self._store.desire(
                         self._account, self._region, gid, self._actor, self._reason or self._tool, origin=self._tool,
                         add={r: new[r] for r in rules_from_permissions(restored, IN, self._account) if r in new},
                         remove=[r for r in rules_from_permissions(taken, IN, self._account) if r not in new])
+            if ext:
+                LOG.warning("%s was changed outside sg-tightener; recorded in the audit trail (sg_db.py reconcile "
+                            "--regions %s)", gid, self._region)
 
     def __getattr__(self, name):
         attr = getattr(self._ec2, name)
