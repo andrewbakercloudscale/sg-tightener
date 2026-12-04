@@ -28,7 +28,7 @@ Usage:
   sg_db.py add       --region R --group sg-… --proto tcp --port 443 --source 10.20.0.0/24 --reason "…" [--ticket CHG-1]
   sg_db.py remove    --region R --group sg-… (--proto tcp --port 22 --source 0.0.0.0/0 | --all) --reason "…"
   sg_db.py exec      --reason "…" -- aws ec2 revoke-security-group-ingress --region R --group-id sg-… --ip-permissions '…'
-  sg_db.py apply     --region R [--group sg-…] [--yes]
+  sg_db.py apply     --region R [--group sg-…] [--yes] [--strategy room|bridge|remove-first]
   sg_db.py adopt     --region R [--group sg-…] --reason "…"
   sg_db.py create-group --region R --vpc vpc-… --name N --description D --reason "…"
   sg_db.py log       [--region R] [--group sg-…] [--since 7d] [--json]
