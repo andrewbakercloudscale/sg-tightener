@@ -114,7 +114,8 @@ Old bookmarks ending in `?token=…` still work.
 - The **Overview** opens with one sentence saying what is waiting on you: change requests to
   approve, rules changed in AWS outside the tool, a broken audit record, or nothing. When accounts
   are already in the database and nobody is signed in, the **AWS sign-in** card folds to one line
-  with a **Sign in** button, so the figures are on the first screen.
+  with a **Sign in** button, so the figures are on the first screen. If the console was started
+  with a profile or keys, that line says it is acting as the identity named at the top of the page.
 - **Counts and money** print as `1,234` on every computer, whatever the browser's language, the same as the
   review page. Dates are unchanged.
 - **Every PDF** has the same heading (what it is, its subject, the time window and filters, when it

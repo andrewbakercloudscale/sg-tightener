@@ -87,6 +87,10 @@ def test_the_sign_in_card_folds_only_when_nobody_needs_it():
         "ssoShouldFold({accounts: 3, signedIn: false, pending: true})",
     ])
     assert got == [True, False, False, False]
+    note = _js(["ssoFoldNote"], ["ssoFoldNote(true)", "ssoFoldNote(false)"])
+    assert "igned in" not in note[0] and "acting as the identity named at the top" in note[0],         "started with --profile the header names who is acting: the folded card must not say nobody is"
+    assert note[1].startswith("Not signed in to AWS.") and all(n.endswith("The figures below are from what was last read.") for n in note)
+    assert '$("ssoFoldNote").textContent = folded && !signedIn ? ssoFoldNote(!!(S && S.account)) : "";' in PAGE,         "a card the reader folded while signed in must not say nobody is"
     assert "ssoFoldDraw(signedIn);" in PAGE[PAGE.index("  async function loadSso() {"):PAGE.index("  async function loadSso() {") + 400]
 
 

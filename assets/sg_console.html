@@ -1748,6 +1748,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   // in and no sign-in is under way. The reader's own choice, once made, wins until the page is reloaded.
   let ssoFoldChoice = null;
   const ssoShouldFold = ({accounts, signedIn, pending}) => accounts > 0 && !signedIn && !pending;
+  const ssoFoldNote = (acting) => `${acting ? "No sign-in was made here: the console is acting as the identity named at the top of the page." : "Not signed in to AWS."} The figures below are from what was last read.`;
   function ssoFoldDraw(signedIn) {
     const can = ssoShouldFold({accounts: (S && S.accounts || []).length, signedIn, pending: !!SSO.pending});
     const folded = ssoFoldChoice ?? can;
@@ -1755,7 +1756,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("ssoFold").hidden = !can && !folded;
     $("ssoFold").textContent = folded ? "Sign in" : "Hide";
     $("ssoFold").setAttribute("aria-expanded", String(!folded));
-    $("ssoFoldNote").textContent = folded ? "Not signed in to AWS. The figures below are from what was last read." : "";
+    $("ssoFoldNote").textContent = folded && !signedIn ? ssoFoldNote(!!(S && S.account)) : "";  // /api/state gives no account when no identity works
   }
   async function loadSso() {
     SSO = await api("/api/sso");
