@@ -143,6 +143,17 @@ neighbouring pairs; on clustered traffic that granted 25 to 60% more unused
 addresses, often left rule slots empty, and took 28 seconds for 2,000
 addresses where the exact cover takes a fraction of one.
 
+**A floor on the width (optional).** `plan --min-prefix N` widens every layer-1
+block narrower than a `/N` to its `/N` before layer 2 runs: with
+`--min-prefix 24`, three clients in `10.1.2.0/24` give that `/24`, not three
+`/32`s that break when a pod or an autoscaled instance comes back with a new
+address. The floor never takes a replacement past the rule it replaces (a
+`/26` rule stays that `/26`), the blocks still share the rule budget (so a
+tight budget can merge them into something wider, as it can without a floor),
+and two neighbouring `/24`s are written as their `/23`, the same addresses in
+one rule. Without the option nothing changes. It is a `plan` option only:
+the console's suggestions and `sg_extend` do not use it.
+
 Example with the default tolerance:
 
 | Observed | Result |
@@ -419,6 +430,13 @@ review `plan.json` by hand.
   every interface carrying it, is outside the flow logs that fed
   `approved.json` (`skipped_groups`). An `approved.json` from before 2.1.0
   does not record that coverage, and `plan` warns.
+* **Only groups on an interface.** A group that no network interface carries
+  when `plan` runs (a launch template's, an Auto Scaling group scaled to
+  zero, a standby) can receive no traffic, so none seen is not evidence that
+  its rules are unused. `plan` leaves it alone and lists it under
+  `skipped_groups`, as the console leaves such groups out. That holds even
+  when unattributed flows (to interfaces since deleted) might have been its
+  own: nothing ties them to it.
 * **Overlapping VPC ranges.** With `${interface-id}` in the log format (the
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a
