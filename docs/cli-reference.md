@@ -188,7 +188,7 @@ Build replacement rules. Reads AWS, writes nothing to it.
 | `--max-rules` | `60` | Rules allowed per security group. When the observed sources do not fit, blocks are merged to grant the fewest unused addresses |
 | `--tolerance` | `0.30` | Fraction of unused addresses allowed inside a replacement block. Also the finest result: spare rules never split a block below it |
 | `--prefix-threshold` | `24` | Only rules wider than this prefix are eligible |
-| `--min-prefix` | `32` | Narrowest IPv4 replacement to write, 1 to 32. `24` grants each source's `/24` rather than its `/32`, for clients whose addresses change (pods, autoscaled instances, VPN clients). Never past the rule replaced, and still within `--max-rules`. The default is no floor. IPv6 is not affected: it is kept by `/64` already |
+| `--min-prefix` | `32` | Narrowest IPv4 replacement to write, 1 to 32. `24` grants each source's `/24` rather than its `/32`, for clients whose addresses change (pods, autoscaled instances, VPN clients). Never past the rule replaced, and still within `--max-rules`; a rule it would give back whole is left as it is. Keep it at or narrower than `--prefix-threshold`, or use it on every later run: a wider replacement is eligible again and a plan without the floor narrows it. The default is no floor. IPv6 is not affected: it is kept by `/64` already |
 | `--out` | `plan.json` | Output file |
 
 IPv6 rules wider than a `/64` are planned too when they are unique local (`fc00::/7`) or inside one of

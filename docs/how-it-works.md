@@ -149,10 +149,16 @@ block narrower than a `/N` to its `/N` before layer 2 runs: with
 `/32`s that break when a pod or an autoscaled instance comes back with a new
 address. The floor never takes a replacement past the rule it replaces (a
 `/26` rule stays that `/26`), the blocks still share the rule budget (so a
-tight budget can merge them into something wider, as it can without a floor),
-and two neighbouring `/24`s are written as their `/23`, the same addresses in
-one rule. Without the option nothing changes. It is a `plan` option only:
-the console's suggestions and `sg_extend` do not use it.
+tight budget can merge them into something wider, as it can without a floor,
+and may then pick different blocks than a plan with no floor would), and two
+neighbouring `/24`s are written as their `/23`, the same addresses in one
+rule. A rule the floor gives back whole is left out of the plan: it stays as
+it is, description included, rather than being revoked and written again.
+A floor wider than `--prefix-threshold` (`--min-prefix 16` with the default
+`/24` cut-off) writes rules a later `plan` still finds eligible: run later
+plans with the same floor, or they narrow those rules to what was seen.
+Without the option nothing changes. It is a `plan` option only: the
+console's suggestions and `sg_extend` do not use it.
 
 Example with the default tolerance:
 

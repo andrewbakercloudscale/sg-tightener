@@ -329,19 +329,20 @@ def _tolerance_blocks(
     """Layer 1: every address widened as far as ``tolerance`` allows, merged.
 
     Returns disjoint (base, prefix length, observed count) blocks in address
-    order. A block narrower than a /``min_prefix`` is widened to one (the
-    default, 32, widens nothing). With ``within``, a block that grew past it
-    is clipped back to it.
+    order. With ``within``, a block narrower than a /``min_prefix`` is widened
+    to one (the default, 32, widens nothing), and a block that grew past
+    ``within`` is clipped back to it.
     These blocks are the finest cover sg-tightener will ever grant: their
     headroom is what ``--tolerance`` buys.
     """
     nets = set()
     for a in xs:
         n = _widest_block_for(ipaddress.IPv4Address(a), None, tolerance, xs)
-        if n.prefixlen > min_prefix:
-            n = n.supernet(new_prefix=min_prefix)
-        if within is not None and not n.subnet_of(within):
-            n = within
+        if within is not None:
+            if n.prefixlen > min_prefix:  # only inside a rule: with no bound a floor could leave the RFC 1918 block
+                n = n.supernet(new_prefix=min_prefix)
+            if not n.subnet_of(within):
+                n = within
         nets.add(n)
     out = []
     for n in ipaddress.collapse_addresses(nets):
@@ -1913,7 +1914,13 @@ def build_plan(
     granted as its /``min_prefix`` block (still inside the original rule, and
     still within the rule budget) rather than a /32 that breaks when the
     client gets a new address. The default, 32, changes nothing; IPv6
-    replacements are already whole /64s. A replacement already covered by a rule the
+    replacements are already whole /64s.
+
+    With a floor, a rule whose replacement is the rule itself (a floor as
+    wide as the rule, or blocks that merge back into it) is left out of the
+    plan: revoking it and writing it again would only drop its description,
+    and a change request made from such a plan would keep the removal alone.
+    A replacement already covered by a rule the
     plan leaves in place (same protocol and ports) is dropped: it adds
     nothing, and authorising a duplicate fails after the revoke has run.
 
@@ -1925,7 +1932,7 @@ def build_plan(
         raise ValueError(f"min_prefix must be a whole IPv4 prefix length, 1 to 32, not {min_prefix!r}")
     skip = dict(skip or {})
     if interfaces is not None:
-        carried = {g.get("GroupId") for eni in interfaces for g in eni.get("Groups", [])}
+        carried = {g.get("GroupId") for eni in interfaces for g in eni.get("Groups") or []}
         for sg in sgs:
             if sg["GroupId"] not in carried:
                 skip.setdefault(sg["GroupId"], NO_INTERFACE_REASON)
@@ -2029,11 +2036,21 @@ def build_plan(
                 key=lambda n: (int(n.network_address), n.prefixlen),
             )
             merged6 = sorted(ipaddress.collapse_addresses(nets6), key=lambda n: (int(n.network_address), n.prefixlen))
+            # A replacement that is a rule being revoked changes nothing: that rule stays as it is, in neither list.
+            # Only with a floor, which makes it common: without one a plan is what it always was.
+            same = {ipaddress.ip_network(r["cidr"], strict=False) for r in revokes_per_proto_port[key]} & {*merged, *merged6}
+            if same and min_prefix < 32:
+                revokes_per_proto_port[key] = [r for r in revokes_per_proto_port[key]
+                                               if ipaddress.ip_network(r["cidr"], strict=False) not in same]
+                merged, merged6 = [n for n in merged if n not in same], [n for n in merged6 if n not in same]
+                if not merged and not merged6:
+                    continue
             authorise_perms.append(_permission(proto, from_p, to_p, [
                 {"CidrIp": str(c), "Description": "sg-tightener evidence-based"}
                 for c in merged
             ], [{"CidrIpv6": str(c), "Description": "sg-tightener evidence-based"} for c in merged6]))
 
+        revokes_per_proto_port = {k: rules for k, rules in revokes_per_proto_port.items() if rules}
         if removed:
             LOG.warning(
                 "%s: %d eligible rule(s) saw no traffic and will be revoked with "
@@ -2070,6 +2087,8 @@ def build_plan(
             ], [{"CidrIpv6": r["cidr"], **({"Description": r["description"]} if r.get("description") else {})}
                 for r in v6]))
 
+        if not revoke_perms:  # nothing to narrow: every eligible rule is its own replacement
+            continue
         plan_groups.append({
             "group_id": sg["GroupId"],
             "group_name": sg.get("GroupName"),
