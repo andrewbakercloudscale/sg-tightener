@@ -157,6 +157,8 @@ it is, description included, rather than being revoked and written again.
 A floor wider than `--prefix-threshold` (`--min-prefix 16` with the default
 `/24` cut-off) writes rules a later `plan` still finds eligible: run later
 plans with the same floor, or they narrow those rules to what was seen.
+IPv6 is never floored, but it shares the group's rule budget with IPv4, so
+on a tight budget a floor can leave IPv6 fewer rules and wider blocks.
 Without the option nothing changes. It is a `plan` option only: the
 console's suggestions and `sg_extend` do not use it.
 

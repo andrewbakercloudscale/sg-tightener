@@ -1913,8 +1913,9 @@ def build_plan(
     ``min_prefix`` is the narrowest IPv4 replacement to write: a source is
     granted as its /``min_prefix`` block (still inside the original rule, and
     still within the rule budget) rather than a /32 that breaks when the
-    client gets a new address. The default, 32, changes nothing; IPv6
-    replacements are already whole /64s.
+    client gets a new address. The default, 32, changes nothing. IPv6 is
+    never floored (its replacements are whole /64s already), but it shares
+    the group's budget, so a floor can leave it fewer rules on a tight one.
 
     With a floor, a rule whose replacement is the rule itself (a floor as
     wide as the rule, or blocks that merge back into it; IPv6 rules too) is
