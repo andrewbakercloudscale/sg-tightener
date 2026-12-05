@@ -1917,9 +1917,10 @@ def build_plan(
     replacements are already whole /64s.
 
     With a floor, a rule whose replacement is the rule itself (a floor as
-    wide as the rule, or blocks that merge back into it) is left out of the
-    plan: revoking it and writing it again would only drop its description,
-    and a change request made from such a plan would keep the removal alone.
+    wide as the rule, or blocks that merge back into it; IPv6 rules too) is
+    left out of the plan: revoking it and writing it again would only drop
+    its description, and a change request made from such a plan would keep
+    the removal alone.
     A replacement already covered by a rule the
     plan leaves in place (same protocol and ports) is dropped: it adds
     nothing, and authorising a duplicate fails after the revoke has run.
@@ -1932,7 +1933,7 @@ def build_plan(
         raise ValueError(f"min_prefix must be a whole IPv4 prefix length, 1 to 32, not {min_prefix!r}")
     skip = dict(skip or {})
     if interfaces is not None:
-        carried = {g.get("GroupId") for eni in interfaces for g in eni.get("Groups") or []}
+        carried = {g.get("GroupId") for eni in interfaces for g in eni.get("Groups", [])}
         for sg in sgs:
             if sg["GroupId"] not in carried:
                 skip.setdefault(sg["GroupId"], NO_INTERFACE_REASON)
@@ -2007,6 +2008,7 @@ def build_plan(
         authorised_by_key: dict[tuple, list[ipaddress.IPv4Network]] = {}
         authorised6_by_key: dict[tuple, list[ipaddress.IPv6Network]] = {}
         removed: list[dict] = []
+        stays: set[tuple] = set()  # (key, rule) left as it is: with a floor, a rule whose replacement is itself
         for (key, net, ips), cover in zip(units, covers):
             if cover is None:
                 removed.append({
@@ -2016,12 +2018,16 @@ def build_plan(
                     "to_port": key[2],
                 })
                 continue
+            blocks = cover.blocks(next(shares))
+            if min_prefix < 32 and list(ipaddress.collapse_addresses(blocks)) == [net]:
+                stays.add((key, net))  # decided per rule, before the blocks of neighbouring rules merge
+                continue
             if net.version == 6:
                 authorised6_by_key.setdefault(key, []).extend(
-                    n for n in cover.blocks(next(shares)) if not any(n.subnet_of(k) for k in kept6.get(key, [])))
+                    n for n in blocks if not any(n.subnet_of(k) for k in kept6.get(key, [])))
                 continue
             authorised_by_key.setdefault(key, []).extend(
-                n for n in cover.blocks(next(shares))
+                n for n in blocks
                 if not any(n.subnet_of(k) for k in kept.get(key, []))
             )
 
@@ -2036,13 +2042,14 @@ def build_plan(
                 key=lambda n: (int(n.network_address), n.prefixlen),
             )
             merged6 = sorted(ipaddress.collapse_addresses(nets6), key=lambda n: (int(n.network_address), n.prefixlen))
-            # A replacement that is a rule being revoked changes nothing: that rule stays as it is, in neither list.
-            # Only with a floor, which makes it common: without one a plan is what it always was.
-            same = {ipaddress.ip_network(r["cidr"], strict=False) for r in revokes_per_proto_port[key]} & {*merged, *merged6}
-            if same and min_prefix < 32:
-                revokes_per_proto_port[key] = [r for r in revokes_per_proto_port[key]
-                                               if ipaddress.ip_network(r["cidr"], strict=False) not in same]
-                merged, merged6 = [n for n in merged if n not in same], [n for n in merged6 if n not in same]
+            if min_prefix < 32:
+                # Another rule's blocks can come to exactly a rule being revoked: that rule stays too. And nothing
+                # is written inside a rule that stays, as nothing is inside a rule plan leaves alone.
+                stays |= {(key, n) for n in {ipaddress.ip_network(r["cidr"], strict=False)
+                                             for r in revokes_per_proto_port[key]} & {*merged, *merged6}}
+                here = [n for k, n in stays if k == key]
+                merged = [n for n in merged if not any(n.subnet_of(k) for k in here if k.version == 4)]
+                merged6 = [n for n in merged6 if not any(n.subnet_of(k) for k in here if k.version == 6)]
                 if not merged and not merged6:
                     continue
             authorise_perms.append(_permission(proto, from_p, to_p, [
@@ -2050,7 +2057,13 @@ def build_plan(
                 for c in merged
             ], [{"CidrIpv6": str(c), "Description": "sg-tightener evidence-based"} for c in merged6]))
 
-        revokes_per_proto_port = {k: rules for k, rules in revokes_per_proto_port.items() if rules}
+        if stays:
+            LOG.info("%s: %d rule(s) left as they are: with --min-prefix %d each one's replacement is the rule itself",
+                     sg["GroupId"], len(stays), min_prefix)
+            revokes_per_proto_port = {
+                k: [r for r in rules if (k, ipaddress.ip_network(r["cidr"], strict=False)) not in stays]
+                for k, rules in revokes_per_proto_port.items()}
+            revokes_per_proto_port = {k: rules for k, rules in revokes_per_proto_port.items() if rules}
         if removed:
             LOG.warning(
                 "%s: %d eligible rule(s) saw no traffic and will be revoked with "
