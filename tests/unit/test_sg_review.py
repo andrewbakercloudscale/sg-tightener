@@ -222,15 +222,15 @@ def test_ranges_built_together_match_ranges_built_alone():
 def test_cli_demo_report_approved_and_forget(tmp_path, monkeypatch, capsys):
     out = tmp_path / "demo.html"
     assert sg_review.main(["--data-dir", str(tmp_path / "d"), "demo", "--offline", "--out", str(out)]) == 0
-    assert "Security Group Review" in out.read_text()
+    assert "Security Group Review" in out.read_text(encoding="utf-8")
     sg_review.save(demo_sg.build_doc(ACCT, time.time(), 7))
     page = tmp_path / "r.html"
     assert sg_review.main(["--data-dir", str(ipintel.DATA_DIR), "report", "--offline", "--out", str(page)]) == 0
-    assert ACCT in page.read_text()
+    assert ACCT in page.read_text(encoding="utf-8")
     ap = tmp_path / "approved.json"
     assert sg_review.main(["--data-dir", str(ipintel.DATA_DIR), "approved", "--region", demo_sg.REGION,
                            "--out", str(ap)]) == 0  # fmt: skip
-    assert json.loads(ap.read_text())["flows"]
+    assert json.loads(ap.read_text(encoding="utf-8"))["flows"]
     assert sg_review.main(["--data-dir", str(ipintel.DATA_DIR), "reach", "10.200.4.21", "--account", ACCT]) == 0
     assert "can reach" in capsys.readouterr().out
     assert sg_review.main(["--data-dir", str(ipintel.DATA_DIR), "reach", "10.200.4.21", "--account", ACCT, "--json"]) == 0
@@ -580,7 +580,7 @@ def test_names_file_names_ranges_and_as_numbers(report, tmp_path):
 
 def test_names_cli_writes_an_example_then_checks_it(tmp_path):
     p = tmp_path / "names.yaml"
-    assert sg_review.main(["names", "--out", str(p)]) == 0 and "Acme payroll" in p.read_text()
+    assert sg_review.main(["names", "--out", str(p)]) == 0 and "Acme payroll" in p.read_text(encoding="utf-8")
     assert sg_review.main(["names", "--out", str(p)]) == 0
     assert sg_review.load_names(p)[0]["asn"] == [64500]
     with pytest.raises(SystemExit):
@@ -778,7 +778,7 @@ def test_page_extract_rule_shows_what_we_know_and_splits_by_destination(tmp_path
     assert data["hosts"]["by_ip"]["10.20.2.12"] == "eni-0app2"
     page = tmp_path / "p.html"
     sg_review.write_page(data, str(page))
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     for needle in ("What we know", "data-xr-split", "destination IP address", "Copy this rule's command",
                    "Propose this one in the console", "Already let in", "Already allowed by", "Your interface"):
         assert needle in html, needle
@@ -797,7 +797,7 @@ def test_page_has_a_time_window_dropdown_on_each_timeline(tmp_path):
     doc = demo_sg.build_doc(ACCT, time.time(), 7)
     page = tmp_path / "p.html"
     sg_review.write_page(sg_review.page_data(doc, "", demo_sg.INTERNAL), str(page))
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     assert html.count('class="range-sel"') == 8 and 'id="range"' in html and '"1y": "Last year"' in html
 
 
@@ -816,7 +816,7 @@ def test_every_window_is_built_and_one_longer_than_the_read_says_where_there_is_
     assert all(v == 1.0 for v in data["ranges"]["24h"]["covered"])
     page = tmp_path / "p.html"
     sg_review.write_page(data, str(page))
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     assert html.count('class="range-sel"') == 8 and html.count('class="gap-note small"') >= 5
     assert "No data before" in html and "not read, not quiet" in html and "unreadShade" in html
 
@@ -877,7 +877,7 @@ def test_page_has_tabs_and_the_networks_table(tmp_path):
     assert data["accounts"] == {"111122223333": "payments-prod"}
     page = tmp_path / "p.html"
     sg_review.write_page(data, str(page))
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     for needle in ('data-tab="privatelink"', 'data-tab-of="posture"', 'id="networks"', 'id="plEndpoints"',
                    "Where traffic comes from", 'id="netQ"'):
         assert needle in html, needle
@@ -962,7 +962,7 @@ def test_over_provisioning_is_attributed_by_source_type_and_network_over_time(tm
     pd = sg_review.page_data(doc, "", "")
     assert pd["port_services"]["tcp 5432"] == ["database", "PostgreSQL, Aurora PostgreSQL"]
     sg_review.write_page(pd, str(page))
-    text = page.read_text()
+    text = page.read_text(encoding="utf-8")
     assert 'id="overBy"' in text and 'id="overScale"' in text and 'overScale: "stack"' in text
     assert "port-look" in text and "Look up" in text
     # refused timeline: counter, zoom, high-risk line; Extract rule holds back high-risk and external sources
