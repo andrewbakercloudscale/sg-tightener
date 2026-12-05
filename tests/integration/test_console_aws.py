@@ -8,6 +8,7 @@ import os
 import sg_console
 import sg_db
 from tests.integration.conftest import REGION
+from tests.unit.test_console import _verdict
 
 
 def _ingress(ec2, gid):
@@ -70,7 +71,7 @@ def test_apply_previews_its_impact_then_a_refused_source_is_fixed_end_to_end(est
                        "changes": [{"group": db, "op": "remove", "rule": old}, {"group": db, "op": "add", "rule": new}]})
     assert req["status"] == "approved"  # approvals are off in these tests
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"rules": [
-        {"key": f"{REGION}|{db}|tcp|5432|5432|10.0.0.0/8", "top": ["10.4.2.10", "10.7.0.5"], "seen": 2, "days": 30,
+        {"key": _verdict({"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432}, group=db)["key"], "top": ["10.4.2.10", "10.7.0.5"], "seen": 2, "days": 30,
          "action": "tighten"}]})
 
     p = con.apply_preview({"account": account, "region": REGION})
