@@ -370,12 +370,11 @@ class TestPerGroupPlan:
 
     def test_unknown_destination_is_kept_on_every_admitting_rule_and_reported(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-api", _rule(443, "10.0.0.0/8"))]
-        plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.9.9.9", 5432)],
-                          interfaces=[_eni("10.4.1.20", "sg-db")])
+        enis = [_eni("10.4.1.20", "sg-db"), _eni("10.4.2.10", "sg-api")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.9.9.9", 5432)], interfaces=enis)
         assert plan["unattributed_destinations"] == ["10.9.9.9"] and plan["logged_by_missing_interface"] == []
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
-        gone = build_plan(sgs, ["10.1.1.1"], flows=[_iflow("10.1.1.1", "10.9.9.9", 5432, "eni-gone")],
-                          interfaces=[_eni("10.4.1.20", "sg-db")])
+        gone = build_plan(sgs, ["10.1.1.1"], flows=[_iflow("10.1.1.1", "10.9.9.9", 5432, "eni-gone")], interfaces=enis)
         assert gone["logged_by_missing_interface"] == [], "no interface here holds 10.9.9.9: nothing was reused"
         assert _granted(plan, "sg-api") == set()  # port 5432 is not 443
 
@@ -422,7 +421,7 @@ class TestPerGroupPlan:
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[{"src": "10.1.1.1", "dst": None,
                                                      "dstport": 5432, "protocol": "6"}],
-                          interfaces=[])
+                          interfaces=[_eni("10.4.1.20", "sg-db")])
         assert plan["unattributed_destinations"] == ["-"]
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
 
@@ -1240,3 +1239,267 @@ def test_a_parquet_s3_object_stops_the_read_at_once_and_is_not_read_as_no_traffi
     with pytest.raises(RuntimeError, match=told):
         _sources_in_s3(s3)
     assert s3.asked == ["first.log", key], "nothing after it is downloaded"
+
+
+class TestGroupsOnNoInterface:
+    """A group no interface carries can receive no traffic, so the flow log says nothing about its rules: it is
+    held back as the console holds it back, not emptied."""
+
+    SGS = [_group("sg-on", _rule(443, "10.0.0.0/8")), _group("sg-off", _rule(443, "10.0.0.0/8"))]
+    ENIS = [_eni("10.9.9.9", "sg-on")]
+    FLOWS = [_flow("10.1.2.3", "10.9.9.9", 443)]
+
+    def test_it_is_skipped_with_the_reason_and_the_attached_group_is_planned(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS)
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert _granted(plan, "sg-on") == {(443, "10.1.2.3/32")}
+        assert plan["skipped_groups"] == [{"group_id": "sg-off", "group_name": "sg-off",
+                                           "reason": sg_tightener.NO_INTERFACE_REASON}]
+        assert plan["skipped_groups"][0]["reason"].startswith("on no network interface: no traffic can reach it")
+
+    def test_evidence_tied_to_no_interface_does_not_plan_it_either(self):
+        plan = build_plan(self.SGS, ["10.1.2.3", "10.7.7.7"], interfaces=self.ENIS,
+                          flows=[*self.FLOWS, _flow("10.7.7.7", "10.200.0.1", 443)])  # to an interface now gone
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert [g["group_id"] for g in plan["skipped_groups"]] == ["sg-off"]
+
+    def test_an_empty_interface_list_holds_every_group_back(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=[])
+        assert plan["groups"] == [] and [g["group_id"] for g in plan["skipped_groups"]] == ["sg-on", "sg-off"]
+
+    def test_without_interfaces_nothing_is_known_so_nothing_is_held_back(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"])
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on", "sg-off"] and plan["skipped_groups"] == []
+
+    def test_the_callers_reason_is_kept(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS, skip={"sg-off": "not logged"})
+        assert [g["reason"] for g in plan["skipped_groups"]] == ["not logged"]
+
+    def test_the_callers_skip_is_not_changed(self):
+        skip = {"sg-on": "not logged"}
+        build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS, skip=skip)
+        assert skip == {"sg-on": "not logged"}
+
+    def test_a_group_with_no_eligible_rule_is_not_listed(self):
+        sgs = [*self.SGS, _group("sg-tight", _rule(443, "10.1.2.0/24"))]
+        plan = build_plan(sgs, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS)
+        assert [g["group_id"] for g in plan["skipped_groups"]] == ["sg-off"]
+
+    @pytest.mark.parametrize("flows", [None, FLOWS], ids=["approved-v1", "approved-v2"])
+    def test_plan_from_approved_holds_it_back_for_either_approved_format(self, monkeypatch, flows):
+        monkeypatch.setattr(sg_tightener, "_list_security_groups", lambda region: self.SGS)
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda region: self.ENIS)
+        monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda region: ([], []))
+        monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda region: [])
+        approved = {"ips": ["10.1.2.3"], "flow_log_check": {"resources": ["vpc-1"]}}
+        if flows is not None:
+            approved["flows"] = flows
+        plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert [(g["group_id"], g["reason"]) for g in plan["skipped_groups"]] == [("sg-off", sg_tightener.NO_INTERFACE_REASON)]
+
+
+class TestMinPrefix:
+    """An optional floor on how narrow an IPv4 replacement may be: never past the rule it replaces."""
+
+    @staticmethod
+    def _plan(rule_cidr, ips, **kw):
+        return build_plan([_group("sg-1", _rule(443, rule_cidr))], ips, tolerance=0.0, **kw)
+
+    def test_three_sources_in_one_24_give_that_24(self):
+        ips = ["10.1.2.3", "10.1.2.77", "10.1.2.200"]
+        assert _granted(self._plan("10.0.0.0/8", ips, min_prefix=24), "sg-1") == {(443, "10.1.2.0/24")}
+        assert _granted(self._plan("10.0.0.0/8", ips), "sg-1") == {(443, f"{ip}/32") for ip in ips}
+
+    def test_sources_in_two_24s_give_two_24s_and_nothing_wider(self):
+        plan = self._plan("10.0.0.0/8", ["10.1.2.3", "10.1.9.4"], min_prefix=24)
+        assert _granted(plan, "sg-1") == {(443, "10.1.2.0/24"), (443, "10.1.9.0/24")}
+
+    def test_a_floor_wider_than_the_rule_gives_the_rule_which_is_left_as_it_is(self):
+        """The /24 is clipped to the /26 rule, and a rule replaced by itself is no change: it is in neither list."""
+        cover = sg_tightener._rule_cover(ipaddress.ip_network("10.1.2.64/26"), ["10.1.2.70"], 5, 0.0, 24)
+        assert [str(n) for n in cover.blocks(5)] == ["10.1.2.64/26"]
+        assert self._plan("10.1.2.64/26", ["10.1.2.70"], min_prefix=24, prefix_threshold=28)["groups"] == []
+        both = build_plan([_group("sg-1", _rule(443, "10.1.2.64/26"), _rule(22, "10.0.0.0/8"))], ["10.1.2.70"],
+                          tolerance=0.0, min_prefix=24, prefix_threshold=28)
+        (g,) = both["groups"]
+        assert [(p["FromPort"], [r["CidrIp"] for r in p["IpRanges"]]) for p in g["revoke"]] == [(22, ["10.0.0.0/8"])]
+        assert g["revoke"] == g["restore"] and _granted(both, "sg-1") == {(22, "10.1.2.0/24")}
+        assert [p["FromPort"] for p in g["authorise"]] == [22], "no empty entry for the port whose rule stays"
+
+    def test_the_floor_without_a_rule_to_stay_inside_widens_nothing(self):
+        xs = [int(ipaddress.ip_address("192.168.1.1"))]
+        assert sg_tightener._tolerance_blocks(xs, 0.0, min_prefix=12) == [(xs[0], 32, 1)]
+
+    @pytest.mark.parametrize("seed", range(40))
+    def test_any_floor_keeps_every_source_inside_the_rule_and_the_budget(self, seed):
+        rng = random.Random(seed)
+        rule = ipaddress.ip_network(rng.choice(["10.0.0.0/8", "10.1.0.0/16", "172.16.0.0/12", "192.168.0.0/20"]))
+        rules = [rule, *map(ipaddress.ip_network, ("10.1.2.0/23", "10.1.0.0/23"))]  # two neighbours, in or out of it
+        floor, budget = rng.randint(1, 31), rng.choice([3, 5, 60])
+        ips = [str(rule[rng.randrange(rule.num_addresses)]) for _ in range(rng.randint(1, 40))]
+        ips += rng.sample(["10.1.0.9", "10.1.1.9", "10.1.2.9", "10.1.3.9"], rng.randint(0, 4))
+        sg = _group("sg-1", *(_rule(443, str(r)) for r in rules))
+        plan = build_plan([sg], ips, tolerance=rng.choice([0.0, 0.3]), min_prefix=floor, max_rules=budget)
+        revoked = [ipaddress.ip_network(r["CidrIp"]) for g in plan["groups"] for p in g["revoke"] for r in p["IpRanges"]]
+        got = [ipaddress.ip_network(c) for _p, c in _granted(plan, "sg-1")] if plan["groups"] else []
+        stays = [n for n in rules if n not in revoked]
+        assert not set(got) & set(rules), "a rule is never written again, revoked or not"
+        assert all(any(n.subnet_of(r) for r in revoked) or
+                   list(ipaddress.collapse_addresses(r for r in revoked if r.subnet_of(n))) == [n] for n in got),             "nothing outside the rules it replaces"
+        assert all(n.prefixlen <= floor for n in got), "nothing narrower than the floor"
+        assert len(got) + len(stays) <= budget
+        for ip in ips:
+            a = ipaddress.ip_address(ip)
+            assert not any(a in r for r in rules) or any(a in n for n in got + stays), f"{ip} lost"
+
+    def test_the_floor_still_counts_against_the_rule_budget(self):
+        ips = [f"10.1.{i}.5" for i in (2, 9, 40, 200)]
+        plan = self._plan("10.0.0.0/8", ips, min_prefix=24, max_rules=2)
+        got = [ipaddress.ip_network(c) for _p, c in _granted(plan, "sg-1")]
+        assert len(got) <= 2 and all(n.prefixlen <= 24 and n.subnet_of(ipaddress.ip_network("10.0.0.0/8")) for n in got)
+        assert all(any(ipaddress.ip_address(ip) in n for n in got) for ip in ips)
+
+    def test_tolerance_may_still_widen_past_the_floor(self):
+        ips = [f"10.1.2.{i}" for i in range(256)] + [f"10.1.3.{i}" for i in range(200)] + ["10.5.5.5"]
+        plan = build_plan([_group("sg-1", _rule(443, "10.0.0.0/8"))], ips, tolerance=0.3, min_prefix=24)
+        assert _granted(plan, "sg-1") == {(443, "10.1.2.0/23"), (443, "10.5.5.0/24")}  # the /23 kept, the /32 floored
+
+    def test_ipv6_replacements_are_not_floored(self):
+        sg = _group("sg-1", {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "Ipv6Ranges": [{"CidrIpv6": "fd00::/8"}]})
+        one = build_plan([sg], ["fd00:1:2:3::9"], tolerance=0.0)["groups"][0]["authorise"]
+        assert build_plan([sg], ["fd00:1:2:3::9"], tolerance=0.0, min_prefix=8)["groups"][0]["authorise"] == one
+
+    def test_the_plan_records_a_floor_only_when_one_is_set(self):
+        assert "min_prefix" not in self._plan("10.0.0.0/8", ["10.1.2.3"])
+        assert "min_prefix" not in self._plan("10.0.0.0/8", ["10.1.2.3"], min_prefix=32)
+        assert self._plan("10.0.0.0/8", ["10.1.2.3"], min_prefix=24)["min_prefix"] == 24
+
+    @pytest.mark.parametrize("bad", [0, 33, -1, 24.5, "24", True])
+    def test_a_floor_that_is_not_a_prefix_length_is_refused(self, bad):
+        with pytest.raises(ValueError, match="min_prefix"):
+            self._plan("10.0.0.0/8", ["10.1.2.3"], min_prefix=bad)
+
+    def test_cli_passes_the_floor_and_refuses_one_out_of_range(self, monkeypatch, tmp_path, capsys):
+        seen = {}
+
+        def fake(approved, region, **kw):
+            seen.update(kw)
+            return {"groups": []}
+
+        monkeypatch.setattr(sg_tightener, "plan_from_approved", fake)
+        monkeypatch.setattr(sg_tightener, "caller_arn", lambda: None)
+        monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+        approved = tmp_path / "a.json"
+        approved.write_text("{}", encoding="utf-8")
+        base = ["plan", "--region", "eu-west-1", "--approved", str(approved), "--out", str(tmp_path / "p.json")]
+        assert sg_tightener.main(base) == 0 and seen["min_prefix"] == 32
+        assert sg_tightener.main([*base, "--min-prefix", "24"]) == 0 and seen["min_prefix"] == 24
+        for bad in ("0", "33", "x"):
+            with pytest.raises(SystemExit):
+                sg_tightener.main([*base, "--min-prefix", bad])
+            assert "1 to 32" in capsys.readouterr().err
+
+
+class TestRuleReplacedByItself:
+    """With a floor, a replacement that is the rule it replaces is no change. Revoking it and writing it again
+    would drop its description, and a change request made from the plan would keep the removal alone (the add is
+    already wanted)."""
+
+    DENSE = [f"10.1.2.{i}" for i in range(256)] + [f"10.1.3.{i}" for i in range(200)]  # 456 of a /23: within 30%
+    SG = _group("sg-1", _rule(443, "10.1.2.0/23"))
+
+    def test_a_rule_the_floor_gives_back_whole_is_not_in_the_plan(self):
+        plan = build_plan([self.SG], self.DENSE, min_prefix=24)
+        assert plan["groups"] == [] and plan["skipped_groups"] == []
+
+    def test_without_a_floor_the_plan_is_what_it_always_was(self):
+        (g,) = build_plan([self.SG], self.DENSE)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.2.0/23"]
+        assert _granted({"groups": [g]}, "sg-1") == {(443, "10.1.2.0/23")}
+
+    def test_two_halves_that_merge_back_into_the_rule_leave_it_alone(self):
+        assert build_plan([self.SG], ["10.1.2.3", "10.1.3.9"], tolerance=0.0, min_prefix=24)["groups"] == []
+        assert _granted(build_plan([self.SG], ["10.1.2.3", "10.1.3.9"], tolerance=0.0), "sg-1") == {
+            (443, "10.1.2.3/32"), (443, "10.1.3.9/32")}
+
+    def test_neighbouring_rules_that_are_each_their_own_replacement_both_stay(self, caplog):
+        """Decided per rule: merged first, the two would come to a /22 that is neither, and both be rewritten."""
+        sg = _group("sg-1", _rule(443, "10.1.0.0/23"), _rule(443, "10.1.2.0/23"))
+        ips = ["10.1.0.5", "10.1.1.5", "10.1.2.5", "10.1.3.5"]
+        with caplog.at_level("INFO", logger="sg_tightener"):
+            assert build_plan([sg], ips, tolerance=0.0, min_prefix=24)["groups"] == []
+        assert "sg-1: 2 rule(s) left as they are" in caplog.text
+        one = build_plan([sg], ips[:3], tolerance=0.0, min_prefix=24)  # the second rule is half used: narrowed
+        (g,) = one["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.2.0/23"]
+        assert _granted(one, "sg-1") == {(443, "10.1.2.0/24")}
+
+    def test_a_wider_rules_blocks_do_not_swallow_a_rule_that_stays(self):
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.0.0.0/8"))
+        plan = build_plan([sg], ["10.1.0.5", "10.1.1.5", "10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=24)
+        (g,) = plan["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.0.0.0/8"]
+        assert _granted(plan, "sg-1") == {(443, "10.1.0.0/22")}, "what the /8 is cut to; the /23 inside it is not touched"
+        apart = build_plan([sg], ["10.1.2.5", "10.1.3.5", "10.9.9.9"], tolerance=0.0, min_prefix=24)
+        assert _granted(apart, "sg-1") == {(443, "10.9.9.0/24")}, "the /8's copy of the /23 that stays is not written"
+
+    def test_a_rule_given_back_whole_by_another_rules_blocks_stays(self):
+        """The /16 is cut to exactly the /23, which is there already: the /16 goes and nothing is written."""
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.1.0.0/16"))
+        (g,) = build_plan([sg], ["10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=24)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.0.0/16"]
+        assert g["authorise"] == [] and g["removed_without_evidence"] == []
+
+    def test_on_a_tight_budget_a_rule_the_merged_blocks_come_to_stays(self):
+        """Five rules for both: the /22's own blocks are not the /22, but merged with the /8's they are exactly
+        it. It is not revoked and written again; the /8 goes, and nothing is written inside the /22 that stays."""
+        sg = _group("sg-1", _rule(443, "10.0.0.0/8"), _rule(443, "10.1.0.0/22"))
+        ips = ["10.1.0.2", "10.1.1.100", "10.1.1.104", "10.1.1.110", "10.1.1.67", "10.1.1.85", "10.1.2.160", "10.1.3.152"]
+        own = sg_tightener._rule_cover(ipaddress.ip_network("10.1.0.0/22"), ips, 5, 0.0, 25)
+        assert len(own.blocks(5)) > 1, "with rules to spare the /22 alone is narrowed, not kept whole"
+        (g,) = build_plan([sg], ips, tolerance=0.0, min_prefix=25, max_rules=5)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.0.0.0/8"] and g["authorise"] == []
+
+    def test_a_rule_that_stays_on_one_port_does_not_hide_the_same_block_on_another(self):
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(22, "10.0.0.0/8"))
+        plan = build_plan([sg], ["10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=24)
+        assert _granted(plan, "sg-1") == {(22, "10.1.2.0/23")}
+
+    def test_nothing_is_written_inside_a_rule_that_stays(self):
+        """Three rules for both: the /23 gets one and is its own replacement; the /16's two /28s are inside it."""
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.1.0.0/16"))
+        (g,) = build_plan([sg], ["10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=28, max_rules=3)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.0.0/16"] and g["authorise"] == []
+
+    def test_only_that_rule_stays_and_the_others_are_still_narrowed(self):
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.0.0.0/8"), _rule(22, "10.1.2.0/23"))
+        flows = [_flow(ip, "10.9.9.9", 443) for ip in [*self.DENSE, "10.200.0.1"]]
+        plan = build_plan([sg], [*self.DENSE, "10.200.0.1"], flows=flows, interfaces=[_eni("10.9.9.9", "sg-1")],
+                          min_prefix=24)
+        (g,) = plan["groups"]
+        assert sorted((p["FromPort"], r["CidrIp"]) for p in g["revoke"] for r in p["IpRanges"]) == [
+            (22, "10.1.2.0/23"), (443, "10.0.0.0/8")]
+        assert g["revoke"] == g["restore"]
+        assert _granted(plan, "sg-1") == {(443, "10.200.0.0/24")}, "the /23 the /8 would be cut to is already there"
+        assert g["removed_without_evidence"] == [{"cidr": "10.1.2.0/23", "protocol": "tcp", "from_port": 22, "to_port": 22}]
+
+    def test_an_ipv6_rule_replaced_by_itself_stays_too(self):
+        sg = _group("sg-1", {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "Ipv6Ranges": [{"CidrIpv6": "fd00:1:2::/63"}]})
+        assert build_plan([sg], ["fd00:1:2::9", "fd00:1:2:1::9"], min_prefix=24)["groups"] == []
+        assert len(build_plan([sg], ["fd00:1:2::9"], min_prefix=24)["groups"]) == 1
+        mixed = {**sg, "IpPermissions": [{**sg["IpPermissions"][0], "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}
+        (g,) = build_plan([mixed], ["fd00:1:2::9", "fd00:1:2:1::9", "10.1.2.3"], min_prefix=24)["groups"]
+        assert g["revoke"] == [{"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]
+        assert [list(p) for p in g["authorise"]] == [["IpProtocol", "FromPort", "ToPort", "IpRanges"]], "no IPv6 written again"
+        wide = {**sg, "IpPermissions": [{**sg["IpPermissions"][0], "Ipv6Ranges": [{"CidrIpv6": "fd00:1:2::/63"}, {"CidrIpv6": "fd00::/8"}]}]}
+        (g,) = build_plan([wide], ["fd00:1:2::9", "fd00:1:2:1::9", "fd00:9::1"], tolerance=0.0, min_prefix=24)["groups"]
+        assert g["revoke"][0]["Ipv6Ranges"] == [{"CidrIpv6": "fd00::/8"}]
+        assert [r["CidrIpv6"] for r in g["authorise"][0]["Ipv6Ranges"]] == ["fd00:9::/64"], "the /8's copy of the /63 is not written"
+
+    def test_a_change_request_from_such_a_plan_does_not_remove_the_rule(self):
+        import sg_db
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(22, "10.0.0.0/8"))
+        changes = sg_db.plan_changes(build_plan([sg], [*self.DENSE, "10.7.7.7"], min_prefix=24), "111122223333")
+        assert [(op, r[2], r[4]) for _g, op, r, _d in changes] == [("remove", 22, "10.0.0.0/8"), ("add", 22, "10.1.2.0/23"),
+                                                                   ("add", 22, "10.7.7.0/24")]

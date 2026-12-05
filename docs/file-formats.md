@@ -106,6 +106,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | Field | Meaning |
 |---|---|
 | `snapshot_hash` | SHA-256 of every group's rules in the region when the plan was made. `apply` refuses if it no longer matches. Do not edit |
+| `min_prefix` | Only when `plan --min-prefix` set a floor below 32: the narrowest IPv4 replacement written |
 | `budget` | Rules available for replacements: `max_rules` minus the rules being kept |
 | `revoke` / `authorise` | Passed unchanged to `RevokeSecurityGroupIngress` / `AuthorizeSecurityGroupIngress` |
 | `region` | Where the plan was built. `apply` runs there and refuses a different `--region` |
@@ -119,7 +120,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |
-| `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, or on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink) |
+| `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink), or on no network interface |
 
 `sg_compact` plans also carry `tool`, `region` and `ratio`.
 
