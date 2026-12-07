@@ -34,7 +34,8 @@ Written by `analyse`, extended by `sg_diagnose`, read by `plan`.
 
 | Field | Meaning |
 |---|---|
-| `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. `null` when the flow logs could not be found (for example delivered from another account): then nothing is held back, and `plan` warns |
+| `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. A flow log that delivers Parquet is left out, and `[]` when only such flow logs were found: every group is held back. `null` when the flow logs could not be found (for example delivered from another account): then nothing is held back, and `plan` warns |
+| `unread_objects` | Only when `analyse` ran with `--allow-unreadable` and went on without some S3 objects: their keys. The evidence in them is missing from `ips` and `flows` |
 | `ips` | Every observed source address, IPv4 then IPv6 (the `src` values of `flows`, plus anything added by hand or by `sg_diagnose`) |
 | `flows` | One entry per distinct accepted ingress (source, destination address, destination port, protocol, logging interface). `dst` prefers `pkt-dstaddr`; `protocol` is the IANA number (`"6"` TCP, `"17"` UDP); `interface` is the `interface-id` that logged it, which ties the flow to one interface even where VPCs reuse addresses. Any of `dst`, `dstport`, `protocol`, `interface` is `null` when the record had none |
 
@@ -46,7 +47,9 @@ interface is kept on **every** group whose rule admits it (the older per-rule
 behaviour) and listed in the plan, so a replaced interface never costs access:
 
 * a `dst` that no interface in the region owns now (deleted or replaced, such
-  as a Fargate task or an autoscaled instance, or in another account): see
+  as a Fargate task or an autoscaled instance, or in another account), or a
+  flow whose `interface` is not in the region now (deleted, or another
+  account's), even when an interface here holds the address: see
   `unattributed_destinations`;
 * an address in `ips` that no flow mentions: see `sources_without_flows`.
 
@@ -103,6 +106,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | Field | Meaning |
 |---|---|
 | `snapshot_hash` | SHA-256 of every group's rules in the region when the plan was made. `apply` refuses if it no longer matches. Do not edit |
+| `min_prefix` | Only when `plan --min-prefix` set a floor below 32: the narrowest IPv4 replacement written |
 | `budget` | Rules available for replacements: `max_rules` minus the rules being kept |
 | `revoke` / `authorise` | Passed unchanged to `RevokeSecurityGroupIngress` / `AuthorizeSecurityGroupIngress` |
 | `region` | Where the plan was built. `apply` runs there and refuses a different `--region` |
@@ -110,11 +114,13 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `removed_without_evidence` | Eligible rules with no observed traffic: revoked, nothing authorised in their place |
 | `port_merge_flagged` | Several eligible port ranges on the same protocol could be merged |
 | `attribution` | `per-group` (built from `flows`) or `per-rule` (an `approved.json` without them) |
-| `unattributed_destinations` | Per-group plans only: destinations that matched no network interface; their sources were kept per rule |
+| `unattributed_destinations` | Per-group plans only: destinations that matched no network interface, or whose logging interface is not in the region now (deleted, or another account's); their sources were kept per rule |
+| `logged_by_missing_interface` | Per-group plans only: the `unattributed_destinations` that an interface in the region holds now, while their flows were logged by one that is not there (deleted, or another account's). The traffic may have gone to an earlier holder of the address. An asset plan (`sg_db.py asset-plan`) has the same key, for the asset's own addresses |
+| `unread_objects` | The `unread_objects` of the `approved.json` the plan was built from, `[]` when it had none (an `sg_compact` plan has no such key). `plan` and `apply` warn when it is not empty: a source seen only in those objects looks unused. An asset plan (`sg_db.py asset-plan`) and the request made from it have the same key; a request made from a plan (`sg_db.py propose`) has their number in its reason |
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |
-| `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, or on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink) |
+| `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink), or on no network interface |
 
 `sg_compact` plans also carry `tool`, `region` and `ratio`.
 
@@ -141,10 +147,12 @@ Written by `apply` (`manifest-<ts>.json`) and `sg_compact apply`
 }
 ```
 
-The manifest is rewritten after each successful AWS call and records only calls
-that succeeded. When `apply` stops on an error, or is killed, `complete` is
-`false` and `revert` undoes exactly what was done (for example a revoke whose
-authorise then failed).
+The manifest is rewritten before each AWS call, so a call is on disk before it
+can take effect. When `apply` stops on an error, or is killed, `complete` is
+`false` and `revert` undoes what was done (for example a revoke whose authorise
+then failed). The last call listed may not have happened: a call that failed
+stays listed, because an error does not prove it changed nothing, and `revert`
+skips a rule it finds already put back or already gone.
 
 `sg_extend` writes `sg_extend-manifest-<ts>.json` (`sg-extend.manifest/v1`) listing the rules it added
 per group. It is a record for the next tightening cycle, not an input to

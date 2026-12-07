@@ -105,6 +105,28 @@ Old bookmarks ending in `?token=…` still work.
 
 ![Overview, signed in: every account and region in the database](images/sg-console-overview.png)
 
+## Reading aids on every tab
+
+- **Hide explanation** on any explanation box folds every box on that tab or popup to one line, and
+  the tab stays folded the next time you open it (each tab remembers its own). Print and PDF always
+  carry the full text, as compact notes.
+- **Top**, at the bottom right after a screen of scrolling, returns to the start of the page.
+- The **Overview** opens with one sentence saying what is waiting on you: change requests to
+  approve, rules changed in AWS outside the tool, a broken audit record, or nothing. When accounts
+  are already in the database and nobody is signed in, the **AWS sign-in** card folds to one line
+  with a **Sign in** button, so the figures are on the first screen. If the console was started
+  with a profile or keys, that line says it is acting as the identity named at the top of the page.
+- **Counts and money** print as `1,234` on every computer, whatever the browser's language, the same as the
+  review page. Dates are unchanged.
+- **Every PDF** has the same heading (what it is, its subject, the time window and filters, when it
+  was exported and in which time zone) and `Page n of m` at the foot of each page. Turn off the
+  browser's own headers and footers in the print dialog to avoid two sets.
+- **Change requests**, **Audit trail** and **Outbound** have **Export PDF** in their filter row: the
+  whole tab with every row it lists for the filters, not only the 50 on screen, and anything folded
+  behind **Show all** opened. The heading prints the filters and the row count. The limits of the
+  screen apply to the PDF too, and the heading says so: the audit trail loads and searches the
+  newest 2,000 entries in the chosen time, and Outbound lists up to 20 rules for each account.
+
 ## The tabs
 
 | Tab | What it shows and does |
@@ -143,7 +165,11 @@ The **Remediate** tab is the whole job for one account, for someone who should n
    ports it has, or one more port (never a risky one) from sources it already lets in, and never a public address or
    everyone. The group on the most interfaces is kept; the others' interfaces move onto it and the emptied groups
    stay, on no interface, to delete later. Interfaces in auto scaling groups, EKS, ECS or managed by AWS are never
-   moved, so their groups are never merged.
+   moved, so their groups are never merged. Nor is a group that any rule names as its source or destination (a
+   database group that lets in "the app group", say): moving interfaces between groups would change who that rule
+   lets through. This is checked again against every account the console has read, and against rules approved but
+   not applied yet: proposing such a merge is refused (untick it), and one already approved is cancelled when it
+   is applied. Rules in accounts the console has not read, or has not read lately, are not seen.
 5. **Untick anything sensitive** (a group, or a merge) and **Propose this remediation**. That makes one rule change
    request per region and one merge request per merge, with the reasons written for you. The approver only approves.
 6. **Apply** the rule changes, then **Move N interfaces onto ...** on each merge (Change requests). Each move is
@@ -198,6 +224,12 @@ Approval is on by default. A change is a **request**: proposed with a reason (an
 by a **different person**, then applied. Proposal, approval, rejection and apply are each an entry in
 the audit trail.
 
+A request that adds or removes rules has a **What it does** line under the reason (requests to
+block, merge or give an asset its own group describe themselves in their list): how many rules it removes and how
+many it adds. It is a count, not a judgement of wider or narrower, so read the list below it. When
+an added inbound rule is open to exactly `0.0.0.0/0` or `::/0` the line says so and is marked in
+red. A very wide range that is not one of those two, such as `0.0.0.0/1`, is not marked.
+
 1. Alice proposes: in the console, or `sg_db.py add|remove|exec|adopt` or `sg_db.py propose --plan plan.json`.
 2. Bob approves (`sg_db.py approve 12` or the console). The request's changes become *desired*.
    Alice cannot approve her own request; rejecting needs a note saying why.
@@ -214,29 +246,42 @@ still go through, flagged in the audit trail, so an outage is never waiting for 
 One person running a lab can turn it off: `sg_db.py approvals off --reason "single operator"`
 (audited). Requests are then approved by the proposer at once.
 
+An approval can be given a limit: **Settings → Approvals and running → An approval lasts N day(s)**
+(or `sg_db.py approval-expiry N --reason "…"`; 0, the default, is no limit). An approved request not
+applied within that time is withdrawn at the next read or apply, with what its approval changed put
+back, and has to be proposed and approved again. Change requests shows until when each approval
+lasts, and the apply preview names the requests Apply will withdraw
+([how long an approval lasts](database.md#how-long-an-approval-lasts)).
+
+Two people pressing Apply for the same region, or for the same asset, merge or block request, do not
+run at once: the second waits for the first (up to a minute), then finds nothing left to do or is told
+the request is already applied. A scheduled read waits for an apply in the same region in the same way
+([concurrency](database.md#running-it)).
+
 ## Who you are
 
 Signed in with AWS SSO on the page, the console acts as that sign-in, with the role chosen for each
 account. Otherwise it acts as the AWS identity it runs as (`--profile`, `AWS_PROFILE`), read again for
 every change, exactly like `sg_db.py`. To approve, the second person runs their own console (or
 `sg_db.py approve`) with **their** credentials against the **same database**: point both at one PostgreSQL
-(`SG_TIGHTENER_PG_DSN`), or run sg-tightener on one shared host (a bastion or a container with a volume), each person signing in with their own
-SSO profile.
+(`SG_TIGHTENER_PG_DSN`). Each person runs their console on a computer only they log in to (see
+[Security model](#security-model)): a shared host such as a bastion can hold the database, but not a console.
 
 To apply or reconcile in another account, the console assumes `--role-name` (default
 `OrganizationAccountAccessRole`) there, as `sg_db.py --ou-id` does.
 
 ## Security model
 
-- **Localhost only.** It listens on `127.0.0.1`. To reach it from a laptop, use an SSH tunnel
-  (`ssh -L 8765:127.0.0.1:8765 bastion`), never a public bind.
+- **Localhost only.** It listens on `127.0.0.1`. To reach it from a laptop, use an SSH tunnel to the
+  computer it runs on (`ssh -L 8765:127.0.0.1:8765 your-host`), never a public bind.
 - **No sign-in of its own.** AWS SSO (or the profile it runs as) is the sign-in; the page opens at
-  `http://127.0.0.1:8765/` with no token. Anyone who can use your login on this computer can use it, as
-  they could your `~/.aws` credentials, so don't run it on a computer other people log in to.
+  `http://127.0.0.1:8765/` with no token. Any account on this computer can use it, not only yours:
+  every account can reach `127.0.0.1`, and the page the console serves holds the key below. So don't run
+  it on a computer other people log in to.
 - **No cross-site changes.** Every change (POST) needs a key that only the console's own page holds,
   in an `X-SG-Token` header, and a JSON body; another web page can send neither and cannot read the
-  page to learn the key. The key is kept in `~/.sg-tightener/console-token` (`0600`) so an open page
-  keeps working across restarts; `serve --new-token` replaces it.
+  page to learn the key. The key is kept in the database, so anyone who can read the database can read
+  it too, and an open page keeps working across restarts; `serve --new-token` replaces it.
 - **No cross-site reads.** Requests to `/api/` that the browser marks as coming from another site
   (`Sec-Fetch-Site`) or with a foreign `Origin` are refused, and no response allows cross-origin reads.
 - **No DNS rebinding.** Requests whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` are refused.
@@ -245,14 +290,28 @@ To apply or reconcile in another account, the console assumes `--role-name` (def
   The review page served at `/review` gets the same nonce on its scripts and loads nothing from
   outside.
 - **The database is the boundary.** The console adds no privileges: AWS still decides what the
-  identity may do, and the database still refuses a self-approval. The database file is `0600` in a
-  `0700` directory.
+  identity may do, and the database still refuses a self-approval. Who can read or change the database
+  is up to PostgreSQL: its roles and passwords, and who can connect to it.
 
 ## Risk overview: every account
 
 The **Risk overview** tab answers "where is the risk, across everything?" from the reads `sg_review.py`
 keeps for each account, for the chosen time window (24 hours to a year). Select an account name to
 open its review.
+
+**Where to focus** and **Risk by owner** list the accounts (or owners) to start with above their
+chart, with why each is critical: the figure behind each critical kind for one account, or how many
+accounts have it for an owner with several. With fewer than six accounts or owners the bubble chart
+is drawn as ranked bars, longest first. On the bubble chart the first eight to start with carry a
+number on the bubble and in a key under the chart, so a bubble can be found when its name does not
+fit. The first five are the rows of the list, with the same numbers.
+
+**Owner pack PDF**, beside **Owner tag**, prints a summary page (every owner, their accounts, how
+many have a critical problem) and then one page for each owner with their accounts, worst first,
+and why each is critical. It uses the owner tag, the kind of risk and the time window the tab was
+last drawn for. Accounts with no owner known (no owner tag, or tags that could not be read) are
+counted apart and share one page, the last, headed **No owner known**. When no owner is known for
+any account the pack says so and that page is all that follows. The pack waits until the owner tags have been looked up.
 
 - **Tiles**: accounts read, critical items to act on, high-risk sources let in, rules open to the
   internet on risky ports, outbound calls to threat lists, never-seen addresses allowed in, rules to

@@ -93,8 +93,8 @@ It also records a SHA-256 hash of every group's current rules
    **anything** changed since `plan`, it refuses: you are about to apply a plan
    to a network it was not made for.
 3. For each group in turn: revoke the old rules, authorise the new ones.
-4. On the first AWS error it stops, writes a partial manifest, and prints the
-   exact `revert` command.
+4. On the first error it stops and prints the exact `revert` command. The
+   partial manifest is already written: each call is recorded before it is made.
 5. On success it writes `manifest-<UTC timestamp>.json`.
 
 The region comes from `AWS_REGION` or `AWS_DEFAULT_REGION`, not from the plan,
@@ -142,6 +142,25 @@ Before 2.3.0, layer 2 raised the tolerance in 0.05 steps and then merged
 neighbouring pairs; on clustered traffic that granted 25 to 60% more unused
 addresses, often left rule slots empty, and took 28 seconds for 2,000
 addresses where the exact cover takes a fraction of one.
+
+**A floor on the width (optional).** `plan --min-prefix N` widens every layer-1
+block narrower than a `/N` to its `/N` before layer 2 runs: with
+`--min-prefix 24`, three clients in `10.1.2.0/24` give that `/24`, not three
+`/32`s that break when a pod or an autoscaled instance comes back with a new
+address. The floor never takes a replacement past the rule it replaces (a
+`/26` rule stays that `/26`), the blocks still share the rule budget (so a
+tight budget can merge them into something wider, as it can without a floor,
+and may then pick different blocks than a plan with no floor would), and two
+neighbouring `/24`s are written as their `/23`, the same addresses in one
+rule. A rule the floor gives back whole is left out of the plan: it stays as
+it is, description included, rather than being revoked and written again.
+A floor wider than `--prefix-threshold` (`--min-prefix 16` with the default
+`/24` cut-off) writes rules a later `plan` still finds eligible: run later
+plans with the same floor, or they narrow those rules to what was seen.
+IPv6 is never floored, but it shares the group's rule budget with IPv4, so
+on a tight budget a floor can leave IPv6 fewer rules and wider blocks.
+Without the option nothing changes. It is a `plan` option only: the
+console's suggestions and `sg_extend` do not use it.
 
 Example with the default tolerance:
 
@@ -197,7 +216,8 @@ analyse/plan/apply loop is too slow. `sg_extend` reads recent `REJECT` flows and
   group only receives rules for flows that hit its own interfaces, AWS-service
   ranges included. When the log format has `${interface-id}` (the default and
   recommended formats do), the logging interface decides, which stays exact
-  where VPCs reuse addresses; records logged by the sending side are ignored.
+  where VPCs reuse addresses; records logged by the sending side are ignored,
+  and so are records logged by an interface that is not in the region now.
   Without it, the address is looked up in the region (EKS delegated prefixes
   included), and an address used in more than one VPC is skipped with a
   warning. `--max-groups` (default 20) refuses runs that would touch more.
@@ -242,7 +262,8 @@ permissive rules. Severity:
 | RFC 1918, `/17` to `/20` | MEDIUM | LOW |
 | RFC 1918, `/21` to `/23` | LOW | not reported |
 
-`::/0` counts as `0.0.0.0/0`. Accounts are ranked by a weighted score so that
+`::/0` counts as `0.0.0.0/0`, and so does a public IPv4 range of `/16` or wider
+(`0.0.0.0/1`, `41.0.0.0/8`). Accounts are ranked by a weighted score so that
 one CRITICAL outranks any number of LOWs. Every account gets a row with a
 `scan_status`: `ok`, `incomplete` (part of a region's scan failed) or
 `failed` (the role could not be assumed); an account that was not scanned is
@@ -275,10 +296,12 @@ Read-only. Exports a region's traffic over a window as one JSON file
 destination interface, port, protocol) with accepted and rejected totals, a
 per-bucket timeline, and the security-group rules that allow it.
 
-* **Interface-exact.** Destinations resolve by the flow's `interface-id`, then
-  by address, including delegated prefixes (EKS pods), so overlapping VPCs
-  become separate connections. An address used in several VPCs with no
-  interface id is shown without one, with a warning.
+* **Interface-exact.** Destinations resolve by the flow's `interface-id`, or
+  by address when the record has none, including delegated prefixes (EKS
+  pods), so overlapping VPCs become separate connections. An address used in
+  several VPCs with no interface id is shown without one, with a warning. So
+  is a flow logged by an interface that is not in the region now, when an
+  interface here holds its address.
 * **Reference rules match.** Each connection carries the source's own
   interface and groups (`src_eni`, `src_groups`, preferring the destination's
   VPC), so a rule that admits another security group is credited.
@@ -389,12 +412,18 @@ review `plan.json` by hand.
 
 * **Evidence that cannot be tied to an interface is kept everywhere.** A source
   whose destination no current network interface owns (a replaced Fargate
-  task, a terminated instance, another account), or an address added to `ips`
-  by hand, is kept on every group whose rule admits it, not only the group it
-  reached. The plan lists these under `unattributed_destinations` and
-  `sources_without_flows`. An `approved.json` from an older version (no
-  `flows`) is planned this way throughout, with a warning. This errs towards
-  keeping access; the replacement is still never wider than the original rule.
+  task, a terminated instance, another account), a flow logged by an interface
+  that is not in the region now (deleted, or another account's, even when an
+  interface here holds the address), or an address added to `ips` by hand, is
+  kept on every group whose rule admits it, not only the group it reached.
+  Without `${flow-direction}` in the log format that includes the sending
+  side's copy of a connection whose sender is deleted or in another account,
+  so plans for a fleet that replaces its clients often are wider than with the
+  recommended format, which drops those copies. The plan lists these under
+  `unattributed_destinations` and `sources_without_flows`. An `approved.json`
+  from an older version (no `flows`) is planned this way throughout, with a
+  warning. This errs towards keeping access; the replacement is still never
+  wider than the original rule.
 * **PrivateLink.** Interface endpoints (the consumer side) are planned like
   any other interface: their network interface carries the endpoint's group,
   and flow logs record each client reaching it. The provider side is not.
@@ -409,11 +438,19 @@ review `plan.json` by hand.
   every interface carrying it, is outside the flow logs that fed
   `approved.json` (`skipped_groups`). An `approved.json` from before 2.1.0
   does not record that coverage, and `plan` warns.
+* **Only groups on an interface.** A group that no network interface carries
+  when `plan` runs (a launch template's, an Auto Scaling group scaled to
+  zero, a standby) can receive no traffic, so none seen is not evidence that
+  its rules are unused. `plan` leaves it alone and lists it under
+  `skipped_groups`, as the console leaves such groups out. That holds even
+  when unattributed flows (to interfaces since deleted) might have been its
+  own: nothing ties them to it.
 * **Overlapping VPC ranges.** With `${interface-id}` in the log format (the
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a
-  record logged by the sending side is ignored. Without it, an address used
-  in more than one VPC is kept per rule and listed under
+  record logged by the sending side is ignored while that interface is still
+  in the region (see the first point). Without `${interface-id}`, an address
+  used in more than one VPC is kept per rule and listed under
   `ambiguous_destinations`.
 * **Rules with no observed traffic are removed.** They appear under
   `removed_without_evidence` in the plan and in a warning. If one should stay,
@@ -435,6 +472,8 @@ held when last read or changed). `pending` is desired minus synced (adds) and sy
 (removals, first). `observe` compares a fresh read with synced: each difference is an external change,
 written to the audit trail and taken as synced, while desired stays, so `apply` would put it back.
 sg_tightener, sg_compact and sg_extend write through `TrackedEC2`, a wrapper around the EC2 client that
-checks the region before the first write and, after each authorize or revoke, reads the group back and
-records it as desired and synced. The audit table is append-only (SQLite triggers) and each row carries
-the SHA-256 of itself and the row before it. See [the database](database.md).
+checks the region before the first write and, after each authorize or revoke, reads the group back,
+records it as synced and makes that one change to desired. sg_extend and revert run whatever is waiting,
+so they first read the group and record what changed outside: anything else pending stays pending. The
+audit table is append-only (PostgreSQL triggers) and each row carries the SHA-256 of itself and the row
+before it. See [the database](database.md).

@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from sg_tightener import SIGNING_KEY_ENV, check_integrity, sign, verify
+from sg_tightener import SIGNING_KEY_ENV, _write_json, check_integrity, sign, verify
 
 
 def _doc():
@@ -68,3 +68,130 @@ def test_signature_that_cannot_be_checked_is_a_warning_not_a_refusal(monkeypatch
     check_integrity(doc, "manifest", "m.json")  # no SystemExit
     monkeypatch.setenv(SIGNING_KEY_ENV, "other")
     assert verify(doc)[0] == "modified"
+
+
+def test_a_write_that_fails_part_way_leaves_the_file_as_it_was(tmp_path):
+    path = str(tmp_path / "manifest.json")
+    _write_json(path, {"groups": ["first"]})
+    with pytest.raises(TypeError):
+        _write_json(path, {"groups": ["first", "second"], "not json": object()})
+    assert json.load(open(path)) == {"groups": ["first"]}
+
+
+def test_a_write_cut_short_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    import builtins
+
+    path = str(tmp_path / "manifest.json")
+    _write_json(path, {"groups": ["first"]})
+    real = builtins.open
+
+    class CutShort:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.fh.close()
+
+        def write(self, text):
+            self.fh.write(text[:10])
+            raise KeyboardInterrupt  # killed part way through writing
+
+    monkeypatch.setattr(builtins, "open", lambda p, mode="r", **k: CutShort(real(p, mode, **k)) if "w" in mode else real(p, mode, **k))
+    with pytest.raises(KeyboardInterrupt):
+        _write_json(path, {"groups": ["first", "second"]})
+    monkeypatch.undo()
+    assert json.load(open(path)) == {"groups": ["first"]}
+
+
+def test_a_write_that_runs_out_of_room_leaves_the_file_as_it_was_and_nothing_beside_it(tmp_path, monkeypatch):
+    import builtins
+
+    path = str(tmp_path / "manifest.json")
+    _write_json(path, {"groups": ["first"]})
+    real = builtins.open
+
+    class Full:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.fh.close()
+
+        def write(self, text):
+            self.fh.write(text[:10])
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(builtins, "open", lambda p, mode="r", **k: Full(real(p, mode, **k)) if "w" in mode else real(p, mode, **k))
+    with pytest.raises(OSError, match="No space left"):
+        _write_json(path, {"groups": ["first", "second"]})
+    monkeypatch.undo()
+    assert json.load(open(path)) == {"groups": ["first"]}
+    assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]
+
+
+def test_where_the_file_cannot_be_moved_into_place_it_is_still_written(tmp_path, monkeypatch):
+    import os
+
+    path = str(tmp_path / "manifest.json")
+    _write_json(path, {"groups": ["first"]})
+
+    def held_open_elsewhere(src, dst):
+        raise PermissionError(5, "Access is denied", src)
+
+    monkeypatch.setattr(os, "replace", held_open_elsewhere)
+    _write_json(path, {"groups": ["first", "second"]})
+    assert json.load(open(path)) == {"groups": ["first", "second"]}
+    assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]
+
+
+def test_where_no_file_can_be_made_beside_it_the_file_is_still_written(tmp_path, monkeypatch):
+    import builtins
+
+    path = str(tmp_path / "manifest.json")
+    real = builtins.open
+
+    def no_new_file(p, mode="r", **k):
+        if str(p).endswith(".tmp"):
+            raise PermissionError(13, "Permission denied", p)
+        return real(p, mode, **k)
+
+    monkeypatch.setattr(builtins, "open", no_new_file)
+    _write_json(path, {"groups": ["first"]})
+    monkeypatch.undo()
+    assert json.load(open(path)) == {"groups": ["first"]}
+
+
+def test_a_link_is_written_through_not_replaced_by_a_file(tmp_path):
+    import os
+
+    real, link = tmp_path / "kept" / "manifest.json", tmp_path / "manifest.json"
+    real.parent.mkdir()
+    real.write_text("{}")
+    try:
+        os.symlink(real, link)
+    except OSError:
+        pytest.skip("this account may not make links (Windows without developer mode)")
+    _write_json(str(link), {"groups": ["first"]})
+    assert link.is_symlink() and json.loads(real.read_text()) == {"groups": ["first"]}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kept", "manifest.json"]
+
+
+def test_a_file_beside_it_that_cannot_be_removed_does_not_hide_the_failure(tmp_path, monkeypatch):
+    import os
+
+    def stuck(p):
+        raise PermissionError(13, "Permission denied", p)
+
+    def killed(src, dst):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "remove", stuck)
+    monkeypatch.setattr(os, "replace", killed)
+    with pytest.raises(KeyboardInterrupt):  # what stopped the write, not the PermissionError from tidying up
+        _write_json(str(tmp_path / "manifest.json"), {"groups": ["first"]})

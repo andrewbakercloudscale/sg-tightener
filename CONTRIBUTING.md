@@ -9,6 +9,7 @@ is correctness first.
 ./install.sh --dev
 source .venv/bin/activate
 python -m pytest
+python -m ruff check sg_*.py   # CI runs this too: the rules in pyproject.toml
 ```
 
 ## Rules for changes
@@ -32,7 +33,7 @@ python -m pytest
 ## Pull requests
 
 Describe what changes on a real network, how you tested it, and whether any
-file format changed. CI runs the suite on Python 3.9 to 3.12.
+file format changed. CI runs the suite on Python 3.9 to 3.13.
 
 ## Reporting security issues
 

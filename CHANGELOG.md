@@ -2,7 +2,26 @@
 
 ## Unreleased
 
-- **Read policies grant two calls `sg_review` makes**: `iam-policy-read.json` and `iam-policy.json` now allow `ec2:DescribeManagedPrefixLists` (prefix lists were shown by id with no name or owner, and each region's read recorded an AccessDenied) and `logs:DescribeQueries` (without it a running Logs Insights query was polled by downloading its partial results). Listed in `docs/permissions.md`; a test checks every EC2 and Logs call in `sg_review.py` against both policies and the doc.
+- **The answer first**: the review page opens with how many findings need attention and the first three to act on; the console Overview opens with what is waiting on you, and folds the AWS sign-in card to one line when accounts are already read and nobody is signed in.
+- **Review page**: a section bar with counts that stays in view; Refused and Active show 50 rows at a time and sort by their headings (print and PDF keep every row); a bar on each rule for how much of it was used; a reason shared by several rules is written once above the table; **Summary PDF** prints the answer and every Needs attention item alone.
+- **Risk overview**: the accounts to start with are listed above the chart with why each is critical; fewer than six accounts or owners are drawn as ranked bars; the first eight bubbles are numbered on the chart and in a key under it, and the list's rows carry the same numbers; **Owner pack PDF** prints a summary page and one page for each owner.
+- **Change requests** that add or remove rules say how many of each, and mark an added inbound rule open to `0.0.0.0/0` or `::/0`.
+- **PDFs**: one heading for every export, `Page n of m` on every page, explanations as compact notes, and **Export PDF** on Change requests, Audit trail and Outbound with every row the tab lists for the filters (the audit trail's newest 2,000, Outbound's 20 for each account), not only the 50 on screen.
+- **Counts** in the console print as `1,234` on every computer, whatever the browser's language (they followed the browser before). Risk levels have their own colour names (`--sev-*`); the colours are unchanged.
+- **Explanations fold**: **Hide explanation** folds a tab's boxes to one line and the tab remembers it; **Top** returns to the start of either page.
+
+## 5.69.0 - 2026-12-03
+
+- **Every screen explained in plain language**: each table, chart and popup opens with *What you are looking at*, *Why it matters* and *What to do*, the words it uses explained, and the earlier technical text behind a **Technical detail** button; each page says what it is for. Written for people who do not work in networking.
+- **Long tables in pages of 50**, with Previous and Next above and below: Every asset (was cut at 500), Largest external exposure (was the top 15), Flow log coverage, Change requests, Risk overview's owner, over-provisioned and blind-spot lists, an owner's accounts, Accounts that need attention, a resolved account's sources and a reset's hour by hour.
+- **Idle load balancers** on Over-provisioning: every ALB and NLB with no traffic in 14 days (CloudWatch), what it connects to (listeners, target groups, targets and their health), its security groups, last traffic in 90 days, monthly cost, account and owner, rated high, medium or low; captured in the background with progress and Stop. The IAM policies add `elasticloadbalancing:DescribeListeners`, `DescribeTargetGroups`, `DescribeTargetHealth` and `cloudwatch:GetMetricData`.
+- **Examine** beside internal sources in IPs of Interest: nmap from this computer (if installed) against one private address: common ports, service versions, reverse DNS, TLS certificate, web title, SSH and Windows names, and an operating-system hint; a proxy answering every port is said and set aside.
+- **A read waiting for your yes** shows in the Background panel with its accounts and cost, and **Review and start** takes you to it.
+- **Flow log coverage**: today is measured up to the newest hour each account's scan reached, labelled *As of <time> when scan was run*.
+- **The 20 biggest external risks PDF** prints landscape with every column on the page; **account owners** show under each account in By account, Biggest wins and Every asset.
+- **Faster report rebuilds after a read**: every view is brought up to date together, each account loaded once (each view used to reload every account).
+- **Database**: flow-log slices indexed by account and end, and times compared as whole seconds so the index is used (clean-up and coverage read the whole table before).
+- **Proposing a tightening works again from the console**: `POST /api/tighten` was listed twice in the console's routes, and the second entry (saving the narrowing settings) replaced the first, so a proposal sent there saved settings instead. Saving the settings is now `POST /api/tighten/prefs`. CI now runs `ruff check sg_*.py` for repeated dictionary keys and undefined names (`sg_store._stream` named `Iterable` without importing it).
 
 ## 5.68.0 - 2026-12-01
 

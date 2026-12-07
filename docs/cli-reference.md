@@ -57,6 +57,9 @@ python sg_store.py restore FILE --yes     # put a backup back (replaces everythi
 ```
 
 `SG_TIGHTENER_PG_DSN` names another PostgreSQL; `SG_TIGHTENER_PG_SCHEMA` another schema.
+`SG_TIGHTENER_LOCK_WAIT` is how many seconds a read or an apply waits for another one on the same
+account and region before it is refused (60; `0` waits without limit):
+[concurrency](database.md#running-it).
 
 ---
 
@@ -75,7 +78,9 @@ python sg_db.py add       --region R --group sg-… --proto tcp --port 443 --sou
                           --reason "…" [--ticket CHG-1] [--direction in|out] [--description D]
 python sg_db.py remove    --region R --group sg-… (--proto tcp --port 22 --source 0.0.0.0/0 | --all) --reason "…"
 python sg_db.py exec      --reason "…" [--no-apply] -- aws ec2 revoke-security-group-ingress --region R --group-id sg-… ...
-python sg_db.py apply     --region R [--group sg-…] [--yes] [--reason "…"]
+python sg_db.py apply     --region R [--group sg-…] [--yes] [--reason "…"] [--strategy room|bridge|remove-first]
+                          # room (default): add while there is room, then swap; bridge: add every new rule
+                          # first, refused for a group without the room; remove-first: remove, then add
 python sg_db.py adopt     --region R [--group sg-…] --reason "…"
 python sg_db.py create-group --region R --vpc vpc-… --name N --description D --reason "…"
 python sg_db.py log       [--region R] [--group sg-…] [--since 7d] [--json]
@@ -86,6 +91,7 @@ python sg_db.py approve   ID [--note "…"]
 python sg_db.py reject    ID --note "…"
 python sg_db.py cancel    ID
 python sg_db.py approvals on|off --reason "…"
+python sg_db.py approval-expiry [DAYS | off] --reason "…"   # how long an approval lasts; no limit by default
 python sg_db.py mode      [show|surveillance|enforce] (--account ID | --all) --reason "…" [--anyway]
 python sg_db.py check     --regions R [--ou-id OU | --org | --accounts IDS] [--assets] [--sample N]
 python sg_db.py assets    --region R [--account ID] [--json]
@@ -118,6 +124,10 @@ Exit codes: `reconcile` 1 when AWS changed outside the tool or the database has 
 `exec` 1 when a change failed; `reconcile` across accounts 2 when an account could not be read;
 `approve`, `reject` and `cancel` exit with an error when the rule (a different person, a note) is not met;
 `check` 1 when a call would be refused and 2 when an account could not be reached.
+
+When an add fails part way through `apply` (throttling, a rule AWS rejects), the rest of that group's
+removes are not tried, so no further rule in that group is taken away once one of its adds has failed;
+they are listed as failed and run on the next `apply`. The group's other adds, and other groups, still go ahead.
 
 `sg_tightener apply`/`revert`, `sg_compact apply`/`revert` and `sg_extend` record every change in the
 database. `apply` refuses while AWS has changes not yet reviewed (`reconcile`) or the database has
@@ -159,8 +169,9 @@ Read accepted flows and write the observed source addresses.
 | `--region` | required | AWS region |
 | `--days` | `90` | How far back to read |
 | `--log-group` | | CloudWatch Logs group with VPC flow logs |
-| `--s3-bucket` | | S3 bucket with VPC flow logs |
-| `--s3-prefix` | | Prefix inside the bucket, e.g. `AWSLogs/123456789012/vpcflowlogs` |
+| `--s3-bucket` | | S3 bucket with VPC flow logs, as text (gzip or not). An object in the window that is not text fails the read once every object has been tried. A Parquet object fails it at once: only the console and `sg_review` read those, when the flow log uses Hive-compatible partitions and Athena is set up for its bucket and prefix ([flow-logs-s3.md](flow-logs-s3.md)). A flow log that delivers Parquet does not count as coverage, so `plan` leaves alone the groups no text flow log covers |
+| `--s3-prefix` | | Prefix inside the bucket, e.g. `AWSLogs/123456789012/vpcflowlogs`. Every object whose key starts with it and that was written in the window is read, so it must match flow-log text only |
+| `--allow-unreadable` | `0` | With `--s3-bucket`: go on when up to this many objects in the window cannot be read (access refused, a damaged gzip, bytes that are not text), where the default stops the read. Their keys are written to `unread_objects` in `approved.json`; `plan` copies them into the plan, `plan` and `apply` warn, and `sg_db.py propose` adds their number to the request's reason. A source seen only in an unread object looks unused, so its rule can be narrowed away: use it for an object that will never be readable, not to get past an access problem, and take it out of a scheduled run once that object has left the window. A Parquet object that is read always stops the read |
 | `--out` | `approved.json` | Output file |
 
 Fails if the flow-log configuration cannot support the analysis, or if no
@@ -177,6 +188,7 @@ Build replacement rules. Reads AWS, writes nothing to it.
 | `--max-rules` | `60` | Rules allowed per security group. When the observed sources do not fit, blocks are merged to grant the fewest unused addresses |
 | `--tolerance` | `0.30` | Fraction of unused addresses allowed inside a replacement block. Also the finest result: spare rules never split a block below it |
 | `--prefix-threshold` | `24` | Only rules wider than this prefix are eligible |
+| `--min-prefix` | `32` | Narrowest IPv4 replacement to write, 1 to 32. `24` grants each source's `/24` rather than its `/32`, for clients whose addresses change (pods, autoscaled instances, VPN clients). Never past the rule replaced, and still within `--max-rules`; a rule it would give back whole is left as it is. Keep it at or narrower than `--prefix-threshold`, or use it on every later run: a wider replacement is eligible again and a plan without the floor narrows it. The default is no floor. IPv6 is never floored (it is kept by `/64` already). It shares the group's rule budget with IPv4, though, so on a tight `--max-rules` a floor can leave IPv6 fewer rules and so wider blocks; and an IPv6 rule that is its own replacement is likewise left as it is |
 | `--out` | `plan.json` | Output file |
 
 IPv6 rules wider than a `/64` are planned too when they are unique local (`fc00::/7`) or inside one of
@@ -199,8 +211,10 @@ it was written, and `revert` a manifest edited after `apply` wrote it, unless
 are used with a warning.
 
 The region is read from the plan; `AWS_REGION` is ignored for plans that record one.
-The manifest is rewritten after every successful AWS call, so it always lists
-exactly what was changed.
+The manifest is rewritten before every AWS call, so it lists every change that
+was made, also when `apply` fails or is killed right after one. Its last call
+may not have happened; `revert` allows for that: a rule it finds already put
+back, or already gone, is logged as a warning and is not a failure.
 Writes `manifest-<YYYYMMDDTHHMMSSZ>.json` in the current directory.
 
 ### `revert`
@@ -223,7 +237,7 @@ Region is read from the manifest.
 | `--hours` | `24` | Window of `REJECT` flows to read, in hours (minimum 1) |
 | `--approved` | `approved.json` | File to record refused flows in, for the next plan |
 | `--manifest` | | The manifest `apply` wrote: flows its revoked rules would have admitted are marked as caused by the tightening |
-| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source |
+| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source (S3 as text only, see `analyse`) |
 | `--apply` | off | Kept for compatibility; the commands to restore access are always printed |
 
 Needs `${dstaddr}` and `${dstport}` in the log format. Exit codes: `0` nothing
@@ -237,7 +251,7 @@ refused, or refused and recorded; `1` refused and not recorded.
 |---|---|---|
 | `--region` | required | AWS region |
 | `--groups` | discover | Comma-separated `sg-…` ids. Omit to derive them from the rejected flows' destination interfaces |
-| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source |
+| `--log-group` / `--s3-bucket` / `--s3-prefix` | | Flow-log source (S3 as text only, see `analyse`) |
 | `--hours` | `24` | Window of `REJECT` flows to read |
 | `--tolerance` | `0.30` | Fraction of unused addresses allowed inside a grouping block (same meaning and fitting as `plan`) |
 | `--ports` | all | Destination ports or ranges to act on, e.g. `443,5432,8000-8100` |
@@ -306,11 +320,12 @@ Also reported:
   interfaces still use (CIS AWS Foundations 5.4);
 - `SG (cross-account reference)` (MEDIUM): a rule that trusts another
   account's security group;
-- on every `0.0.0.0/0` and `::/0` finding, a `note` saying whether it is
-  reachable from the internet today: how many interfaces have a public address
-  in a subnet routed to an internet gateway. Reachability is read with
-  `ec2:DescribeNetworkInterfaces` and `ec2:DescribeRouteTables`; without them
-  the note is missing and the error is optional.
+- on every `0.0.0.0/0` and `::/0` finding (and public IPv4 `/16` or wider), a
+  `note` saying whether it is reachable from the internet today: how many
+  interfaces have a public address in a subnet routed to an internet gateway.
+  Reachability is read with `ec2:DescribeNetworkInterfaces` and
+  `ec2:DescribeRouteTables`; without them the note is missing and the error is
+  optional.
 
 ---
 
@@ -339,7 +354,7 @@ python sg_viz.py overlay --data viz-data.json --plan plan.json
 |---|---|---|
 | `--days` / `--hours` | 7 days | Window, ending now |
 | `--bucket` | 1h up to 7 days, 6h up to 31, then 1 day | Seconds per timeline bucket |
-| `--log-group` / `--s3-bucket` `--s3-prefix` | | Where the flow logs are |
+| `--log-group` / `--s3-bucket` `--s3-prefix` | | Where the flow logs are (S3 as text only, see `analyse`) |
 | `--plan` | | Mark every observed accepted connection the plan would stop (`plan_impact: blocked`) |
 
 Large windows are split under the Logs Insights 10,000-row limit, as in `analyse`.

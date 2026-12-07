@@ -154,10 +154,15 @@ def test_destination_with_no_known_interface_is_kept_per_rule(estate, caplog):
         Talker(["10.30.0.5"], "10.4.7.99", 5432),   # no interface has 10.4.7.99
     ]), start, end)
     add_cloudwatch_flow_log(estate, RECOMMENDED_FIELDS, records)
+    approved = _analyse()
     with caplog.at_level("WARNING", logger="sg_tightener"):
-        plan = _plan(_analyse())
-    assert plan["unattributed_destinations"] == ["10.4.7.99"]
-    assert "match no network interface" in caplog.text
+        plan = _plan(approved)
+    assert plan["unattributed_destinations"] == ["10.4.7.99"] and plan["logged_by_missing_interface"] == []
+    assert "match no network interface" in caplog.text and "are held by an interface in" not in caplog.text
+    reused = {**approved, "flows": approved["flows"] + [{**approved["flows"][0], "dst": "10.4.1.20", "interface": "eni-0deleted"}]}
+    with caplog.at_level("WARNING", logger="sg_tightener"):
+        assert sg_tightener.plan_from_approved(reused, REGION)["logged_by_missing_interface"] == ["10.4.1.20"]
+    assert "1 of those destination(s) are held by an interface in %s now" % REGION in caplog.text
     assert _reaches(_granted(plan, estate.groups["db"]), "10.30.0.5", 5432)
     # Still port matched: the API's 443 and 9100 rules never admitted 5432.
     api = next(g for g in plan["groups"] if g["group_id"] == estate.groups["api"])
@@ -198,10 +203,9 @@ def test_apply_refuses_a_plan_when_rules_changed_since(estate, observed):
     assert estate.snapshot() == before
 
 
-def test_failure_mid_apply_records_only_what_was_done_and_reverts_cleanly(estate, observed):
-    """Regression: the manifest recorded the whole group as done even when
-    the authorise after a successful revoke failed, so revert then tried to
-    remove rules that were never added."""
+def test_failure_mid_apply_lists_the_failed_call_too_and_reverts_cleanly(estate, observed):
+    """The authorise that failed stays listed (an error does not prove nothing was added), and revert skips
+    the rules it finds were never added."""
     before = estate.snapshot()
     plan = _plan(_analyse())
     assert len(plan["groups"]) == 2
@@ -233,8 +237,309 @@ def test_failure_mid_apply_records_only_what_was_done_and_reverts_cleanly(estate
     assert manifest["complete"] is False
     first, second = manifest["groups"]
     assert first["revoked"] and first["authorised"]
-    assert second["revoked"] and second["authorised"] == []  # revoke done, authorise failed
+    assert second["revoked"] and second["authorised"]  # revoke done; the authorise that failed is listed too
 
+    sg_tightener.revert_from_manifest("manifest.json")
+    assert estate.snapshot() == before
+
+
+def _aws_error(code, operation, status=400):
+    return sg_tightener.botocore.exceptions.ClientError(
+        {"Error": {"Code": code, "Message": "made up"}, "ResponseMetadata": {"HTTPStatusCode": status}}, operation)
+
+
+class Faulty:
+    """The EC2 client, with ``fault(self, name, kw)`` asked before each call (it raises, or returns) and
+    ``done`` holding the names of the writes that reached AWS."""
+
+    def __init__(self, inner, fault):
+        self.inner, self.fault, self.done = inner, fault, []
+
+    def __getattr__(self, name):
+        attr = getattr(self.inner, name)
+        if not callable(attr) or name.startswith("_"):
+            return attr
+
+        def call(*a, **kw):
+            self.fault(self, name, kw)
+            res = attr(*a, **kw)
+            if name in (REVOKE, AUTHORISE):
+                self.done.append(name)
+            return res
+
+        return call
+
+
+def _apply_with(fault, edit=lambda plan: None):
+    """apply_plan over a Faulty EC2 client: (the client, what apply raised)."""
+    plan = _plan(_analyse())
+    edit(plan)
+    real_client = sg_tightener._client
+    wrapped = Faulty(real_client("ec2", REGION), fault)
+    with mock.patch.object(sg_tightener, "_client", lambda s, r=None: wrapped if s == "ec2" else real_client(s, r)):
+        with pytest.raises(BaseException) as raised:
+            sg_tightener.apply_plan(plan, REGION, manifest_path="manifest.json")
+    return wrapped, raised.value
+
+
+def _describe_fails_after(writes, exc):
+    def fault(ec2, name, kw):
+        if name == "describe_security_groups" and ec2.done == writes:
+            raise exc
+    return fault
+
+
+def _answer_lost_after(writes, exc):
+    """The last of ``writes`` reaches AWS and takes effect, but the caller gets ``exc`` in place of the answer."""
+    def fault(ec2, name, kw):
+        if name == writes[-1] and ec2.done == writes[:-1]:
+            getattr(ec2.inner, name)(**kw)
+            ec2.done.append(name)
+            raise exc
+    return fault
+
+
+def _never_arrives(write, exc):
+    def fault(ec2, name, kw):
+        if name == write:
+            raise exc
+    return fault
+
+
+REVOKE, AUTHORISE = "revoke_security_group_ingress", "authorize_security_group_ingress"
+LOST = sg_tightener.botocore.exceptions.EndpointConnectionError(endpoint_url="https://ec2.made-up.example")
+
+
+@pytest.mark.parametrize("fault", [
+    _describe_fails_after([REVOKE], _aws_error("RequestLimitExceeded", "DescribeSecurityGroups", 503)),
+    _describe_fails_after([REVOKE], LOST),
+    _describe_fails_after([REVOKE], KeyboardInterrupt()),
+    _answer_lost_after([REVOKE], _aws_error("InternalError", "RevokeSecurityGroupIngress", 500)),
+    _answer_lost_after([REVOKE], LOST),
+    _describe_fails_after([REVOKE, AUTHORISE], _aws_error("RequestLimitExceeded", "DescribeSecurityGroups", 503)),
+    _describe_fails_after([REVOKE, AUTHORISE], _aws_error("UnauthorizedOperation", "DescribeSecurityGroups", 403)),
+    _answer_lost_after([REVOKE, AUTHORISE], _aws_error("InternalError", "AuthorizeSecurityGroupIngress", 500)),
+    _answer_lost_after([REVOKE, AUTHORISE], LOST),
+    # the first try arrived and its answer was lost; botocore sent it again and AWS said "already there"
+    _answer_lost_after([REVOKE, AUTHORISE], _aws_error("InvalidPermission.Duplicate", "AuthorizeSecurityGroupIngress")),
+], ids=["revoke-then-describe-throttled", "revoke-then-describe-unreachable", "revoke-then-ctrl-c",
+        "revoke-answer-server-error", "revoke-answer-lost", "authorise-then-describe-throttled",
+        "authorise-then-describe-refused", "authorise-answer-server-error", "authorise-answer-lost",
+        "authorise-arrived-then-retried"])  # fmt: skip
+def test_a_failure_right_after_a_change_took_effect_is_in_the_manifest_and_revert_undoes_it(estate, observed, fault):
+    before = estate.snapshot()
+    ec2, exc = _apply_with(fault)
+    assert isinstance(exc, KeyboardInterrupt) or (isinstance(exc, SystemExit) and "HALTED" in str(exc))
+    assert ec2.done in ([REVOKE], [REVOKE, AUTHORISE]) and estate.snapshot() != before
+    manifest = json.load(open("manifest.json"))
+    assert manifest["complete"] is False and len(manifest["groups"]) == 1
+    assert manifest["groups"][0]["revoked"] and bool(manifest["groups"][0]["authorised"]) == (AUTHORISE in ec2.done)
+    sg_tightener.revert_from_manifest("manifest.json")
+    assert estate.snapshot() == before
+
+
+def test_a_database_failure_right_after_a_revoke_is_in_the_manifest_and_revert_undoes_it(estate, observed):
+    import sg_db
+
+    before = estate.snapshot()
+    real = sg_db.Store.synced
+
+    def synced(self, account, region, gid, live, actor, tool, *a, **k):
+        if tool == "sg_tightener apply":
+            raise RuntimeError("server closed the connection unexpectedly")
+        return real(self, account, region, gid, live, actor, tool, *a, **k)
+
+    with mock.patch.object(sg_db.Store, "synced", synced):
+        ec2, exc = _apply_with(lambda *a: None)
+    assert isinstance(exc, SystemExit) and "HALTED" in str(exc) and "RuntimeError: server closed the connection" in str(exc)
+    assert "Revert: sg_tightener.py revert --manifest manifest.json" in str(exc)
+    assert ec2.done == [REVOKE] and estate.snapshot() != before
+    assert json.load(open("manifest.json"))["groups"][0]["revoked"]
+    sg_tightener.revert_from_manifest("manifest.json")
+    assert estate.snapshot() == before
+
+
+@pytest.mark.parametrize("fault, done", [
+    (_never_arrives(REVOKE, _aws_error("InternalError", "RevokeSecurityGroupIngress", 500)), []),
+    (_never_arrives(AUTHORISE, LOST), [REVOKE]),
+], ids=["revoke-never-arrived", "authorise-never-arrived"])  # fmt: skip
+def test_revert_skips_a_listed_change_that_never_took_effect(estate, observed, fault, done):
+    """A call whose outcome is not known stays in the manifest. When it turns out not to have happened, revert
+    finds the rule already as it wants it: that is not a failure, and the rest is still undone."""
+    before = estate.snapshot()
+    ec2, _ = _apply_with(fault)
+    assert ec2.done == done
+    listed = json.load(open("manifest.json"))["groups"][0]
+    assert listed["revoked"] and bool(listed["authorised"]) == (done == [REVOKE])
+    sg_tightener.revert_from_manifest("manifest.json")  # no SystemExit: nothing failed
+    assert estate.snapshot() == before
+
+
+def test_a_group_that_only_gains_rules_is_in_the_manifest_before_the_call_too(estate, observed):
+    before = estate.snapshot()
+
+    def only_add(plan):
+        for g in plan["groups"]:
+            g["revoke"], g["restore"] = [], []
+
+    ec2, exc = _apply_with(_describe_fails_after([AUTHORISE], _aws_error("RequestLimitExceeded", "DescribeSecurityGroups", 503)), only_add)
+    assert "HALTED" in str(exc) and ec2.done == [AUTHORISE] and estate.snapshot() != before
+    listed = json.load(open("manifest.json"))["groups"]
+    assert len(listed) == 1 and listed[0]["authorised"] and not listed[0]["revoked"]
+    sg_tightener.revert_from_manifest("manifest.json")
+    assert estate.snapshot() == before
+
+
+def _books(estate):
+    """The inbound rules the database wants and holds for each group, and what it would still change."""
+    import sg_db
+
+    st = sg_db.Store()
+    try:
+        account = sg_db.account_of()[0]
+        return ({g: tuple({r for r in st.rules(account, REGION, g, state) if r[0] == "in"} for state in ("desired", "synced"))
+                 for g in estate.groups.values()}, st.pending(account, REGION))  # fmt: skip
+    finally:
+        st.close()
+
+
+def test_a_second_revert_that_finds_everything_restored_puts_the_database_right(estate, observed):
+    """The first revert restores a group in AWS but fails before recording it. The second finds every rule
+    already as wanted and makes no call: it must still leave the database wanting what AWS holds, or the next
+    sg_db apply would take the restored rules away again."""
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    real_client = sg_tightener._client
+    wrapped = Faulty(real_client("ec2", REGION),
+                     _describe_fails_after([REVOKE, AUTHORISE], _aws_error("RequestLimitExceeded", "DescribeSecurityGroups", 503)))
+    with mock.patch.object(sg_tightener, "_client", lambda s, r=None: wrapped if s == "ec2" else real_client(s, r)):
+        with pytest.raises(SystemExit, match="failed call"):
+            sg_tightener.revert_from_manifest("manifest.json")
+    assert estate.snapshot() == before  # AWS is restored
+    books, _ = _books(estate)
+    assert [g for g, (desired, _) in books.items() if not desired]  # ... and the database is behind: it wants none of them
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert pending == [] and all(desired and desired == synced for desired, synced in books.values())
+    import sg_db
+
+    st = sg_db.Store()
+    try:  # only the group that was behind is put right: the other was right and gets no entry in the audit trail
+        assert st.db.execute("SELECT count(*) FROM audit WHERE action = 'desired-changed' AND origin = "
+                             "'sg_tightener revert'").fetchone()[0] == 1
+    finally:
+        st.close()
+    assert estate.snapshot() == before
+
+
+def test_a_revert_that_finds_aws_restored_and_nothing_recorded_puts_the_database_right(estate, observed):
+    """A revert that restored every rule and recorded none of it (it was stopped). The next finds nothing to
+    do in AWS: it must stop the database wanting the tightened rules, and have it want the restored ones."""
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    with open("manifest.json", encoding="utf-8") as fh:
+        for grp in json.load(fh)["groups"]:
+            for call, key in ((estate.ec2.revoke_security_group_ingress, "authorised"),
+                              (estate.ec2.authorize_security_group_ingress, "revoked")):
+                if grp.get(key):
+                    call(GroupId=grp["group_id"], IpPermissions=sg_tightener._clean_permissions(grp[key]))
+    assert estate.snapshot() == before
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert pending == [] and all(desired and desired == synced for desired, synced in books.values())
+    assert estate.snapshot() == before
+
+
+def test_revert_leaves_an_outside_change_and_a_change_not_applied_yet_waiting(estate, observed):
+    """Revert goes ahead whatever is waiting. It undoes the manifest's rules, in AWS and in what the database
+    wants, and nothing else: taking the whole group as wanted would accept the outside rule unseen and drop the
+    change not applied yet."""
+    import sg_db
+
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    db = estate.groups["db"]
+    assert sg_db.main(["add", "--region", REGION, "--group", db, "--proto", "tcp", "--port", "5432",
+                       "--source", "10.99.0.0/24", "--reason", "new app subnet"]) == 0
+    world = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    estate.ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[world])  # someone in the console
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert sorted((g, op, r[2], r[4]) for g, op, r, _ in pending) == [
+        (db, "add", 5432, "10.99.0.0/24"), (db, "remove", 22, "0.0.0.0/0")]
+    st = sg_db.Store()
+    try:
+        assert [r["status"] for r in st.requests()] == ["approved"]
+        assert "adopted" not in {e["action"] for e in st.log(limit=1000)}
+    finally:
+        st.close()
+    estate.ec2.revoke_security_group_ingress(GroupId=db, IpPermissions=[world])
+    assert estate.snapshot() == before  # the manifest's rules are back
+
+
+def test_revert_goes_on_to_the_other_groups_when_the_database_fails_on_one(estate, observed):
+    import sg_db
+
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    real, calls = sg_db.Store.synced, []
+
+    def synced(self, account, region, gid, *a, **k):
+        calls.append(gid)
+        if len(set(calls)) == 1:  # every record of the first group revert comes to
+            raise RuntimeError("server closed the connection unexpectedly")
+        return real(self, account, region, gid, *a, **k)
+
+    with mock.patch.object(sg_db.Store, "synced", synced):
+        with pytest.raises(SystemExit, match="failed call"):
+            sg_tightener.revert_from_manifest("manifest.json")
+    assert len(set(calls)) == 2 and estate.snapshot() == before  # both groups are back in AWS
+
+
+def test_revert_restores_the_rest_when_one_rule_is_already_back_and_one_already_gone(estate, observed):
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    api = next(g for g in json.load(open("manifest.json"))["groups"] if g["group_id"] == estate.groups["api"])
+    back, gone = api["revoked"][0], api["authorised"][0]
+    assert sum(len(p["IpRanges"]) for p in api["revoked"]) > 1 and sum(len(p["IpRanges"]) for p in api["authorised"]) > 1
+    # someone put one old rule back by hand and took one new rule away: each call in revert now meets one rule
+    # that is already as wanted
+    estate.ec2.authorize_security_group_ingress(GroupId=api["group_id"], IpPermissions=[{**back, "IpRanges": back["IpRanges"][:1]}])
+    estate.ec2.revoke_security_group_ingress(GroupId=api["group_id"], IpPermissions=[{**gone, "IpRanges": gone["IpRanges"][:1]}])
+    sg_tightener.revert_from_manifest("manifest.json")
+    assert estate.snapshot() == before
+
+
+@pytest.mark.parametrize("why", [_aws_error("UnauthorizedOperation", "AuthorizeSecurityGroupIngress", 403), LOST],
+                         ids=["refused", "unreachable"])
+def test_revert_still_reports_a_rule_it_could_not_put_back_when_another_was_already_there(estate, observed, why, caplog):
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    api = next(g for g in json.load(open("manifest.json"))["groups"] if g["group_id"] == estate.groups["api"])
+    first, last = api["revoked"][0], api["revoked"][-1]
+    assert len(first["IpRanges"]) > 1 and last is not first
+    by_hand, refused = ({**first, "IpRanges": [r]} for r in first["IpRanges"][:2])
+    estate.ec2.authorize_security_group_ingress(GroupId=api["group_id"], IpPermissions=[by_hand])
+
+    def fault(ec2, name, kw):  # the second rule is refused when it is sent on its own
+        if name == AUTHORISE and kw["IpPermissions"] == [refused]:
+            raise why
+
+    real_client = sg_tightener._client
+    wrapped = Faulty(real_client("ec2", REGION), fault)
+    with mock.patch.object(sg_tightener, "_client", lambda s, r=None: wrapped if s == "ec2" else real_client(s, r)):
+        with caplog.at_level("WARNING"), pytest.raises(SystemExit, match="1 failed call"):
+            sg_tightener.revert_from_manifest("manifest.json")
+    # the rule itself is named, in the form that can be pasted into an AWS call
+    assert f"this rule could not be settled on {api['group_id']}: {json.dumps(refused, sort_keys=True)}" in caplog.text
+    now = {(r[1], r[3]) for r in estate.snapshot()[api["group_id"]]}
+    assert (refused["FromPort"], refused["IpRanges"][0]["CidrIp"]) not in now
+    assert (last["FromPort"], last["IpRanges"][0]["CidrIp"]) in now  # the rule after the refused one was still put back
+
+
+def test_a_revoke_aws_refused_changes_nothing_and_neither_does_revert(estate, observed):
+    before = estate.snapshot()
+    _, exc = _apply_with(_never_arrives(REVOKE, _aws_error("UnauthorizedOperation", "RevokeSecurityGroupIngress", 403)))
+    assert isinstance(exc, SystemExit) and "HALTED" in str(exc) and estate.snapshot() == before
     sg_tightener.revert_from_manifest("manifest.json")
     assert estate.snapshot() == before
 

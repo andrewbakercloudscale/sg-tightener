@@ -85,6 +85,24 @@ def test_the_page_opens_without_a_token_and_other_sites_are_refused(console):
     assert headers["X-Frame-Options"] == "DENY"
 
 
+def test_a_profile_is_only_read_for_an_account_id_so_it_cannot_name_the_kept_sign_in(console):
+    import sg_store
+
+    sg_store.File(ipintel.DATA_DIR / "sso.json").write_text(json.dumps({"token": {"access": "made-up-token"}}))
+    p = console["port"]
+    for account in ("../sso", "%2e%2e%2fsso", "..%5Csso", f"{ACCOUNT}/../../sso", "sso"):
+        status, body, _ = _req(p, "GET", f"/api/profile?account={account}")
+        assert status == 400 and "12-digit" in body["error"] and "made-up-token" not in json.dumps(body), account
+    assert _req(p, "POST", "/api/profile", {"account": "../sso"})[0] == 400
+    assert _req(p, "GET", f"/api/profile?account={ACCOUNT}")[1] == {"account": ACCOUNT, "stale": True}
+
+
+def test_a_kept_plan_is_only_named_by_an_account_id():
+    with pytest.raises(KeyError):
+        sg_console._plan_file("../sso")
+    assert sg_console._plan_file(ACCOUNT).key.endswith(f"plans/{ACCOUNT}.json")
+
+
 def test_another_host_name_is_refused_so_dns_rebinding_cannot_reach_it(console):
     p = console["port"]
     assert _req(p, "GET", "/api/state", host=f"evil.example:{p}")[0] == 421
@@ -136,6 +154,26 @@ def test_propose_then_a_different_person_approves_through_the_api(console):
     acts = [e["action"] for e in log]
     assert {"request-proposed", "request-approved", "desired-changed"} <= set(acts)
     assert acts.index("request-approved") < acts.index("request-proposed"), "newest first"
+
+
+@pytest.mark.parametrize("rid", [0, "0"])  # the page sends a number; a string id is read the same way
+def test_request_zero_is_refused_by_every_endpoint_that_takes_a_request(console, rid):
+    p, t = console["port"], console["targets"]
+    change = {"group": GID, "op": "add", "rule": {"direction": "in", "proto": "tcp", "from": 8443, "to": 8443,
+                                                  "source": "10.1.0.0/24", "description": "admin"}}
+    real = _req(p, "POST", "/api/propose", {"account": ACCOUNT, "region": REGION, "reason": "admin port",
+                                            "changes": [change]})[1]["id"]  # fmt: skip
+    before = len(_req(p, "GET", "/api/audit")[1])
+    calls = [("/api/decide", {"action": "cancel"})]  # as alice, who proposed it
+    calls += [("/api/decide", {"action": "approve"}), ("/api/decide", {"action": "reject", "note": "no"}),
+              ("/api/block-apply", {}), ("/api/merge-apply", {}), ("/api/asset-apply", {})]  # fmt: skip
+    for path, body in calls:
+        status, err, _ = _req(p, "POST", path, {"id": rid, **body})
+        assert status == 409 and "no change request #0" in err["error"], (path, body, status, err)
+        t.actor = "arn:aws:sts::111122223333:assumed-role/Admin/bob"  # everything after the cancel as someone else
+    assert [(r["id"], r["status"]) for r in _req(p, "GET", "/api/requests")[1]] == [(real, "pending")]
+    assert _req(p, "GET", f"/api/drift?account={ACCOUNT}&region={REGION}")[1] == []
+    assert len(_req(p, "GET", "/api/audit")[1]) == before
 
 
 def test_bad_input_is_a_400_not_a_traceback(console):
@@ -237,6 +275,16 @@ def test_rejected_traffic_tab_has_new_ipv6_and_origin_filters():
     page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text()
     for needle in ('id="fNew"', 'id="fWhere"', "r.new", "r.v6", "r.internal", "r.scan", "first seen"):
         assert needle in page, needle
+
+
+def test_an_asset_request_shows_flows_logged_by_an_interface_that_is_gone():
+    import pathlib
+
+    page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text(encoding="utf-8")
+    assert "(r.changes.logged_by_missing_interface || []).length ?" in page
+    assert "were logged by an interface that is gone" in page
+    assert "(r.changes.unread_objects || []).length ?" in page
+    assert "S3 flow-log object(s) that could not be read: a source seen only in them looks unused here</li>" in page
 
 
 def test_review_page_is_served_with_the_nonce_and_can_propose_its_plan(console):
@@ -404,6 +452,18 @@ def _demo_store(tmp_path):
     return sg_console.Console(str(tmp_path / "sg.db"), targets=FakeTargets("arn:aws:sts::111122223333:assumed-role/Admin/alice"))
 
 
+def test_tighten_and_the_narrowing_settings_have_their_own_post_routes(console, tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_review, "_prefs_file", lambda: tmp_path / "tighten.json")
+    monkeypatch.setattr(sg_review, "_prefs_seen", (None, {}))
+    p = console["port"]
+    # /api/tighten proposes the plan; it needs the flow logs read first (it used to answer as the settings did)
+    status, err, _ = _req(p, "POST", "/api/tighten", {"account": ACCOUNT, "region": REGION})
+    assert status == 409 and "flow logs" in err["error"]
+    status, got, _ = _req(p, "POST", "/api/tighten/prefs", {"max_rules": 120})
+    assert status == 200 and got["max_rules"] == 120
+    assert _req(p, "GET", "/api/tighten")[1]["max_rules"] == 120
+
+
 def test_the_plan_gives_each_rule_its_new_rule_and_what_it_takes_away(tmp_path):
     old = ipintel.DATA_DIR
     try:
@@ -562,6 +622,13 @@ def test_remediate_has_an_audit_of_every_rule_before_and_after_and_why():
     assert "function auditWhy" in page and "Download CSV" in page
 
 
+def test_the_page_saves_the_narrowing_settings_on_their_own_route():
+    import pathlib
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
+    save = page[page.index("async function savePrefs("):][:200]
+    assert 'api("/api/tighten/prefs", body)' in save
+
+
 def test_explain_buttons_look_like_buttons():
     """A quiet (borderless) Explain reads as a label, not a button."""
     import pathlib
@@ -593,7 +660,7 @@ def test_change_request_has_a_cancel_button_at_the_top_for_its_proposer():
     head = page[page.index("proposed by ${who(r.proposer)}"):]
     head = head[:head.index("<ul>${changes}</ul>")]
     assert 'data-dec="cancel|${r.id}"' in head and ">Cancel request</button>" in head
-    assert "Show all ${r.changes.length.toLocaleString()} changes" in page
+    assert "Show all ${r.changes.length.toLocaleString(LOC)} changes" in page
     assert 'confirmInline(b, `Press again to cancel #${id}`)' in page
 
 

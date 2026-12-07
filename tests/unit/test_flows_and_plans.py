@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import gzip
 import ipaddress
 import random
+import re
 
 import pytest
 
@@ -368,17 +370,58 @@ class TestPerGroupPlan:
 
     def test_unknown_destination_is_kept_on_every_admitting_rule_and_reported(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-api", _rule(443, "10.0.0.0/8"))]
-        plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.9.9.9", 5432)],
-                          interfaces=[_eni("10.4.1.20", "sg-db")])
-        assert plan["unattributed_destinations"] == ["10.9.9.9"]
+        enis = [_eni("10.4.1.20", "sg-db"), _eni("10.4.2.10", "sg-api")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.9.9.9", 5432)], interfaces=enis)
+        assert plan["unattributed_destinations"] == ["10.9.9.9"] and plan["logged_by_missing_interface"] == []
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
+        gone = build_plan(sgs, ["10.1.1.1"], flows=[_iflow("10.1.1.1", "10.9.9.9", 5432, "eni-gone")], interfaces=enis)
+        assert gone["logged_by_missing_interface"] == [], "no interface here holds 10.9.9.9: nothing was reused"
         assert _granted(plan, "sg-api") == set()  # port 5432 is not 443
+
+    def test_a_deleted_interface_whose_address_was_reused_keeps_its_groups_sources(self):
+        """The record names the interface that logged it. eni-old is gone and eni-new holds its address now:
+        the flow is no evidence for sg-new alone, and sg-old (still on a replacement) must keep the source."""
+        line = "2 111122223333 eni-old 10.1.1.1 10.4.1.20 40000 5432 6 3 180 1700000000 1700000060 ACCEPT OK"
+        (r,) = sg_tightener.flow_records([line], sg_tightener.DEFAULT_LOG_FORMAT_FIELDS)  # the reader analyse uses, so the key names are the real ones
+        flow = sg_tightener._flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
+        assert flow["interface"] == "eni-old"
+        sgs = [_group("sg-old", _rule(5432, "10.0.0.0/8")), _group("sg-new", _rule(5432, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-new", "vpc-a", "10.4.1.20", "sg-new"), _x_eni("eni-old2", "vpc-a", "10.4.1.99", "sg-old")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=[flow], interfaces=enis)
+        assert plan["unattributed_destinations"] == plan["logged_by_missing_interface"] == ["10.4.1.20"]
+        live = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-new"}], interfaces=enis)
+        assert live["logged_by_missing_interface"] == [] and "sg-old" not in {g["group_id"] for g in live["groups"] if g["authorise"]}
+        bare = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-bare"}],
+                          interfaces=[_x_eni("eni-bare", "vpc-a", "10.4.1.20")])
+        assert bare["unattributed_destinations"] == ["10.4.1.20"] and bare["logged_by_missing_interface"] == [], \
+            "an interface with no groups is there: its flow is unattributed, not logged by a missing one"
+        assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
+        dash = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "-"}], interfaces=enis)
+        assert dash["logged_by_missing_interface"] == dash["unattributed_destinations"] == [], \
+            "a dash is no interface id, not a deleted interface: the address decides, as it does with none"
+        assert "sg-old" not in {g["group_id"] for g in dash["groups"] if g["authorise"]}
+        twice = [*enis, _x_eni("eni-b", "vpc-b", "10.4.1.20", "sg-old")]  # the address in two VPCs, and no interface id
+        amb = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": None}], interfaces=twice)
+        assert amb["ambiguous_destinations"] == ["10.4.1.20"] and amb["logged_by_missing_interface"] == []
+        assert _granted(plan, "sg-new") == {(5432, "10.1.1.1/32")}, "kept per rule, as any unattributed source is"
+
+    def test_the_sending_sides_copy_from_a_deleted_sender_is_kept_everywhere_not_dropped(self):
+        """No flow-direction in the format: eni-client logged its own copy of a connection to the database and
+        has since been deleted. Nothing tells that record from a deleted receiver's, so it is kept per rule: the
+        plan is wider than the traffic, never narrower. Dropping it when the receiver also logged the
+        connection would lose a deleted receiver's evidence whenever the new holder got the same traffic."""
+        sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8")), _group("sg-other", _rule(5432, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-db", "vpc-a", "10.4.1.20", "sg-db"), _x_eni("eni-x", "vpc-a", "10.4.1.99", "sg-other")]
+        flows = [_iflow("10.1.1.1", "10.4.1.20", 5432, "eni-db"), _iflow("10.1.1.1", "10.4.1.20", 5432, "eni-client")]
+        plan = build_plan(sgs, ["10.1.1.1"], flows=flows, interfaces=enis)
+        assert plan["unattributed_destinations"] == ["10.4.1.20"] and plan["sender_side_records_ignored"] == 0
+        assert _granted(plan, "sg-db") == _granted(plan, "sg-other") == {(5432, "10.1.1.1/32")}
 
     def test_missing_destination_counts_as_unknown(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[{"src": "10.1.1.1", "dst": None,
                                                      "dstport": 5432, "protocol": "6"}],
-                          interfaces=[])
+                          interfaces=[_eni("10.4.1.20", "sg-db")])
         assert plan["unattributed_destinations"] == ["-"]
         assert _granted(plan, "sg-db") == {(5432, "10.1.1.1/32")}
 
@@ -510,6 +553,9 @@ class TestFlowLogCoverage:
     def test_unknown_coverage_skips_nothing(self):
         assert sg_tightener.groups_outside_flow_log_coverage([_vpc_group("sg", "vpc-2")], [], None) == {}
 
+    def test_coverage_known_to_be_nothing_skips_every_group(self):  # only Parquet flow logs matched
+        assert list(sg_tightener.groups_outside_flow_log_coverage([_vpc_group("sg", "vpc-2")], [], [])) == ["sg"]
+
     def test_skipped_groups_are_left_alone_and_listed(self):
         sgs = [_vpc_group("sg-in", "vpc-1"), _vpc_group("sg-out", "vpc-2")]
         plan = build_plan(sgs, ["10.1.1.1"], skip={"sg-out": "not logged"})
@@ -605,6 +651,23 @@ class TestSgExtendResolution:
         out = sg_extend.resolve_destination_groups(
             self.ENIS, [("10.0.3.20", None), ("10.0.3.21", "eni-node")])
         assert out == {("10.0.3.20", None): {"sg-pods"}, ("10.0.3.21", "eni-node"): {"sg-pods"}}
+
+    def test_a_reject_logged_by_a_deleted_interface_opens_nothing_on_the_address_new_holder(self, caplog):
+        import sg_extend
+        with caplog.at_level("WARNING", logger="sg_extend"):
+            assert sg_extend.resolve_destination_groups(
+                self.ENIS[2:], [("10.0.3.4", "eni-gone"), ("10.0.3.20", "eni-gone2")]) == {}
+        assert caplog.text.count("\n") == 1, "one line however many there are"
+        assert "2 destination(s) were logged by an interface that is not in this region now" in caplog.text
+        assert caplog.text.endswith("10.0.3.20 (eni-gone2), 10.0.3.4 (eni-gone)\n")
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="sg_extend"):
+            sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.0.3.4", f"eni-{n:02d}") for n in range(21)])
+        assert "21 destination(s)" in caplog.text and "(eni-19) ...\n" in caplog.text and "eni-20" not in caplog.text
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="sg_extend"):  # nobody holds the address: left out as before, no line
+            assert sg_extend.resolve_destination_groups(self.ENIS[2:], [("10.7.7.7", "eni-gone")]) == {}
+        assert caplog.text == ""
 
     def test_record_from_the_sending_interface_is_ignored(self):
         """Without flow-direction an egress reject is logged by the sender's
@@ -722,6 +785,19 @@ def _viz(flows, interfaces, groups):
 
 
 class TestSgVizResolution:
+    def test_a_flow_logged_by_a_deleted_interface_is_not_drawn_on_the_address_new_holder(self):
+        db = {"GroupId": "sg-db", "IpPermissions": [_rule(5432, "10.0.0.0/8")]}
+        data = _viz([_viz_flow("10.0.2.10", "10.0.1.20", 5432, iface="eni-gone")],
+                    [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
+        (conn,) = data["connections"]
+        assert conn["eni"] is None and conn["groups"] == [] and conn["allowed_by"] == []
+        (said,) = data["flow_log_check"]["warnings"]
+        assert said.startswith("1 destination address(es) have flows logged by an interface that is not in this region")
+        assert said.endswith(": 10.0.1.20")
+        nobody = _viz([_viz_flow("10.0.2.10", "10.0.9.9", 5432, iface="eni-gone")],
+                      [_viz_iface("eni-db", "10.0.1.20", ["sg-db"])], [db])
+        assert nobody["flow_log_check"]["warnings"] == [], "an address nobody holds was always shown this way"
+
     def test_security_group_reference_matches_a_source_that_is_never_a_destination(self):
         """Regression: only destination interfaces were indexed, so a rule
         referencing the client's group never matched in a real export."""
@@ -803,6 +879,13 @@ class TestSgDiagnose:
                                     _iflow("10.4.2.10", "10.9.9.9", 443, "eni-api")], self.SGS, self.ENIS)
         assert out["blocked"] == [] and out["unresolved"] == ["10.4.7.7"] and out["ignored"] == 2
 
+    def test_a_reject_logged_by_a_deleted_interface_is_not_blamed_on_the_address_new_holder(self):
+        """eni-db holds 10.4.1.20 now; the reject was logged by an interface since deleted. Blaming sg-db would
+        print a command, and record a flow, that opens the wrong group."""
+        import sg_diagnose
+        out = sg_diagnose.diagnose([_iflow("10.9.0.1", "10.4.1.20", 5432, "eni-gone")], self.SGS, self.ENIS)
+        assert out["blocked"] == [] and out["unresolved"] == ["10.4.1.20"]
+
     def test_extend_commands_cover_each_group_set_and_port(self):
         import sg_diagnose
         blocked = [{"groups": ["sg-db"], "dstport": 5432}, {"groups": ["sg-db"], "dstport": 5433},
@@ -827,6 +910,10 @@ class TestOrgReports:
         sgs = [{"IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
                                    "Ipv6Ranges": [{"CidrIpv6": "::/0"}]}]}]
         assert sg_transfer_audit._open_to_world_ports(sgs, {(22, 22)}) == [(22, 22)]
+        wide = lambda c: [{"IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                                              "IpRanges": [{"CidrIp": c}]}]}]
+        assert sg_transfer_audit._open_to_world_ports(wide("41.0.0.0/8"), {(22, 22)}) == [(22, 22)]
+        assert sg_transfer_audit._open_to_world_ports(wide("41.0.0.0/17"), {(22, 22)}) == []
 
     def test_failed_and_unscanned_accounts_are_listed_and_fail_the_gate(self):
         import sg_ou_report
@@ -859,3 +946,560 @@ class TestOrgReports:
 
         findings, errors = sg_transfer_audit._scan_region(Session(), "111", "a", "eu-west-1")
         assert findings == [] and errors and errors[0]["stage"] == "transfer"
+
+
+def test_unreadable_s3_objects_fail_the_read_and_name_the_first():
+    import datetime as dt
+    import io
+
+    import pytest
+
+    import sg_tightener
+
+    t = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+    objs = [{"Key": f"k{i}.log", "LastModified": t} for i in range(20)]
+
+    class S3:
+        def get_paginator(self, name):
+            return type("P", (), {"paginate": lambda self, **kw: [{"Contents": objs}]})()
+
+        def get_object(self, Bucket, Key):
+            if Key in ("k7.log", "k12.log"):
+                raise OSError("AccessDenied" if Key == "k7.log" else "SlowDown")
+            return {"Body": io.BytesIO(b"line\n")}
+
+    with pytest.raises(RuntimeError, match=r"2 of 20 .* s3://b/k7\.log \(AccessDenied\): refusing"):
+        list(sg_tightener.iter_s3_flow_log_lines(S3(), "b", "", t - dt.timedelta(hours=1), t + dt.timedelta(hours=1)))
+
+
+_FLOW_LINE = b"2 123456789012 eni-0a 198.51.100.7 10.0.0.5 40000 443 6 1 60 1 2 ACCEPT OK\n"
+
+
+class _OneBucket:
+    """S3 holding ``objects`` (key: body, or an exception to raise), all written at _S3_TIME."""
+
+    def __init__(self, objects: dict):
+        self.objects, self.asked = objects, []
+
+    def get_paginator(self, name):
+        page = {"Contents": [{"Key": k, "LastModified": _S3_TIME} for k in self.objects]}
+        return type("P", (), {"paginate": lambda self, **kw: [page]})()
+
+    def get_object(self, Bucket, Key):
+        import io
+
+        self.asked.append(Key)
+        if isinstance(self.objects[Key], Exception):
+            raise self.objects[Key]
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+
+_S3_TIME = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def _sources_in_s3(s3) -> list[str]:
+    """What the S3 reader makes of the bucket: the source addresses read from its objects."""
+    hour = dt.timedelta(hours=1)
+    ips: set = set()
+    for _obj, lines in sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour):
+        ips |= sg_tightener.ips_from_flow_log_lines(lines, DEFAULT_LOG_FORMAT_FIELDS)
+    return sorted(ips)
+
+
+def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
+    """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
+    raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""
+    import io
+    import json
+
+    recent = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    flow_log = {"FlowLogId": "fl-0one", "ResourceId": "vpc-1", "LogDestinationType": "s3",
+                "LogDestination": "arn:aws:s3:::b/p", "FlowLogStatus": "ACTIVE", "TrafficType": "ALL", **flow_log}  # fmt: skip
+    pages = {"describe_flow_logs": [{"FlowLogs": [flow_log]}],
+             "describe_security_groups": [{"SecurityGroups": [_vpc_group("sg-1", "vpc-1"), _vpc_group("sg-2", "vpc-2")]}],
+             "list_objects_v2": [{"Contents": [{"Key": k, "LastModified": recent} for k in objects]}]}  # fmt: skip
+
+    class Client:
+        def get_paginator(self, name):
+            found = pages.get(name, [{}])  # no interfaces, no endpoint services, no VPCs
+            return type("P", (), {"paginate": lambda self, **kw: found})()
+
+        def get_object(self, Bucket, Key):
+            if isinstance(objects[Key], Exception):
+                raise objects[Key]
+            return {"Body": io.BytesIO(objects[Key])}
+
+    monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: Client())
+    out = tmp_path / "approved.json"
+    sg_tightener.run_analyse(sg_tightener.AnalyseConfig(
+        region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="p", out_path=str(out), **cfg))
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(monkeypatch, tmp_path):
+    """The text read was written by no flow log found here, so analyse records that nothing is covered and plan
+    holds every group back. Before, the Parquet flow log's VPC counted as covered by text it never wrote."""
+    approved = _analyse_s3(monkeypatch, tmp_path, {"DestinationOptions": {"FileFormat": "parquet"}}, {"p/x.log": _FLOW_LINE})
+    assert approved["ips"] == ["198.51.100.7"] and approved["flow_log_check"]["resources"] == []
+    plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+    assert plan["groups"] == [] and sorted(g["group_id"] for g in plan["skipped_groups"]) == ["sg-1", "sg-2"]
+
+
+def _read_s3(s3, allow: int) -> tuple[list[str], list[str]]:
+    """The sources read from the bucket with ``allow`` objects allowed unread, and the keys left unread."""
+    hour, ips, unread = dt.timedelta(hours=1), set(), []
+    for _obj, lines in sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, allow, unread):
+        ips |= sg_tightener.ips_from_flow_log_lines(lines, DEFAULT_LOG_FORMAT_FIELDS)
+    return sorted(ips), unread
+
+
+def test_allow_unreadable_goes_on_without_up_to_that_many_objects_and_names_them(caplog):
+    s3 = _OneBucket({"a.log.gz": OSError("AccessDenied"), "x.log": _FLOW_LINE, "b.log": b"\x00" * 8})
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert _read_s3(s3, 2) == (["198.51.100.7"], ["a.log.gz", "b.log"])
+    assert "going on without 2 of 3 S3 flow-log objects (--allow-unreadable 2)" in caplog.text
+    assert _read_s3(s3, 3)[1] == ["a.log.gz", "b.log"]
+    hour = dt.timedelta(hours=1)  # a caller that keeps no record still reads
+    assert len(list(sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, 2))) == 1
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert _read_s3(_OneBucket({"x.log": _FLOW_LINE}), 2) == (["198.51.100.7"], [])
+    assert "going on without" not in caplog.text, "nothing was left unread"
+
+
+@pytest.mark.parametrize("allow, told", [
+    (1, r"\(--allow-unreadable 1 allows fewer\.\)$"),
+    (0, r"and no flow log with it\.$"),  # the flag was not given: it is not named
+], ids=["one-allowed", "none-allowed"])  # fmt: skip
+def test_more_unreadable_objects_than_allowed_still_fail_the_read(allow, told):
+    s3 = _OneBucket({"a.log.gz": OSError("AccessDenied"), "x.log": _FLOW_LINE, "b.log": b"\x00" * 8})
+    unread: list = []
+    hour = dt.timedelta(hours=1)
+    with pytest.raises(RuntimeError, match=rf"^2 of 3 .* s3://b/a\.log\.gz \(AccessDenied\): refusing.*{told}"):
+        list(sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, allow, unread))
+    assert unread == [], "a read that failed left nothing to record"
+
+
+def test_allow_unreadable_never_lets_a_parquet_object_pass():
+    s3 = _OneBucket({"x.log": _FLOW_LINE, "y.parquet": b"PAR1\x15\x04\x15\xc8\x01PAR1"})
+    with pytest.raises(RuntimeError, match=r"^s3://b/y\.parquet is a Parquet file"):
+        _read_s3(s3, 5)
+
+
+def test_objects_analyse_went_on_without_are_named_in_approved_json_and_in_the_plan(monkeypatch, tmp_path, caplog):
+    """Whoever plans from the file and whoever applies the plan see that evidence is missing, and which objects."""
+    objects = {"p/x.log": _FLOW_LINE, "p/bad.log.gz": OSError("AccessDenied")}
+    with pytest.raises(RuntimeError, match="1 of 2 S3 flow-log objects could not be read"):
+        _analyse_s3(monkeypatch, tmp_path, {}, objects)  # not asked for: the read stops, as before
+
+    approved = _analyse_s3(monkeypatch, tmp_path, {}, objects, allow_unreadable=1)
+    assert approved["ips"] == ["198.51.100.7"]
+    assert approved["unread_objects"] == ["p/bad.log.gz"]
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+    assert plan["unread_objects"] == ["p/bad.log.gz"]
+    assert "approved.json was built without 1 S3 flow-log object(s) that could not be read" in caplog.text
+    assert "The first: p/bad.log.gz" in caplog.text
+    old = {k: v for k, v in approved.items() if k != "flows"}  # planned per rule: the same record, the same warning
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert sg_tightener.plan_from_approved(old, "eu-west-1")["unread_objects"] == ["p/bad.log.gz"]
+    assert "approved.json was built without 1 S3 flow-log object(s)" in caplog.text
+
+    # a log format with no destination: analyse reads addresses only, through its other S3 read
+    short = _analyse_s3(monkeypatch, tmp_path, {"LogFormat": "${version} ${srcaddr} ${action}"},
+                        {"p/z.gz": OSError(), "p/x.log": b"2 198.51.100.7 ACCEPT\n", "p/bad.log.gz": OSError("AccessDenied")},
+                        allow_unreadable=2)  # fmt: skip
+    assert (short["ips"], short["unread_objects"]) == (["198.51.100.7"], ["p/bad.log.gz", "p/z.gz"]) and "flows" not in short
+
+    whole = _analyse_s3(monkeypatch, tmp_path, {}, {"p/x.log": _FLOW_LINE}, allow_unreadable=1)
+    assert "unread_objects" not in whole, "nothing was left unread, so the file is as it always was"
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert sg_tightener.plan_from_approved(whole, "eu-west-1")["unread_objects"] == []
+    assert "could not be read" not in caplog.text
+
+
+def test_analyse_takes_allow_unreadable_from_the_command_line_and_refuses_a_negative(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+    monkeypatch.setattr(sg_tightener, "run_analyse", seen.append)
+    base = ["analyse", "--region", "eu-west-1", "--s3-bucket", "b"]
+    for given in ([], ["--allow-unreadable", "3"], ["--allow-unreadable", "0"]):
+        assert sg_tightener.main(base + given) == 0
+    assert [cfg.allow_unreadable for cfg in seen] == [0, 3, 0]
+    for bad in ("-1", "many", "1.5", ""):
+        with pytest.raises(SystemExit):
+            sg_tightener.main([*base, "--allow-unreadable", bad])
+        assert "--allow-unreadable: must be a whole number, 0 or more" in capsys.readouterr().err
+    # a log group has no objects: the flag would be taken for something it is not
+    logs = ["analyse", "--region", "eu-west-1", "--log-group", "g", "--allow-unreadable"]
+    assert sg_tightener.main([*logs, "1"]) == 2 and sg_tightener.main([*logs, "0"]) == 0
+    assert sg_tightener.main([*logs, "1", "--s3-bucket", "b"]) == 2, "the log group is what gets read"
+    assert sg_tightener.main(["analyse", "--region", "eu-west-1", "--allow-unreadable", "1"]) == 2
+    assert [cfg.allow_unreadable for cfg in seen] == [0, 3, 0, 0], "and nothing was read where it was refused"
+
+
+def test_a_missing_login_is_one_line_and_no_traceback_from_the_command_line(monkeypatch, caplog):
+    from botocore.exceptions import NoCredentialsError
+
+    def not_logged_in(cfg):
+        raise NoCredentialsError()
+
+    monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+    monkeypatch.setattr(sg_tightener, "run_analyse", not_logged_in)
+    with caplog.at_level("ERROR", logger=sg_tightener.LOG.name):
+        assert sg_tightener.main(["analyse", "--region", "eu-west-1", "--s3-bucket", "b"]) == 1
+    assert "aws sso login" in caplog.text
+
+
+def test_apply_says_before_it_asks_that_the_plan_was_built_without_some_objects(monkeypatch, tmp_path, caplog):
+    import json
+
+    order = []
+    monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+    monkeypatch.setattr(sg_tightener, "check_integrity", lambda *a, **k: None)
+    monkeypatch.setattr(sg_tightener, "_confirm", lambda what: order.append("asked"))
+    monkeypatch.setattr(sg_tightener, "apply_plan", lambda *a, **k: order.append("applied"))
+    path = tmp_path / "plan.json"
+    for unread, said in ((["p/bad.log.gz", "p/worse.log.gz"], True), ([], False)):
+        path.write_text(json.dumps({"region": "eu-west-1", "groups": [], "unread_objects": unread}), encoding="utf-8")
+        caplog.clear()
+        orig = sg_tightener.warn_unread
+        monkeypatch.setattr(sg_tightener, "warn_unread", lambda *a: order.append("warned") or orig(*a))
+        with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+            assert sg_tightener.main(["apply", "--plan", str(path)]) == 0
+        monkeypatch.setattr(sg_tightener, "warn_unread", orig)
+        assert order[-3:] == ["warned", "asked", "applied"]
+        assert ("this plan was built without 2 S3 flow-log object(s)" in caplog.text) is said
+        assert ("The first: p/bad.log.gz. See" in caplog.text) is said
+
+
+def test_sg_compact_apply_gives_the_same_warning_for_a_plan_sg_tightener_made(monkeypatch, tmp_path, caplog):
+    import json
+
+    import sg_compact
+
+    order = []
+    monkeypatch.setattr(sg_compact, "check_integrity", lambda *a, **k: None)
+    monkeypatch.setattr(sg_compact, "_confirm", lambda what: order.append((what, caplog.text.count("built without 1 S3"))))
+    monkeypatch.setattr(sg_compact, "apply_plan", lambda *a, **k: order.append("applied"))
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({"region": "eu-west-1", "groups": [], "unread_objects": ["p/bad.log.gz"]}), encoding="utf-8")
+    with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+        assert sg_compact.main(["apply", "--plan", str(path)]) == 0
+    assert order == [("apply this compaction plan", 1), "applied"], "warned once, before it asked"
+
+
+@pytest.mark.parametrize("key, pack", [
+    ("x.log", bytes),
+    ("x.log.gz", gzip.compress),
+    ("x.log", gzip.compress),  # gzip is told by its first bytes, not only by the key
+    ("x.log.gz", lambda b: gzip.compress(b[:40]) + gzip.compress(b[40:])),  # several gzip members
+    ("x.log", lambda b: b + b"x PAR1 x\nPAR1"),  # Parquet is told by its first bytes, nothing else
+], ids=["plain", "gzip", "gzip-without-gz-key", "gzip-members", "text-holding-the-parquet-mark"])  # fmt: skip
+def test_s3_flow_log_text_is_read_plain_or_gzipped_whatever_its_key_ends_in(key, pack):
+    assert _sources_in_s3(_OneBucket({key: pack(_FLOW_LINE)})) == ["198.51.100.7"]
+
+
+def test_an_empty_s3_object_holds_no_flows_and_is_no_error():
+    assert _sources_in_s3(_OneBucket({"AWSLogs/": b"", "e.log.gz": b"", "x.log": _FLOW_LINE})) == ["198.51.100.7"]
+
+
+@pytest.mark.parametrize("key, body, why", [
+    ("x.log", b"\x89PNG\r\n\x1a\n\xff\xfe" + _FLOW_LINE, "utf-8"),
+    ("x.log", _FLOW_LINE + b"caf\xe9\n", "utf-8"),  # a byte that is not UTF-8 is an error, not dropped
+    ("x.log.gz", gzip.compress(_FLOW_LINE)[:-12], "end-of-stream marker"),  # cut short
+    ("x.log.gz", _FLOW_LINE, "[Nn]ot a gzipped file"),  # AWS names text flow logs .log.gz: one not gzip is damaged
+    ("x.log.gz", b"\x00" * 64, "[Nn]ot a gzipped file"),
+    ("x.log", b"\x00" * 64, "NUL bytes"),  # zero-filled: every byte is valid UTF-8
+    ("x.log", _FLOW_LINE.decode().encode("utf-16-le"), "NUL bytes"),
+    ("x.log", OSError(), "OSError"),  # an error with no text is named by its kind
+], ids=["binary", "one-bad-byte", "gzip-cut-short", "text-under-gz-key", "zeros-under-gz-key", "zeros", "utf-16",
+        "error-without-text"])  # fmt: skip
+def test_an_s3_object_that_is_not_flow_log_text_fails_the_read_and_is_not_read_as_no_traffic(key, body, why):
+    s3 = _OneBucket({key: body, "later.log": OSError("a later object's reason")})
+    told = rf"2 of 2 .* s3://b/{re.escape(key)} \(.*{why}.*\): refusing.*removes the traffic.*and no flow log with it"
+    with pytest.raises(RuntimeError, match=told):
+        _sources_in_s3(s3)
+    assert s3.asked == [key, "later.log"], "every object is tried, to count what is missing"
+
+
+@pytest.mark.parametrize("key, body", [
+    ("x.log.parquet", b"PAR1\x15\x04\x15\xc8\x01" + _FLOW_LINE + b"PAR1"),
+    ("x.log", b"PAR1 every byte of it plain ASCII PAR1"),  # told by its first bytes: it would pass as text
+    ("x.log.gz", gzip.compress(b"PAR1\x15\x04\x15\xc8\x01PAR1")),
+    ("x.parquet", b"PAR1\x15\x04\x15\xc8\x00\x00"),  # cut short, so no mark at its end, and NUL bytes as Parquet has
+], ids=["parquet", "ascii-under-a-text-key", "gzipped", "cut-short"])  # fmt: skip
+def test_a_parquet_s3_object_stops_the_read_at_once_and_is_not_read_as_no_traffic(key, body):
+    s3 = _OneBucket({"first.log": _FLOW_LINE, key: body, "later.log": _FLOW_LINE})
+    told = rf"^s3://b/{re.escape(key)} is a Parquet file.*only by the console or sg_review, when.*Hive.*Athena.*flow-logs-s3\.md.*leaves out the traffic it logged"
+    with pytest.raises(RuntimeError, match=told):
+        _sources_in_s3(s3)
+    assert s3.asked == ["first.log", key], "nothing after it is downloaded"
+
+
+class TestGroupsOnNoInterface:
+    """A group no interface carries can receive no traffic, so the flow log says nothing about its rules: it is
+    held back as the console holds it back, not emptied."""
+
+    SGS = [_group("sg-on", _rule(443, "10.0.0.0/8")), _group("sg-off", _rule(443, "10.0.0.0/8"))]
+    ENIS = [_eni("10.9.9.9", "sg-on")]
+    FLOWS = [_flow("10.1.2.3", "10.9.9.9", 443)]
+
+    def test_it_is_skipped_with_the_reason_and_the_attached_group_is_planned(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS)
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert _granted(plan, "sg-on") == {(443, "10.1.2.3/32")}
+        assert plan["skipped_groups"] == [{"group_id": "sg-off", "group_name": "sg-off",
+                                           "reason": sg_tightener.NO_INTERFACE_REASON}]
+        assert plan["skipped_groups"][0]["reason"].startswith("on no network interface: no traffic can reach it")
+
+    def test_evidence_tied_to_no_interface_does_not_plan_it_either(self):
+        plan = build_plan(self.SGS, ["10.1.2.3", "10.7.7.7"], interfaces=self.ENIS,
+                          flows=[*self.FLOWS, _flow("10.7.7.7", "10.200.0.1", 443)])  # to an interface now gone
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert [g["group_id"] for g in plan["skipped_groups"]] == ["sg-off"]
+
+    def test_an_empty_interface_list_holds_every_group_back(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=[])
+        assert plan["groups"] == [] and [g["group_id"] for g in plan["skipped_groups"]] == ["sg-on", "sg-off"]
+
+    def test_without_interfaces_nothing_is_known_so_nothing_is_held_back(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"])
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on", "sg-off"] and plan["skipped_groups"] == []
+
+    def test_the_callers_reason_is_kept(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS, skip={"sg-off": "not logged"})
+        assert [g["reason"] for g in plan["skipped_groups"]] == ["not logged"]
+
+    def test_the_callers_skip_is_not_changed(self):
+        skip = {"sg-on": "not logged"}
+        build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS, skip=skip)
+        assert skip == {"sg-on": "not logged"}
+
+    def test_a_group_with_no_eligible_rule_is_not_listed(self):
+        sgs = [*self.SGS, _group("sg-tight", _rule(443, "10.1.2.0/24"))]
+        plan = build_plan(sgs, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS)
+        assert [g["group_id"] for g in plan["skipped_groups"]] == ["sg-off"]
+
+    @pytest.mark.parametrize("flows", [None, FLOWS], ids=["approved-v1", "approved-v2"])
+    def test_plan_from_approved_holds_it_back_for_either_approved_format(self, monkeypatch, flows):
+        monkeypatch.setattr(sg_tightener, "_list_security_groups", lambda region: self.SGS)
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda region: self.ENIS)
+        monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda region: ([], []))
+        monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda region: [])
+        approved = {"ips": ["10.1.2.3"], "flow_log_check": {"resources": ["vpc-1"]}}
+        if flows is not None:
+            approved["flows"] = flows
+        plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert [(g["group_id"], g["reason"]) for g in plan["skipped_groups"]] == [("sg-off", sg_tightener.NO_INTERFACE_REASON)]
+
+
+class TestMinPrefix:
+    """An optional floor on how narrow an IPv4 replacement may be: never past the rule it replaces."""
+
+    @staticmethod
+    def _plan(rule_cidr, ips, **kw):
+        return build_plan([_group("sg-1", _rule(443, rule_cidr))], ips, tolerance=0.0, **kw)
+
+    def test_three_sources_in_one_24_give_that_24(self):
+        ips = ["10.1.2.3", "10.1.2.77", "10.1.2.200"]
+        assert _granted(self._plan("10.0.0.0/8", ips, min_prefix=24), "sg-1") == {(443, "10.1.2.0/24")}
+        assert _granted(self._plan("10.0.0.0/8", ips), "sg-1") == {(443, f"{ip}/32") for ip in ips}
+
+    def test_sources_in_two_24s_give_two_24s_and_nothing_wider(self):
+        plan = self._plan("10.0.0.0/8", ["10.1.2.3", "10.1.9.4"], min_prefix=24)
+        assert _granted(plan, "sg-1") == {(443, "10.1.2.0/24"), (443, "10.1.9.0/24")}
+
+    def test_a_floor_wider_than_the_rule_gives_the_rule_which_is_left_as_it_is(self):
+        """The /24 is clipped to the /26 rule, and a rule replaced by itself is no change: it is in neither list."""
+        cover = sg_tightener._rule_cover(ipaddress.ip_network("10.1.2.64/26"), ["10.1.2.70"], 5, 0.0, 24)
+        assert [str(n) for n in cover.blocks(5)] == ["10.1.2.64/26"]
+        assert self._plan("10.1.2.64/26", ["10.1.2.70"], min_prefix=24, prefix_threshold=28)["groups"] == []
+        both = build_plan([_group("sg-1", _rule(443, "10.1.2.64/26"), _rule(22, "10.0.0.0/8"))], ["10.1.2.70"],
+                          tolerance=0.0, min_prefix=24, prefix_threshold=28)
+        (g,) = both["groups"]
+        assert [(p["FromPort"], [r["CidrIp"] for r in p["IpRanges"]]) for p in g["revoke"]] == [(22, ["10.0.0.0/8"])]
+        assert g["revoke"] == g["restore"] and _granted(both, "sg-1") == {(22, "10.1.2.0/24")}
+        assert [p["FromPort"] for p in g["authorise"]] == [22], "no empty entry for the port whose rule stays"
+
+    def test_the_floor_without_a_rule_to_stay_inside_widens_nothing(self):
+        xs = [int(ipaddress.ip_address("192.168.1.1"))]
+        assert sg_tightener._tolerance_blocks(xs, 0.0, min_prefix=12) == [(xs[0], 32, 1)]
+
+    @pytest.mark.parametrize("seed", range(40))
+    def test_any_floor_keeps_every_source_inside_the_rule_and_the_budget(self, seed):
+        rng = random.Random(seed)
+        rule = ipaddress.ip_network(rng.choice(["10.0.0.0/8", "10.1.0.0/16", "172.16.0.0/12", "192.168.0.0/20"]))
+        rules = [rule, *map(ipaddress.ip_network, ("10.1.2.0/23", "10.1.0.0/23"))]  # two neighbours, in or out of it
+        floor, budget = rng.randint(1, 31), rng.choice([3, 5, 60])
+        ips = [str(rule[rng.randrange(rule.num_addresses)]) for _ in range(rng.randint(1, 40))]
+        ips += rng.sample(["10.1.0.9", "10.1.1.9", "10.1.2.9", "10.1.3.9"], rng.randint(0, 4))
+        sg = _group("sg-1", *(_rule(443, str(r)) for r in rules))
+        plan = build_plan([sg], ips, tolerance=rng.choice([0.0, 0.3]), min_prefix=floor, max_rules=budget)
+        revoked = [ipaddress.ip_network(r["CidrIp"]) for g in plan["groups"] for p in g["revoke"] for r in p["IpRanges"]]
+        got = [ipaddress.ip_network(c) for _p, c in _granted(plan, "sg-1")] if plan["groups"] else []
+        stays = [n for n in rules if n not in revoked]
+        assert not set(got) & set(rules), "a rule is never written again, revoked or not"
+        assert all(any(n.subnet_of(r) for r in revoked) or
+                   list(ipaddress.collapse_addresses(r for r in revoked if r.subnet_of(n))) == [n] for n in got),             "nothing outside the rules it replaces"
+        assert all(n.prefixlen <= floor for n in got), "nothing narrower than the floor"
+        assert len(got) + len(stays) <= budget
+        for ip in ips:
+            a = ipaddress.ip_address(ip)
+            assert not any(a in r for r in rules) or any(a in n for n in got + stays), f"{ip} lost"
+
+    def test_the_floor_still_counts_against_the_rule_budget(self):
+        ips = [f"10.1.{i}.5" for i in (2, 9, 40, 200)]
+        plan = self._plan("10.0.0.0/8", ips, min_prefix=24, max_rules=2)
+        got = [ipaddress.ip_network(c) for _p, c in _granted(plan, "sg-1")]
+        assert len(got) <= 2 and all(n.prefixlen <= 24 and n.subnet_of(ipaddress.ip_network("10.0.0.0/8")) for n in got)
+        assert all(any(ipaddress.ip_address(ip) in n for n in got) for ip in ips)
+
+    def test_tolerance_may_still_widen_past_the_floor(self):
+        ips = [f"10.1.2.{i}" for i in range(256)] + [f"10.1.3.{i}" for i in range(200)] + ["10.5.5.5"]
+        plan = build_plan([_group("sg-1", _rule(443, "10.0.0.0/8"))], ips, tolerance=0.3, min_prefix=24)
+        assert _granted(plan, "sg-1") == {(443, "10.1.2.0/23"), (443, "10.5.5.0/24")}  # the /23 kept, the /32 floored
+
+    def test_ipv6_replacements_are_not_floored(self):
+        sg = _group("sg-1", {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "Ipv6Ranges": [{"CidrIpv6": "fd00::/8"}]})
+        one = build_plan([sg], ["fd00:1:2:3::9"], tolerance=0.0)["groups"][0]["authorise"]
+        assert build_plan([sg], ["fd00:1:2:3::9"], tolerance=0.0, min_prefix=8)["groups"][0]["authorise"] == one
+
+    def test_the_plan_records_a_floor_only_when_one_is_set(self):
+        assert "min_prefix" not in self._plan("10.0.0.0/8", ["10.1.2.3"])
+        assert "min_prefix" not in self._plan("10.0.0.0/8", ["10.1.2.3"], min_prefix=32)
+        assert self._plan("10.0.0.0/8", ["10.1.2.3"], min_prefix=24)["min_prefix"] == 24
+
+    @pytest.mark.parametrize("bad", [0, 33, -1, 24.5, "24", True])
+    def test_a_floor_that_is_not_a_prefix_length_is_refused(self, bad):
+        with pytest.raises(ValueError, match="min_prefix"):
+            self._plan("10.0.0.0/8", ["10.1.2.3"], min_prefix=bad)
+
+    def test_cli_passes_the_floor_and_refuses_one_out_of_range(self, monkeypatch, tmp_path, capsys):
+        seen = {}
+
+        def fake(approved, region, **kw):
+            seen.update(kw)
+            return {"groups": []}
+
+        monkeypatch.setattr(sg_tightener, "plan_from_approved", fake)
+        monkeypatch.setattr(sg_tightener, "caller_arn", lambda: None)
+        monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+        approved = tmp_path / "a.json"
+        approved.write_text("{}", encoding="utf-8")
+        base = ["plan", "--region", "eu-west-1", "--approved", str(approved), "--out", str(tmp_path / "p.json")]
+        assert sg_tightener.main(base) == 0 and seen["min_prefix"] == 32
+        assert sg_tightener.main([*base, "--min-prefix", "24"]) == 0 and seen["min_prefix"] == 24
+        for bad in ("0", "33", "x"):
+            with pytest.raises(SystemExit):
+                sg_tightener.main([*base, "--min-prefix", bad])
+            assert "1 to 32" in capsys.readouterr().err
+
+
+class TestRuleReplacedByItself:
+    """With a floor, a replacement that is the rule it replaces is no change. Revoking it and writing it again
+    would drop its description, and a change request made from the plan would keep the removal alone (the add is
+    already wanted)."""
+
+    DENSE = [f"10.1.2.{i}" for i in range(256)] + [f"10.1.3.{i}" for i in range(200)]  # 456 of a /23: within 30%
+    SG = _group("sg-1", _rule(443, "10.1.2.0/23"))
+
+    def test_a_rule_the_floor_gives_back_whole_is_not_in_the_plan(self):
+        plan = build_plan([self.SG], self.DENSE, min_prefix=24)
+        assert plan["groups"] == [] and plan["skipped_groups"] == []
+
+    def test_without_a_floor_the_plan_is_what_it_always_was(self):
+        (g,) = build_plan([self.SG], self.DENSE)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.2.0/23"]
+        assert _granted({"groups": [g]}, "sg-1") == {(443, "10.1.2.0/23")}
+
+    def test_two_halves_that_merge_back_into_the_rule_leave_it_alone(self):
+        assert build_plan([self.SG], ["10.1.2.3", "10.1.3.9"], tolerance=0.0, min_prefix=24)["groups"] == []
+        assert _granted(build_plan([self.SG], ["10.1.2.3", "10.1.3.9"], tolerance=0.0), "sg-1") == {
+            (443, "10.1.2.3/32"), (443, "10.1.3.9/32")}
+
+    def test_neighbouring_rules_that_are_each_their_own_replacement_both_stay(self, caplog):
+        """Decided per rule: merged first, the two would come to a /22 that is neither, and both be rewritten."""
+        sg = _group("sg-1", _rule(443, "10.1.0.0/23"), _rule(443, "10.1.2.0/23"))
+        ips = ["10.1.0.5", "10.1.1.5", "10.1.2.5", "10.1.3.5"]
+        with caplog.at_level("INFO", logger="sg_tightener"):
+            assert build_plan([sg], ips, tolerance=0.0, min_prefix=24)["groups"] == []
+        assert "sg-1: 2 rule(s) left as they are" in caplog.text
+        one = build_plan([sg], ips[:3], tolerance=0.0, min_prefix=24)  # the second rule is half used: narrowed
+        (g,) = one["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.2.0/23"]
+        assert _granted(one, "sg-1") == {(443, "10.1.2.0/24")}
+
+    def test_a_wider_rules_blocks_do_not_swallow_a_rule_that_stays(self):
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.0.0.0/8"))
+        plan = build_plan([sg], ["10.1.0.5", "10.1.1.5", "10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=24)
+        (g,) = plan["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.0.0.0/8"]
+        assert _granted(plan, "sg-1") == {(443, "10.1.0.0/22")}, "what the /8 is cut to; the /23 inside it is not touched"
+        apart = build_plan([sg], ["10.1.2.5", "10.1.3.5", "10.9.9.9"], tolerance=0.0, min_prefix=24)
+        assert _granted(apart, "sg-1") == {(443, "10.9.9.0/24")}, "the /8's copy of the /23 that stays is not written"
+
+    def test_a_rule_given_back_whole_by_another_rules_blocks_stays(self):
+        """The /16 is cut to exactly the /23, which is there already: the /16 goes and nothing is written."""
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.1.0.0/16"))
+        (g,) = build_plan([sg], ["10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=24)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.0.0/16"]
+        assert g["authorise"] == [] and g["removed_without_evidence"] == []
+
+    def test_on_a_tight_budget_a_rule_the_merged_blocks_come_to_stays(self):
+        """Five rules for both: the /22's own blocks are not the /22, but merged with the /8's they are exactly
+        it. It is not revoked and written again; the /8 goes, and nothing is written inside the /22 that stays."""
+        sg = _group("sg-1", _rule(443, "10.0.0.0/8"), _rule(443, "10.1.0.0/22"))
+        ips = ["10.1.0.2", "10.1.1.100", "10.1.1.104", "10.1.1.110", "10.1.1.67", "10.1.1.85", "10.1.2.160", "10.1.3.152"]
+        own = sg_tightener._rule_cover(ipaddress.ip_network("10.1.0.0/22"), ips, 5, 0.0, 25)
+        assert len(own.blocks(5)) > 1, "with rules to spare the /22 alone is narrowed, not kept whole"
+        (g,) = build_plan([sg], ips, tolerance=0.0, min_prefix=25, max_rules=5)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.0.0.0/8"] and g["authorise"] == []
+
+    def test_a_rule_that_stays_on_one_port_does_not_hide_the_same_block_on_another(self):
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(22, "10.0.0.0/8"))
+        plan = build_plan([sg], ["10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=24)
+        assert _granted(plan, "sg-1") == {(22, "10.1.2.0/23")}
+
+    def test_nothing_is_written_inside_a_rule_that_stays(self):
+        """Three rules for both: the /23 gets one and is its own replacement; the /16's two /28s are inside it."""
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.1.0.0/16"))
+        (g,) = build_plan([sg], ["10.1.2.5", "10.1.3.5"], tolerance=0.0, min_prefix=28, max_rules=3)["groups"]
+        assert [r["CidrIp"] for p in g["revoke"] for r in p["IpRanges"]] == ["10.1.0.0/16"] and g["authorise"] == []
+
+    def test_only_that_rule_stays_and_the_others_are_still_narrowed(self):
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(443, "10.0.0.0/8"), _rule(22, "10.1.2.0/23"))
+        flows = [_flow(ip, "10.9.9.9", 443) for ip in [*self.DENSE, "10.200.0.1"]]
+        plan = build_plan([sg], [*self.DENSE, "10.200.0.1"], flows=flows, interfaces=[_eni("10.9.9.9", "sg-1")],
+                          min_prefix=24)
+        (g,) = plan["groups"]
+        assert sorted((p["FromPort"], r["CidrIp"]) for p in g["revoke"] for r in p["IpRanges"]) == [
+            (22, "10.1.2.0/23"), (443, "10.0.0.0/8")]
+        assert g["revoke"] == g["restore"]
+        assert _granted(plan, "sg-1") == {(443, "10.200.0.0/24")}, "the /23 the /8 would be cut to is already there"
+        assert g["removed_without_evidence"] == [{"cidr": "10.1.2.0/23", "protocol": "tcp", "from_port": 22, "to_port": 22}]
+
+    def test_an_ipv6_rule_replaced_by_itself_stays_too(self):
+        sg = _group("sg-1", {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "Ipv6Ranges": [{"CidrIpv6": "fd00:1:2::/63"}]})
+        assert build_plan([sg], ["fd00:1:2::9", "fd00:1:2:1::9"], min_prefix=24)["groups"] == []
+        assert len(build_plan([sg], ["fd00:1:2::9"], min_prefix=24)["groups"]) == 1
+        mixed = {**sg, "IpPermissions": [{**sg["IpPermissions"][0], "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}
+        (g,) = build_plan([mixed], ["fd00:1:2::9", "fd00:1:2:1::9", "10.1.2.3"], min_prefix=24)["groups"]
+        assert g["revoke"] == [{"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]
+        assert [list(p) for p in g["authorise"]] == [["IpProtocol", "FromPort", "ToPort", "IpRanges"]], "no IPv6 written again"
+        wide = {**sg, "IpPermissions": [{**sg["IpPermissions"][0], "Ipv6Ranges": [{"CidrIpv6": "fd00:1:2::/63"}, {"CidrIpv6": "fd00::/8"}]}]}
+        (g,) = build_plan([wide], ["fd00:1:2::9", "fd00:1:2:1::9", "fd00:9::1"], tolerance=0.0, min_prefix=24)["groups"]
+        assert g["revoke"][0]["Ipv6Ranges"] == [{"CidrIpv6": "fd00::/8"}]
+        assert [r["CidrIpv6"] for r in g["authorise"][0]["Ipv6Ranges"]] == ["fd00:9::/64"], "the /8's copy of the /63 is not written"
+
+    def test_a_change_request_from_such_a_plan_does_not_remove_the_rule(self):
+        import sg_db
+        sg = _group("sg-1", _rule(443, "10.1.2.0/23"), _rule(22, "10.0.0.0/8"))
+        changes = sg_db.plan_changes(build_plan([sg], [*self.DENSE, "10.7.7.7"], min_prefix=24), "111122223333")
+        assert [(op, r[2], r[4]) for _g, op, r, _d in changes] == [("remove", 22, "10.0.0.0/8"), ("add", 22, "10.1.2.0/23"),
+                                                                   ("add", 22, "10.7.7.0/24")]

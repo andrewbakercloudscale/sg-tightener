@@ -43,7 +43,6 @@ from __future__ import annotations
 import argparse
 import bisect
 import functools
-import gzip
 import html
 import ipaddress
 import json
@@ -533,9 +532,12 @@ def _rule(perm: dict) -> dict:
     proto = str(perm.get("IpProtocol", "-1"))
     proto = {"tcp": "6", "udp": "17", "icmp": "1", "icmpv6": "58"}.get(proto, proto)
     lo, hi = perm.get("FromPort"), perm.get("ToPort")
+    # AWS's own type and code: "from" and "to" below hold 0-65535 both for all ICMP and for type 0 with any code
+    icmp = {"icmp": [int(-1 if v is None else v) for v in (lo, hi)]} if proto in ("1", "58") else {}
     if proto == "-1" or lo in (None, -1):
         lo, hi = 0, 65535
     return {
+        **icmp,
         "proto": proto,
         "from": int(lo),
         "to": int(hi if hi not in (None, -1) else 65535),
@@ -790,6 +792,20 @@ def _perm_entries(perms) -> list[list]:
     return out
 
 
+def _perm_icmp(perms) -> dict:
+    """{"proto|from|to|range": [[type, code], ...]} for the ICMP entries in CloudTrail's ipPermissions, one pair
+    an entry: the type and code as the call gave them. The entries themselves hold 0-65535 both for all ICMP
+    and for type 0 with any code, and one call can open both to one range."""
+    out = {}
+    for p in _items(perms):
+        r = _rule({"IpProtocol": p.get("ipProtocol"), "FromPort": p.get("fromPort"), "ToPort": p.get("toPort")})
+        if "icmp" in r:
+            for x in [*_items(p.get("ipRanges")), *_items(p.get("ipv6Ranges"))]:
+                if x.get("cidrIp") or x.get("cidrIpv6"):
+                    out.setdefault(f"{r['proto']}|{r['from']}|{r['to']}|{x.get('cidrIp') or x.get('cidrIpv6')}", []).append(r["icmp"])
+    return out
+
+
 def _perm_entries6(perms) -> list[list]:
     """[proto, from, to, range] for each IPv6 range in CloudTrail's ipPermissions (kept apart from the IPv4
     entries the rule history works back through)."""
@@ -851,6 +867,9 @@ def parse_event(ev: dict) -> dict | None:
         out["unknown"] = True  # revoked by rule id: which range it was is not in the event
     out["added" if name == "AuthorizeSecurityGroupIngress" else "removed"] = entries
     out["added6" if name == "AuthorizeSecurityGroupIngress" else "removed6"] = _perm_entries6(req.get("ipPermissions"))
+    icmp = _perm_icmp(req.get("ipPermissions"))
+    if icmp and name == "AuthorizeSecurityGroupIngress":  # read back only for what a call opened
+        out["icmp"] = icmp
     return out if out["group"] else None
 
 
@@ -870,6 +889,7 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                 continue
             entries = [(*e, "") for e in ev.get("added") or []] + [(*e, "") for e in ev.get("added6") or []]
             entries += [tuple(e) for e in ev.get("set") or []]
+            icmp = {k: list(v) for k, v in (ev.get("icmp") or {}).items()}  # each entry takes the next of its own
             for proto, lo, hi, cidr, rule_id in entries:
                 if str(cidr).startswith("pl-"):
                     continue
@@ -877,12 +897,13 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                     net = ipaddress.ip_network(cidr, strict=False)
                 except ValueError:
                     continue
-                rule = {"proto": str(proto), "from": lo, "to": hi}
+                rule = {"proto": str(proto), "from": lo, "to": hi,
+                        "icmp": (icmp.get(f"{proto}|{lo}|{hi}|{cidr}") or [None]).pop(0)}  # as the call that opened it gave them
                 pc = rule_port_class(rule)
                 risky = pc["risky"] or pc["cls"] == "all"
                 if net.prefixlen == 0:
                     sev = "critical" if risky else "medium" if pc["cls"] == "web" else "high"
-                elif not net.is_private and net.num_addresses >= (65536 if net.version == 4 else 2 ** 96):
+                elif sg_tightener.wide_public_v4(cidr) if net.version == 4 else (not net.is_private and net.num_addresses >= 2 ** 96):
                     sev = "high" if risky else "medium"
                 elif net.is_private and net.version == 4 and net.prefixlen <= 8 and risky:
                     sev = "medium"
@@ -891,11 +912,10 @@ def drift_findings(doc: dict, now: float, window: float = DRIFT_WINDOW) -> list[
                 gid = ev["group"]
                 gname = (groups.get(gid) or {}).get("name") or gid
                 ports = ports_label(rule)
-                cli = db_exec(f"aws ec2 revoke-security-group-ingress --region {region} --group-id {gid} "
-                              f"--security-group-rule-ids {rule_id}" if rule_id else
-                              f"aws ec2 revoke-security-group-ingress --region {region} --group-id {gid} "
-                              f"--ip-permissions '{_perm_arg(str(proto), lo, hi, cidr)}'",
-                              f"sg_review: {ports} opened to {cidr} by {ev.get('who') or 'unknown'}")  # fmt: skip
+                why = f"sg_review: {ports} opened to {cidr} by {ev.get('who') or 'unknown'}"
+                cli = (db_exec(f"aws ec2 revoke-security-group-ingress --region {region} --group-id {gid} "
+                               f"--security-group-rule-ids {rule_id}", why) if rule_id else
+                       _revoke_cli(region, gid, rule, cidr, reason=why))  # fmt: skip
                 still = any(cidr in (r.get("cidrs") or []) + (r.get("cidrs6") or []) and r["from"] <= lo <= r["to"]
                             for r in (groups.get(gid) or {}).get("rules") or [])  # fmt: skip
                 if not still:
@@ -1027,11 +1047,13 @@ def _overlap(ivs: list, a: float, b: float) -> float:
     return sum(max(0, min(e, b) - max(s, a)) for s, e in ivs if s < b and e > a)
 
 
-def coverage(spans: list, days: int, now: float, names: dict | None = None) -> dict:
+def coverage(spans: list, days: int, now: float, names: dict | None = None, read_at: dict | None = None) -> dict:
     """How much of each of the last ``days`` days (local midnight to midnight, today until the newest hour that
     can be read) each account's flow logs were read, over every region of it ever read: the share read, and hours
     a read tried and failed (out of reach, an expired sign-in) that nothing read since. ``spans`` from
-    sg_store.slice_spans. A gap is hours never read, or read and failed."""
+    sg_store.slice_spans. A gap is hours never read, or read and failed. ``read_at`` {account: when its read was
+    last saved}: an account read today has today measured up to the newest hour that read reached, not up to now
+    (hours that came after the scan are not missing from it), and its row says when (``as_of``)."""
     from datetime import datetime, timedelta
 
     names = names or {}
@@ -1054,7 +1076,12 @@ def coverage(spans: list, days: int, now: float, names: dict | None = None) -> d
     for account in sorted(regions):
         regs = sorted(regions[account])
         cells, failed_h, gap_h = [], [], 0.0
-        for a, b in bounds:
+        last = max((iv[-1][1] for r in regs for iv in [good.get((account, r))] if iv), default=None)
+        at = (read_at or {}).get(account)
+        as_of = at if at and last and at >= starts[-1] and last > starts[-1] else None
+        for i, (a, b) in enumerate(bounds):
+            if as_of and i == len(bounds) - 1:
+                b = min(b, last)
             want = max(0.0, b - a) * len(regs)
             have = sum(_overlap(good.get((account, r), []), a, b) for r in regs)
             fail = 0.0
@@ -1066,12 +1093,11 @@ def coverage(spans: list, days: int, now: float, names: dict | None = None) -> d
             cells.append(None if want <= 0 else round(100 * have / want, 1))
             failed_h.append(round(max(0.0, fail) / 3600, 1))
             gap_h += max(0.0, want - have) / 3600
-        last = max((iv[-1][1] for r in regs for iv in [good.get((account, r))] if iv), default=None)
         rows.append({"account": account, "name": names.get(account, ""), "regions": regs, "cells": cells,
-                     "failed": failed_h, "gap_hours": round(gap_h, 1), "last": last})  # fmt: skip
+                     "failed": failed_h, "gap_hours": round(gap_h, 1), "last": last, "as_of": as_of})  # fmt: skip
     rows.sort(key=lambda r: (-r["gap_hours"], r["account"]))
     return {"days": [datetime.fromtimestamp(a).strftime("%a %d %b") for a, _ in bounds], "starts": [a for a, _ in bounds],
-            "until": top, "accounts": rows,
+            "until": top, "accounts": rows, "as_of": max((r["as_of"] for r in rows if r["as_of"]), default=None),
             "complete": sum(1 for r in rows if r["gap_hours"] < 0.05),
             "gaps": sum(1 for r in rows if r["gap_hours"] >= 0.05)}  # fmt: skip
 
@@ -1419,7 +1445,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                     tick(nbytes, 0)
                 return []
             errors.append(f"detail query {status}")
-            continue
+            break  # the slice is failed whatever the other queries give: they are not asked, so not billed
         if len(rs) >= (ROWS if not q.get("s3") else _athena_cap()):
             if e - s <= MIN_SPLIT and hint is not None:  # a minute still overflows: splitting cannot fit this region
                 hint.setdefault("_whole", set()).add(region)
@@ -1462,16 +1488,18 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
             nbytes += b
             if es is None:
                 errors.append(f"outbound query {status}")
-            else:
-                egr += [[r.get("src"), r.get("dst"), r.get("eni"), r.get("proto"), _int(r.get("dport")),
-                         _int(r.get("flows"))] for r in es]  # fmt: skip
+                break
+            egr += [[r.get("src"), r.get("dst"), r.get("eni"), r.get("proto"), _int(r.get("dport")),
+                     _int(r.get("flows"))] for r in es]  # fmt: skip
     if cancelled() and errors:  # stopped part way: not recorded, so the next read asks for these hours again
         if tick:
             tick(nbytes, 0)
         return []
     if tick:
         tick(nbytes, e - s)
-    st = "failed" if errors and not rows and not pub else ("cut" if cut else "ok")
+    if errors:  # a query failed, so part of these hours is missing: none of it is kept and the next read asks again
+        rows, pub, egr, rst, cut, pub_cut = [], [], [], [], False, False
+    st = "failed" if errors else ("cut" if cut else "ok")
     top = cut and hint is not None and region in hint.get("_whole", ())
     out = {"r": region, "s": s, "e": e, "st": st, "b": nbytes, "rows": rows, "pub": pub, "pc": pub_cut,
            "err": "; ".join(errors)}
@@ -1575,16 +1603,25 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
     """What each read range would cost, from the bytes per second of log earlier reads scanned."""
     now = now or time.time()
     doc = doc or new_doc(account, "")
-    secs = sum(c["e"] - c["s"] for c in doc["chunks"] if c["st"] in ("ok", "cut"))
     def billed(c):  # what reading it again costs now: slices read with two queries scanned each hour twice
         return c["b"] if c.get("q1") else c["b"] / 2
 
-    nbytes = sum(billed(c) for c in doc["chunks"])
-    # minute-long pieces (a busy region split as far as it goes) scan several times the bytes per hour that
-    # longer slices do, and busy regions are no longer read that way: price from the longer slices when known
-    big = [c for c in doc["chunks"] if c["e"] - c["s"] > MIN_SPLIT]
-    big_secs = sum(c["e"] - c["s"] for c in big if c["st"] in ("ok", "cut"))
-    rate = (sum(billed(c) for c in big) / big_secs if big_secs >= HOUR else nbytes / secs) if secs else None
+    def rate_of(chunks):  # bytes per second of log
+        secs = sum(c["e"] - c["s"] for c in chunks)
+        # minute-long pieces (a busy region split as far as it goes) scan several times the bytes per hour that
+        # longer slices do, and busy regions are no longer read that way: price from the longer slices when known
+        big = [c for c in chunks if c["e"] - c["s"] > MIN_SPLIT]
+        big_secs = sum(c["e"] - c["s"] for c in big)
+        if big_secs >= HOUR:
+            return sum(billed(c) for c in big) / big_secs
+        return sum(billed(c) for c in chunks) / secs if secs else None
+
+    # A slice that failed after scanning prices its own hours too, since the next try bills that much again: its
+    # bytes without its hours would raise the price of every read. The higher of the two rates, so that a failure
+    # that scanned little does not make every read look cheap to --max-cost.
+    read = [c for c in doc["chunks"] if c["st"] in ("ok", "cut")]
+    rates = [rate_of(read), rate_of(read + [c for c in doc["chunks"] if c["st"] == "failed" and c["b"]])]
+    rate = max([r for r in rates if r is not None], default=None)
     if rate is not None and doc.get("egress") and not any("egr" in c for c in doc["chunks"]):
         rate *= 1.5  # measured without the outbound query, which scans the same log again
     out = []
@@ -1598,13 +1635,10 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
         est = rate * missing if rate is not None else None
         out.append({"days": days, "missing_hours": round(missing / HOUR, 1), "bytes": est,
                     "cost": round(est / 1e9 * INSIGHTS_PER_GB, 2) if est is not None else None})  # fmt: skip
-    return {
-        "rate": rate,
-        "ranges": out,
-        "regions": len(regions),
-        "spent_bytes": sum(c["b"] for c in doc["chunks"]),  # what was actually billed
-        "spent": round(sum(c["b"] for c in doc["chunks"]) / 1e9 * INSIGHTS_PER_GB, 2),
-    }
+    # what was actually billed: "bw" is what earlier tries of a slice scanned before they failed
+    spent = sum(c["b"] + c.get("bw", 0) for c in doc["chunks"])
+    return {"rate": rate, "ranges": out, "regions": len(regions), "spent_bytes": spent,
+            "spent": round(spent / 1e9 * INSIGHTS_PER_GB, 2)}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------- labelling
@@ -1683,13 +1717,13 @@ class Labeller:
             self.nets.append((*iv, "datacentre", name, str(net), {}))
         for snap in (x.get("snapshot") or {} for x in doc["regions"].values()):
             for v in snap.get("vpns") or []:
-                for c in v.get("routes") or []:
-                    iv = sg_ipintel.cidr_iv(c)
-                    if iv:
-                        dc.append(iv)
-                        self.nets.append((*iv, "datacentre", f"Behind VPN {v['name']}", c, {}))
-                    elif _net6(c):
-                        self.nets6.append((_net6(c), "datacentre", f"Behind VPN {v['name']}", {}))
+                for net in (n for c in v.get("routes") or [] for n in _behind_vpn(c)):
+                    if net.version == 6:
+                        self.nets6.append((net, "datacentre", f"Behind VPN {v['name']}", {}))
+                        continue
+                    iv = (int(net.network_address), int(net.broadcast_address))
+                    dc.append(iv)
+                    self.nets.append((*iv, "datacentre", f"Behind VPN {v['name']}", str(net), {}))
         # the names file: internal and data centre ranges join those above; anything else is an external network,
         # named by range (before AWS's and the providers' lists) or by AS number (after AWS's)
         named = {"saas": [], "internet": []}
@@ -1866,6 +1900,19 @@ def _addr6(s) -> ipaddress.IPv6Address | None:
         except ValueError:
             _ADDR6[s] = None
     return _ADDR6[s]
+
+
+def _behind_vpn(c: str) -> list:
+    """What a VPN route makes a data centre: the route, or only its private parts when it is internet-wide (a
+    public IPv4 /16 or wider, an IPv6 /32 or wider). A static 0.0.0.0/0, all traffic down the tunnel, must not
+    make the whole internet a data centre; a public block on premises (a /24) keeps its name."""
+    try:
+        net = ipaddress.ip_network(c, strict=False)
+    except ValueError:
+        return []
+    if not (sg_tightener.wide_public_v4(net) if net.version == 4 else _wide_v6(c)):
+        return [net]
+    return [p for p in map(ipaddress.ip_network, PRIVATE_V4 if net.version == 4 else PRIVATE_V6) if p.subnet_of(net)]
 
 
 def _net6(c) -> ipaddress.IPv6Network | None:
@@ -2500,7 +2547,7 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
         share["fit"] = fit_model(share["rules"], lab)
         memo: dict = {}
         for r in share["rules"]:  # how the internet reaches each open rule's interfaces (IGW, TGW, NAT...)
-            if r.get("source") in OPEN_SOURCES:
+            if open_source(r.get("source")):
                 k = (r.get("group"), bool(r.get("v6")))
                 if k not in memo:
                     memo[k] = group_reach(snaps, enis, (groups.get(k[0]) or {}).get("enis") or [], k[1])
@@ -2671,6 +2718,7 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
             "public_cut": pub_cut,
             "slices": len(chunks),
             "failed": sum(1 for c in doc["chunks"] if c["st"] == "failed"),
+            "failed_why": failed_why(doc),
             "intel_seed": sg_ipintel.get().counts.get("seed", []),
         },
         "regions": regions,
@@ -3571,7 +3619,6 @@ def privatelink_findings(doc: dict, rules: list[dict]) -> list[dict]:
 # internet, IPv6 rules (which IPv4-only reviews miss), outbound rules, and group hygiene. Each item has the same
 # shape as a "Needs attention" item (kind "posture", and an "area"), so the medium and worse ones join that list.
 WIDE_V6 = 32  # a global IPv6 range this wide or wider is an ISP-sized allocation
-SAMPLE_INTERNET = int(ipaddress.IPv4Address("8.8.8.8"))  # a typical internet address, for the network ACL check
 EGRESS_FIT_MAX = 15  # more fitted outbound rules than this and the fit is offered, not urged
 POSTURE_AREAS = {"exposure": "Internet exposure", "ipv6": "IPv6", "egress": "Outbound", "hygiene": "Group hygiene"}
 
@@ -3581,9 +3628,26 @@ def _pt_item(area, key, sev, label, title, reason, action, region, name, cli="",
             "kind": "posture", "area": area}  # fmt: skip
 
 
-def _perm_arg(proto: str, lo: int, hi: int, cidr: str = "", ref: str = "") -> str:
+def _icmp_type_code(rule: dict) -> tuple:
+    """AWS's own type and code for an ICMP rule (-1 is any): a revoke that names another pair removes nothing."""
+    if rule.get("icmp"):
+        return tuple(rule["icmp"])
+    lo, hi = rule["from"], rule["to"]
+    # shortcut: a rule without "icmp" from a read or a rule history saved by an older version holds 0-65535 both
+    # for all ICMP and for type 0 with any code, and is taken as all ICMP: reading the account again gives it the
+    # key. A stale reference has no key either, but holds AWS's own values, -1 and all, so it is exact here.
+    if lo in (None, -1) or (lo, hi) == (0, 65535):
+        return -1, -1
+    return lo, -1 if hi in (None, 65535) else hi
+
+
+def _perm_arg(proto: str, lo: int, hi: int, cidr: str = "", ref: str = "", icmp: tuple = (-1, -1)) -> str:
+    """``icmp`` is the type and code of an existing ICMP rule; a rule fitted to flow logs, which do not record
+    them, is left at all ICMP."""
     p = {"6": "tcp", "17": "udp", "1": "icmp", "58": "icmpv6"}.get(str(proto), str(proto))
-    ports = "" if p == "-1" else f",FromPort={lo if p in ('tcp', 'udp') else -1},ToPort={hi if p in ('tcp', 'udp') else -1}"
+    if p not in ("tcp", "udp"):
+        lo, hi = icmp if p in ("icmp", "icmpv6") else (-1, -1)
+    ports = "" if p == "-1" else f",FromPort={lo},ToPort={hi}"
     if ref:
         src = f",UserIdGroupPairs=[{{GroupId={ref}}}]"
     elif ":" in cidr:
@@ -3605,8 +3669,21 @@ def _revoke_cli(region: str, gid: str, rule: dict, cidr: str = "", ref: str = ""
     verb = "revoke-security-group-egress" if egress else "revoke-security-group-ingress"
     src = cidr or ref or "?"
     return db_exec(f"aws ec2 {verb} --region {region} --group-id {gid} "
-                   f"--ip-permissions '{_perm_arg(rule['proto'], rule['from'], rule['to'], cidr, ref)}'",
+                   f"--ip-permissions '{_perm_arg(rule['proto'], rule['from'], rule['to'], cidr, ref, _icmp_type_code(rule))}'",
                    reason or f"sg_review: remove {ports_label(rule)} {'to' if egress else 'from'} {src}")  # fmt: skip
+
+
+def _nacl_refuses(nacl: dict, src, proto: str, lo: int, hi: int) -> dict | None:
+    """The ACL deny when every protocol and port of [lo, hi] is refused; None when anything gets through. The
+    verdict is constant between entry boundaries, so checking the boundary ports is exhaustive."""
+    es = nacl.get("entries") or []
+    protos = [proto] if proto != "-1" else sorted({x["proto"] for x in es} | {"-1"})
+    for p in protos:
+        ports = ({lo} | {max(lo, x["from"]) for x in es if x["from"] <= hi}
+                 | {x["to"] + 1 for x in es if lo <= x["to"] < hi})  # fmt: skip
+        if any(nacl_verdict(nacl, src, p, port) is None for port in ports):
+            return None
+    return nacl_verdict(nacl, src, protos[0], lo)
 
 
 def _route(snap: dict, eni: dict) -> dict | None:
@@ -3659,9 +3736,12 @@ def group_reach(snaps: dict, enis: dict, eni_ids, v6: bool = False) -> dict:
     return out
 
 
-def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[bool | None, str]:
-    """Whether the internet can reach `eni` on `rule`'s first port: a public address, a route to an internet
-    gateway, and a network ACL that lets it in. (None, why) when that cannot be told."""
+def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False, src: str = "0.0.0.0/0",
+                  memo: dict | None = None) -> tuple[bool | None, str]:
+    """Whether the internet can reach `eni` on any of `rule`'s ports: a public address, a route to an internet
+    gateway, and a network ACL that lets in a WIDE_V4-sized share of `src`, the rule's range: an ACL letting in
+    only an office's address is not the internet. (None, why) when that cannot be told. `memo` keeps each ACL's
+    answer for the next interface behind it."""
     if v6:
         if not eni.get("ipv6"):
             return False, "it has no IPv6 address"
@@ -3674,11 +3754,44 @@ def internet_path(snap: dict, eni: dict, rule: dict, v6: bool = False) -> tuple[
         return False, f"its subnet has no {'::/0' if v6 else '0.0.0.0/0'} route to an internet gateway"
     if not v6:
         nacl = (snap.get("nacls") or {}).get(eni.get("subnet", ""))
-        if nacl and nacl_verdict(nacl, SAMPLE_INTERNET, str(rule["proto"]), rule["from"]):
-            v = nacl_verdict(nacl, SAMPLE_INTERNET, str(rule["proto"]), rule["from"])
-            return False, f"network ACL {v['acl']} rule {v['rule']} refuses the internet"
+        if nacl:
+            key = (nacl.get("id") or id(nacl), src, str(rule["proto"]), rule["from"], rule["to"])
+            got = (memo or {}).get(key) or _acl_opening(nacl, src, str(rule["proto"]), rule["from"], rule["to"])
+            if memo is not None:
+                memo[key] = got
+            n, why = got
+            if n < 2 ** (32 - sg_tightener.WIDE_V4):
+                if n:
+                    return False, f"network ACL {nacl['id']} lets in only {n} public IP address(es) of {src}"
+                nums = sorted({v["rule"] for v in why})
+                return False, (f"network ACL {nacl['id']} rule{'s' if len(nums) > 1 else ''} "
+                               f"{', '.join(map(str, nums))} refuse{'' if len(nums) > 1 else 's'} the internet")
     addr = eni["ipv6"][0] if v6 else eni["public"]
     return True, f"{addr} is public and routed to an internet gateway"
+
+
+def _acl_opening(nacl: dict, src: str, proto: str, lo: int, hi: int) -> tuple[int, list[dict]]:
+    """How many public addresses of `src` the network ACL lets in on [lo, hi], and the entries refusing the rest.
+    The verdict, and whether an address is on the internet, change only at an entry's or a private block's edges,
+    so the first address of each stretch between edges stands for the whole stretch."""
+    net = ipaddress.ip_network(src, strict=False)
+    a, b = int(net.network_address), int(net.broadcast_address)
+    edges = {a, b + 1}
+    for c in [x.get("cidr") for x in nacl.get("entries") or []] + [str(n) for n in sg_tightener.NOT_INTERNET_V4]:
+        if iv := sg_ipintel.cidr_iv(c):
+            edges |= {iv[0], iv[1] + 1}
+    blocks = [(int(n.network_address), int(n.broadcast_address)) for n in sg_tightener.NOT_INTERNET_V4]
+    cuts = sorted(e for e in edges if a <= e <= b + 1)
+    n, why = 0, []
+    for start, end in zip(cuts, cuts[1:]):
+        if any(x <= start <= y for x, y in blocks):
+            continue
+        v = _nacl_refuses(nacl, start, proto, lo, hi)
+        if v is None:
+            n += end - start
+        elif v not in why:
+            why.append(v)
+    return n, why
 
 
 def _wide_v6(c: str) -> ipaddress.IPv6Network | None:
@@ -3702,6 +3815,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
     account = doc.get("account", "")
     for region, x in sorted(doc["regions"].items()):
         snap = x.get("snapshot") or {}
+        acl_memo: dict = {}  # per region: ACL ids are only unique within one
         groups = snap.get("groups") or {}
         enis = snap.get("enis") or {}
         members: dict[str, list[str]] = {}
@@ -3715,15 +3829,15 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
             for rule in g.get("rules") or []:
                 pc = rule_port_class(rule)
                 ports = ports_label(rule)
-                opens = [c for c in rule.get("cidrs") or [] if c == "0.0.0.0/0"]
+                opens = [c for c in rule.get("cidrs") or [] if sg_tightener.wide_public_v4(c)]
                 opens += [c for c in rule.get("cidrs6") or [] if c == "::/0"]
                 for c in opens:
                     v6 = ":" in c
-                    paths = [(eid, *internet_path(snap, enis[eid], rule, v6)) for eid in mine]
+                    paths = [(eid, *internet_path(snap, enis[eid], rule, v6, c, acl_memo)) for eid in mine]
                     live = [(eid, why) for eid, ok, why in paths if ok]
                     unknown = [eid for eid, ok, _ in paths if ok is None]
-                    used = sum(len(inet_in.get((eid, str(rule["proto"]), p), ()))
-                               for eid in mine for p in {rule["from"], rule["to"]})
+                    used = sum(_src_in(s, c) for eid in mine for p in {rule["from"], rule["to"]}
+                               for s in inet_in.get((eid, str(rule["proto"]), p), ()))
                     kinds = sorted({enis[eid]["kind"] for eid, _ in live})
                     if live:
                         if pc["cls"] == "web" and kinds == ["load balancer"]:
@@ -3745,7 +3859,8 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                             extra={"interfaces": [e for e, _ in live][:20], "source": c, "v6": v6}))
                     elif pc["risky"] or pc["cls"] == "all":
                         why = (f"{len(unknown)} interface(s) could not be checked" if unknown else
-                               paths[0][2] if paths else "no interface uses the group yet")
+                               next((w for _, _, w in paths if "network ACL" in w), paths[0][2]) if paths else
+                               "no interface uses the group yet")  # one ACL edit away is the nearest to exposed
                         out.append(_pt_item(
                             "ipv6" if v6 else "exposure", "latent-open", "medium" if v6 and mine else "low",
                             "Open, not reachable yet",
@@ -3753,6 +3868,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                             f"The rule allows {c} on {pc['svc']}; {why}. "
                             + ("Turning on IPv6 for the subnet, or giving an interface an IPv6 address, exposes it "
                                "at once, and reviews that look only at IPv4 miss it." if v6 else
+                               "Widening the network ACL exposes it at once." if "network ACL" in why else
                                "A public IP address or a route to an internet gateway later exposes it at once."),
                             "Remove the rule now, while nothing depends on it.", region, gname,
                             _revoke_cli(region, gid, rule, c), group=gid, target=ports, extra={"source": c, "v6": v6}))
@@ -3813,7 +3929,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                     group=gid, extra={"interfaces": mine[:20]}))
             # unused but open
             if not mine and gname != "default":
-                risky = [r for r in g.get("rules") or [] if ("0.0.0.0/0" in (r.get("cidrs") or [])
+                risky = [r for r in g.get("rules") or [] if (any(map(sg_tightener.wide_public_v4, r.get("cidrs") or []))
                          or "::/0" in (r.get("cidrs6") or [])) and (rule_port_class(r)["risky"])]
                 if risky:
                     out.append(_pt_item(
@@ -4265,7 +4381,7 @@ def fit_model(rules: list[dict], lab) -> dict:
         base = {k: r[k] for k in ("region", "group", "gname", "proto", "from", "to", "ports", "source", "desc",
                                   "allowed", "never", "status")}  # fmt: skip
         net = r["source"].split("/")[0]
-        base["kind"] = "open" if r["source"] == "0.0.0.0/0" else lab(net)["cat"]
+        base["kind"] = "open" if sg_tightener.wide_public_v4(r["source"]) else lab(net)["cat"]
         if len(keep) > FIT_CAP:
             out.append({**base, "too_many": len(keep), "srcs": []})
             continue
@@ -4297,7 +4413,8 @@ def reach_model(doc: dict) -> dict:
                 pc = rule_port_class(r)
                 rules.append({"region": region, "group": gid, "gname": g.get("name", ""), "proto": str(r["proto"]),
                               "from": r["from"], "to": r["to"], "ports": ports_label(r), "cidrs": cidrs, "refs": refs,
-                              "cls": pc.get("cls", ""), "svc": pc.get("svc", ""), "risky": bool(pc.get("risky"))})  # fmt: skip
+                              "cls": pc.get("cls", ""), "svc": pc.get("svc", ""), "risky": bool(pc.get("risky")),
+                              "open": [c for c in cidrs if open_source(c)]})  # fmt: skip
     return {"rules": rules, "assets": assets}
 
 
@@ -4323,7 +4440,15 @@ def reach(model: dict, address: str) -> dict:
     return {"address": str(ip), "groups_in": sorted(own), "rows": rows,
             "summary": {"groups": len({x["group"] for x in rows}), "interfaces": len(enis),
                         "risky": len({(x["group"], x["ports"]) for x in rows if x["risky"]}),
-                        "open_to_all": sum(x["via"] in ("0.0.0.0/0", "::/0") for x in rows)}}
+                        "open_to_all": sum(open_source(x["via"]) for x in rows)}}
+
+
+def _src_in(src: str, cidr: str) -> bool:
+    """Whether the address `src` (text) is in `cidr`; False for anything that is not an address."""
+    try:
+        return _in_cidr(ipaddress.ip_address(src), cidr)
+    except ValueError:
+        return False
 
 
 def _in_cidr(ip, cidr: str) -> bool:
@@ -4596,6 +4721,12 @@ def cut_tasks(doc: dict, first_only: bool = False) -> list[tuple]:
     return tasks
 
 
+def failed_why(doc: dict) -> list[str]:
+    """Why slices failed to read: up to three different reasons, for whoever has to put it right."""
+    why = sorted({c["err"] for c in doc["chunks"] if c["st"] == "failed" and c.get("err")})
+    return why[:3] + ([f"and {len(why) - 3} more"] if len(why) > 3 else [])
+
+
 def coarse_cut(c: dict) -> bool:
     """A slice that hit the row limit while it could still have been split (read before slices went below an
     hour): read again, split finer, and replaced."""
@@ -4688,13 +4819,19 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
                 span = min(c["e"] - c["s"] for c in got)
                 entry = doc["regions"][region]
                 entry["slice"] = min(entry.get("slice") or span, span)
-        for chunk in got:
+            # this read of these hours replaces a failed one, which is then no longer counted as failed
+            old = [c for c in doc["chunks"] if got and c["st"] == "failed" and c["r"] == region
+                   and c["s"] < e and c["e"] > s]  # fmt: skip
+            doc["chunks"] = [c for c in doc["chunks"] if not any(c is o for o in old)]
+        for i, chunk in enumerate(got):
             if tail:
                 chunk["tail"] = True
+            if chunk["st"] == "failed":  # when, and how often these hours have failed: watch waits longer each time
+                chunk["at"], chunk["n"] = now, 1 + max([c.get("n", 1) for c in old] or [0])
+            if old and not i:  # what the tries that failed scanned was billed too: kept apart from this read's own bytes
+                chunk["bw"] = sum(c["b"] + c.get("bw", 0) for c in old)
             with lock:
                 doc["chunks"].append(chunk)
-                if chunk["st"] == "failed":  # a failed slice is not ticked: its bytes count here
-                    state["bytes"] += chunk["b"]
         if cancelled() and sum(c["e"] - c["s"] for c in got) < e - s:  # stopped part way: not counted as read
             return
         with lock:
@@ -4904,7 +5041,8 @@ def cmd_read(args) -> int:
     LOG.info("%s %d of %d slices, %s scanned, %s", "stopped after" if stop.is_set() else "read", state["done"],
              len(tasks), _gb(state["bytes"]), _cost(state["bytes"] / 1e9 * INSIGHTS_PER_GB))  # fmt: skip
     if failed:
-        LOG.warning("%d slice(s) failed and will be read again next time", failed)
+        LOG.warning("%d slice(s) failed and will be read again next time: %s", failed,
+                    "; ".join(failed_why(doc)) or "no reason recorded")
     LOG.info("next: python sg_review.py report --account %s", account)
     return 130 if stop.is_set() else 0
 
@@ -4963,7 +5101,7 @@ def cmd_reach(args) -> int:
         return 0
     s = got["summary"]
     print(f"{got['address']} can reach {s['groups']} security group(s) on {s['interfaces']} interface(s); "
-          f"{s['risky']} on risky ports, {s['open_to_all']} only because the rule is open to every IP address")
+          f"{s['risky']} on risky ports, {s['open_to_all']} only because the rule is open to the internet")
     if got["groups_in"]:
         print(f"  its own interface is in {', '.join(got['groups_in'])}")
     for x in got["rows"]:
@@ -5094,9 +5232,9 @@ def post_slack(url: str, text: str, timeout: float = 15) -> None:
 
     if not url.startswith("https://"):
         raise ValueError("the Slack webhook must be an https:// URL")
-    req = urllib.request.Request(url, data=json.dumps({"text": text}).encode(), method="POST",
+    req = urllib.request.Request(url, data=json.dumps({"text": text}).encode(), method="POST",  # noqa: S310 - checked to be https above
                                  headers={"Content-Type": "application/json"})  # fmt: skip
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - checked to be https above
         resp.read()
 
 
@@ -5152,6 +5290,12 @@ def watch_once(sess, args, now: float | None = None) -> dict:
     tasks = plan_read(sess, doc, regions, 1, now, say=LOG.debug)
     if getattr(args, "tail", True):
         tasks += plan_tail(doc, regions, now)
+    # hours that failed wait an hour, then two, then four, then six at a time: every try bills the queries that work
+    # (also when AWS refuses a later one of the slice's calls), and watch runs every few minutes. Six at most, so
+    # that hours still in watch's day are read the day their cause is fixed.
+    lately = [c for c in doc["chunks"]  # only a failed slice has "at"
+              if c.get("at", 0) > now - min(SIX, HOUR * 2 ** (c.get("n", 1) - 1))]
+    tasks = [t for t in tasks if not any(c["r"] == t[0] and c["s"] < t[2] and c["e"] > t[1] for c in lately)]
     save(doc)
     out = {"account": account, "read": 0, "bytes": 0, "items": 0, "posted": 0, "skipped": ""}
     if tasks:
@@ -5162,6 +5306,10 @@ def watch_once(sess, args, now: float | None = None) -> dict:
         else:
             st = run_read(sess, doc, tasks, 1, now)
             out["read"], out["bytes"] = st["done"], st["bytes"]
+    failed = [c for c in doc["chunks"] if c["st"] == "failed" and c["e"] > now - DAY - SIX]  # the hours watch reads
+    if failed:
+        LOG.warning("%s: %d slice(s) of the last day failed to read: %s",
+                    account, len(failed), "; ".join(failed_why({"chunks": failed})) or "no reason recorded")
     if not any(c["st"] in ("ok", "cut") for c in doc["chunks"]):
         LOG.warning("nothing read yet for %s: no flow log in CloudWatch Logs in %s?", account, ", ".join(regions))
         return out
@@ -5193,7 +5341,7 @@ def watch_once(sess, args, now: float | None = None) -> dict:
     if getattr(args, "securityhub", False):
         res = push_hub(sess, account, hub_findings(account, rep), regions)
         out["hub"] = res
-        LOG.info("Security Hub: %d sent, %d archived, %d refused", res["sent"], res["archived"], res["failed"])
+        LOG.info("Security Hub: %d sent, %d archived, %d may not have arrived", res["sent"], res["archived"], res["failed"])
     LOG.info("%s: %d slice(s) read (%s), %d item(s) need attention, %d new posted", account, out["read"],
              _gb(out["bytes"]), out["items"], out["posted"])  # fmt: skip
     return out
@@ -5291,16 +5439,25 @@ def push_hub(sess, account: str, findings: list[dict], regions: Sequence[str] = 
     before = {scope.split("/", 1)[1] for scope in (state.get("securityhub") or {}) if scope.startswith(account + "/")}
     total = {"sent": 0, "failed": 0, "archived": 0, "errors": []}
     for region in sorted(set(grouped) | before | set(regions)):
-        todo = sg_securityhub.plan(grouped.get(region, []), state, f"{account}/{region}", now)
+        scope = f"{account}/{region}"
+        sent_before = dict((state.get("securityhub") or {}).get(scope) or {})
+        todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
         if not todo:
             continue
-        res = sg_securityhub.send(sess, region, todo)
-        total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
+        try:
+            res = sg_securityhub.send(sess, region, todo)
+        except Exception as exc:  # noqa: BLE001 - one region's failure must not lose what the others sent
+            res = {"sent": 0, "failed": len(todo), "errors": [f"{region}: not sent: {describe_error(exc)}"],
+                   "unsent": [f["Id"] for f in todo]}
+        unsent = set(res["unsent"])
+        sg_securityhub.keep_unsent(state, scope, sent_before, unsent)
+        total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in unsent)
         for k in ("sent", "failed", "errors"):
             total[k] += res[k]
     sg_store.File(_hub_path(account)).write_text(json.dumps(state, indent=1))
     if total["failed"]:
-        LOG.warning("Security Hub refused %d finding(s): %s", total["failed"], "; ".join(total["errors"][:3]))
+        LOG.warning("Security Hub refused or was not sent %d finding(s): %s", total["failed"],
+                    "; ".join(total["errors"][:3]))
     return total
 
 
@@ -5319,7 +5476,7 @@ def cmd_securityhub(args) -> int:
         LOG.info("wrote %d finding(s) in ASFF to %s (nothing sent)", len(findings), args.out)
         return 0
     res = push_hub(_session(args.profile), account, findings, list(doc["regions"]))
-    LOG.info("Security Hub: %d finding(s) sent, %d archived (no longer open), %d refused", res["sent"],
+    LOG.info("Security Hub: %d finding(s) sent, %d archived (no longer open), %d may not have arrived", res["sent"],
              res["archived"], res["failed"])  # fmt: skip
     return 1 if res["failed"] else 0
 
@@ -5458,7 +5615,11 @@ def refused_rows(account: str, name: str, rep: dict, limit: int = ORG_REFUSED) -
 
 
 HIGH_RISK_TYPES = ("scanner", "anon", "threat")
-OPEN_SOURCES = ("0.0.0.0/0", "::/0")
+
+
+def open_source(source) -> bool:
+    """A rule source open to the internet: ::/0, 0.0.0.0/0, or a public IPv4 range as wide (a /16 or wider)."""
+    return source == "::/0" or sg_tightener.wide_public_v4(source)
 
 
 def _high_risk(r: dict) -> bool:
@@ -5481,7 +5642,7 @@ def _asset_rows(asset_enis, asset_over, enis, groups, snaps, rules, logged_ids) 
     """One row per interface with groups: what it is, its over-exposure now and per period, internet-open rules."""
     open_by_group: dict[str, list] = {}
     for r in rules:
-        if r.get("source") in OPEN_SOURCES:
+        if open_source(r.get("source")):
             open_by_group.setdefault(r["group"], []).append(r)
     out = []
     for e in asset_enis:
@@ -5605,7 +5766,7 @@ def report_row_safe(args: tuple) -> tuple:
     t = time.time()
     try:
         return report_row(*args), None, time.time() - t
-    except Exception as exc:  # noqa: BLE001 - reported per account by the console
+    except Exception as exc:  # reported per account by the console
         LOG.exception("report %s for %s failed", args[0], args[1])
         return None, f"{type(exc).__name__}: {exc}", time.time() - t
 
@@ -5831,7 +5992,7 @@ def egress_summary(doc: dict, names: list | None = None, top: int | None = EGRES
                        "datacentre": "medium" if wide else "low", "account": "low"}[cls]  # fmt: skip
                 allow_all = str(r["proto"]) == "-1" and dest in ("0.0.0.0/0", "::/0")  # the rule AWS puts on every new group
                 rows.append({"region": region, "group": gid, "gname": g.get("name") or gid, "vpc": g.get("vpc", ""), "allow_all": allow_all,
-                             "proto": str(r["proto"]), "from": r.get("from"), "to": r.get("to"), "ports": ports_label(r), "dest": dest, "cls": cls, "name": name,
+                             "proto": str(r["proto"]), "from": r.get("from"), "to": r.get("to"), "icmp": r.get("icmp"), "ports": ports_label(r), "dest": dest, "cls": cls, "name": name,
                              "addrs": addrs, "nports": ports, "accounts": list(accts)[:6], "wide": wide, "sev": sev,
                              "enis": len(used), "kinds": kinds, "note": note,
                              "db": any(e.get("kind") == "RDS database" for e in used)})  # fmt: skip
@@ -5964,7 +6125,7 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
         ref = r["dest"] if r["dest"].startswith("sg-") else ""
         cidr = r["dest"] if "/" in r["dest"] else ""
         revoke = (_revoke_cli(r["region"], r["group"], {"proto": r["proto"], "from": lo if lo is not None else -1,
-                                                        "to": hi if hi is not None else -1}, cidr, ref, egress=True,
+                                                        "to": hi if hi is not None else -1, "icmp": r.get("icmp")}, cidr, ref, egress=True,
                               reason="sg_review: outbound narrowed to what is used")
                   if (cidr or ref) else "")  # fmt: skip
         add = [db_exec(f"aws ec2 authorize-security-group-egress --region {r['region']} --group-id {r['group']} "
@@ -6122,7 +6283,7 @@ def macro_row(account: str, name: str, rep: dict, mode: str = "") -> dict:
     rules = rep.get("rules") or []
     refused, active = rep.get("refused") or [], rep.get("active") or []
     v4 = [r for r in rules if ":" not in str(r.get("source", ""))]
-    open_rules = [r for r in rules if r.get("source") in OPEN_SOURCES]
+    open_rules = [r for r in rules if open_source(r.get("source"))]
     open_risky = [r for r in open_rules if (r.get("pc") or {}).get("risky")]
     posture = rep.get("posture") or []
     hi_ref = [r for r in refused if _high_risk(r)]
@@ -6213,14 +6374,14 @@ def _external_rules(rules: list, n: int = 5) -> list[dict]:
     """The rules that let the most of the public internet in: open to everyone on a risky port first, then open
     to everyone, then by never-seen public IP addresses times the assets the rule reaches."""
     def weight(r):
-        is_open = r.get("source") in OPEN_SOURCES
+        is_open = open_source(r.get("source"))
         risky = bool((r.get("pc") or {}).get("risky"))
         return (not (is_open and risky), not is_open, -(r.get("never_ext") or 0) * max(1, r.get("enis", 0)))
 
-    pick = [r for r in rules if r.get("source") in OPEN_SOURCES or r.get("never_ext")]
+    pick = [r for r in rules if open_source(r.get("source")) or r.get("never_ext")]
     return [{"group": r.get("gname") or r.get("group"), "gid": r.get("group"), "region": r.get("region"),
              "ports": r.get("ports"), "source": r.get("source"), "desc": r.get("desc", ""),
-             "open": r.get("source") in OPEN_SOURCES, "risky": bool((r.get("pc") or {}).get("risky")),
+             "open": open_source(r.get("source")), "risky": bool((r.get("pc") or {}).get("risky")),
              "service": (r.get("pc") or {}).get("svc", ""), "never_ext": r.get("never_ext") or 0,
              "never_ext_by": r.get("never_ext_by") or {}, "allowed": r.get("allowed", 0), "here": r.get("here", 0),
              "enis": r.get("enis", 0), "status": r.get("status"), "suggest": (r.get("suggest") or [])[:6],
@@ -6430,7 +6591,7 @@ def cmd_org(args) -> int:
         if getattr(args, "securityhub", False):
             try:  # each account's findings go to its own Security Hub, sent with the role assumed in it
                 res = push_hub(s, a["Id"], hub_findings(a["Id"], data["ranges"][key]), regions)
-                LOG.info("%s: Security Hub %d sent, %d archived, %d refused", a["Id"], res["sent"], res["archived"],
+                LOG.info("%s: Security Hub %d sent, %d archived, %d may not have arrived", a["Id"], res["sent"], res["archived"],
                          res["failed"])  # fmt: skip
             except (ClientError, BotoCoreError) as exc:
                 LOG.warning("%s: not sent to Security Hub: %s", a["Id"], describe_error(exc))

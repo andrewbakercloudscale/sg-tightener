@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sg_db.py: every security group and rule in a local database, with an audit trail.
 
-The database (SQLite, ``~/.sg-tightener/sg.db``) is the source of truth for security groups. AWS is
+The database (PostgreSQL, see sg_store.py) is the source of truth for security groups. AWS is
 where the rules are enforced; the database is where they are decided. Nothing else, Terraform
 included, may create, change or delete a group or a rule.
 
@@ -28,7 +28,7 @@ Usage:
   sg_db.py add       --region R --group sg-… --proto tcp --port 443 --source 10.20.0.0/24 --reason "…" [--ticket CHG-1]
   sg_db.py remove    --region R --group sg-… (--proto tcp --port 22 --source 0.0.0.0/0 | --all) --reason "…"
   sg_db.py exec      --reason "…" -- aws ec2 revoke-security-group-ingress --region R --group-id sg-… --ip-permissions '…'
-  sg_db.py apply     --region R [--group sg-…] [--yes]
+  sg_db.py apply     --region R [--group sg-…] [--yes] [--strategy room|bridge|remove-first]
   sg_db.py adopt     --region R [--group sg-…] --reason "…"
   sg_db.py create-group --region R --vpc vpc-… --name N --description D --reason "…"
   sg_db.py log       [--region R] [--group sg-…] [--since 7d] [--json]
@@ -38,6 +38,7 @@ Usage:
   sg_db.py cancel    ID
   sg_db.py propose   --plan plan.json --reason "…"   (an sg_tightener or sg_compact plan)
   sg_db.py approvals on|off --reason "…"
+  sg_db.py approval-expiry [DAYS | off] --reason "…"   (how long an approval lasts; off by default)
   sg_db.py mode      [show | surveillance | enforce] (--account ID | --all) --reason "…"
   sg_db.py check     --regions R [--ou-id …] [--assets]        (DryRun: can this identity apply here?)
   sg_db.py assets    --region R [--account ID] [--json]        (every network interface and its groups)
@@ -52,6 +53,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import getpass
 import hashlib
@@ -62,7 +64,6 @@ import os
 import re
 import shlex
 import sys
-import time
 from pathlib import Path
 from typing import Iterable
 
@@ -73,6 +74,10 @@ from sg_tightener import add_profile_arg, friendly_login_errors, use_profile
 LOG = logging.getLogger("sg_db")
 
 DB_ENV = "SG_TIGHTENER_DB"
+LOCK_WAIT_ENV = "SG_TIGHTENER_LOCK_WAIT"  # seconds to wait for another operation on the same region
+LOCK_WAIT = 60  # the default; 0 waits without limit
+MAX_AGE_KEY = "approval_max_age_days"  # in meta, beside "approvals"; absent or 0: approvals do not expire
+MAX_AGE_DAYS = 3650  # the longest limit that can be set: past it the date arithmetic overflows, and it is no limit
 GENESIS = "0" * 64
 IN, OUT = "in", "out"
 SCHEMA = sg_store.DDL  # the tables live in sg_store, with every other table the tool keeps
@@ -108,11 +113,11 @@ def rule_limit() -> int:
 APPLY_STRATEGIES = {
     "room": "Add first, then swap: new rules go in while the group has free rules; after that one old rule is "
             "removed for each new one, the one with least impact first (fewest flows in the flow logs)",
-    "bridge": "Bridge: a temporary rule per port spanning the old and new sources goes in first, the rules are "
-              "swapped underneath it, then it is removed",
+    # "bridge" no longer adds a rule of its own; the key stays so saved settings and scripts keep working
+    "bridge": "Add everything first, or refuse: every new rule goes in before any old rule is removed, so nothing is cut off "
+              "and nothing wider is added; refused for a group without the free rules for that",
     "remove-first": "Remove first: every old rule goes, then the new ones are added (a gap while it runs)",
 }
-BRIDGE_DESC = "sg-tightener temporary bridge while rules are replaced"
 
 
 def _net(src: str):
@@ -165,39 +170,6 @@ def _room_order(rm: list, add: list, held: int, limit: int, want: list, hits: di
         n += 1
     return out + rm
 
-
-def _bridge_order(gid: str, rm: list, add: list, held: int, wanted: int, limit: int) -> list:
-    """Temporary rules, one per (protocol, ports, IP version) of the rules removed: the smallest block spanning
-    every old and new source there. One that is an old rule itself is kept to the end instead of added."""
-    spans: dict = {}
-    for _, _, r, _ in rm + add:
-        n = _net(r[4])
-        if n is None:
-            continue
-        k = (r[0], r[1], r[2], r[3], n.version)
-        lo, hi = spans.get(k, (n, n))
-        spans[k] = (min(lo, n, key=lambda x: int(x.network_address)),
-                    max(hi, n, key=lambda x: int(x.broadcast_address)))
-    keys_rm = {(r[0], r[1], r[2], r[3], _net(r[4]).version) for _, _, r, _ in rm if _net(r[4]) is not None}
-    bridges, kept = [], []
-    for k in sorted(keys_rm, key=str):
-        lo, hi = spans[k]
-        first, last = int(lo.network_address), int(hi.broadcast_address)
-        bits = 32 if k[4] == 4 else 128
-        plen = bits - max(0, (first ^ last).bit_length())
-        net = ipaddress.ip_network((first >> (bits - plen) << (bits - plen), plen))
-        rule = (k[0], k[1], k[2], k[3], str(net))
-        old = next((x for x in rm if x[2] == rule), None)
-        if old:
-            kept.append(old)  # the old wide rule is the bridge: it simply goes last
-        elif rule not in {x[2] for x in add}:
-            bridges.append(rule)
-    if held + len(bridges) > limit or wanted + len(bridges) > limit:
-        raise Refused(f"{gid}: not enough free rules for the bridge ({len(bridges)} needed; the group holds {held} "
-                      f"and will hold {wanted}, the limit is {limit}). Choose \"Add first, then swap\".")
-    mid = [x for x in rm if x not in kept]
-    return ([(gid, "add", b, BRIDGE_DESC) for b in bridges] + mid + add
-            + [(gid, "remove", b, BRIDGE_DESC) for b in bridges] + kept)
 
 class Refused(RuntimeError):
     """The database will not do this as things stand (external changes, unapplied changes)."""
@@ -306,12 +278,6 @@ def _rule_json(rule: Rule, description: str = "") -> dict:
 
 
 # ------------------------------------------------------------------------------------------ store
-def default_path() -> Path:
-    """Where sg.db was before the database moved to PostgreSQL (sg_store.py migrate copies it)."""
-    env = os.environ.get(DB_ENV)
-    return Path(env).expanduser() if env else Path.home() / ".sg-tightener" / "sg.db"
-
-
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 
@@ -349,10 +315,48 @@ class Store:
     def __enter__(self):
         self.db.execute("BEGIN")
         self.db.execute("SELECT pg_advisory_xact_lock(hashtext('sg-tightener-write'))")
+        self.db.held = True  # from here a lost connection is not replaced until the block ends (Db.execute)
         return self
 
     def __exit__(self, exc_type, *_):
-        self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+        try:
+            self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+        except sg_store._psycopg().OperationalError:
+            # The connection was lost, and PostgreSQL rolls back what was not committed. A block that was failing
+            # anyway reports its own error; one that reached its end must not look saved.
+            if not (exc_type and self.db.conn.closed):
+                raise
+        finally:
+            self.db.held = False
+
+    @contextlib.contextmanager
+    def region_lock(self, account: str, region: str):
+        """One tool operation at a time per account and region: held from before the operation reads AWS until it
+        has recorded what it read or changed, so no other read or apply of the region lands in between. A session
+        advisory lock, not a transaction: only another operation on the same region waits, for up to
+        $SG_TIGHTENER_LOCK_WAIT seconds (60; 0 is no limit), and is then refused. Taken before any ``with store:``,
+        never inside one; taking it again on the same store nests."""
+        try:
+            wait = max(0, int(os.environ.get(LOCK_WAIT_ENV, "") or LOCK_WAIT))
+        except ValueError:
+            wait = LOCK_WAIT
+        key = f"{self.db.schema}:{account}:{region}"
+        self.db.execute("SELECT set_config('lock_timeout', ?, false)", (str(wait * 1000),))
+        try:
+            self.db.execute("SELECT pg_advisory_lock(hashtext('sg-tightener-aws'), hashtext(?))", (key,))
+            conn = self.db.conn  # the connection that holds it (a lost one is replaced by the statement above)
+        except sg_store._psycopg().errors.LockNotAvailable:
+            raise Refused(f"another sg-tightener operation is running in {account} {region} (a read or an apply) and "
+                          f"was still running after {wait} s: nothing was changed. Try again when it has finished.") from None
+        finally:
+            self.db.execute("RESET lock_timeout")
+        try:
+            yield
+        finally:
+            # shortcut: a connection lost while the lock was held took the lock with it, and the rest of that one
+            # operation ran without it; failing the operation instead would leave an AWS change unrecorded.
+            if self.db.conn is conn and not conn.closed:
+                self.db.execute("SELECT pg_advisory_unlock(hashtext('sg-tightener-aws'), hashtext(?))", (key,))
 
     # ---------------------------------------------------------------- audit
     def audit(self, actor: str, origin: str, action: str, account: str, region: str, group_id: str,
@@ -386,7 +390,7 @@ class Store:
         prev, n = GENESIS, 0
         cols = ("seq", "at", "actor", "origin", "action", "account", "region", "group_id", "detail", "reason",
                 "ticket", "prev", "hash")  # fmt: skip
-        for row in self.db.execute(f"SELECT {', '.join(cols)} FROM audit ORDER BY seq"):
+        for row in self.db.execute(f"SELECT {', '.join(cols)} FROM audit ORDER BY seq"):  # noqa: S608 - column names are fixed
             e = dict(zip(cols, row))
             n += 1
             if e["prev"] != prev:
@@ -420,7 +424,7 @@ class Store:
                                (account, region)).fetchone() is not None  # fmt: skip
 
     def regions(self, account: str = "") -> list[tuple[str, str]]:
-        q = "SELECT account, region FROM regions" + (" WHERE account = ?" if account else "") + " ORDER BY 1, 2"
+        q = "SELECT account, region FROM regions" + (" WHERE account = ?" if account else "") + " ORDER BY 1, 2"  # noqa: S608 - literal SQL only
         return list(self.db.execute(q, (account,) if account else ()))
 
     def groups(self, account: str, region: str) -> dict[str, dict]:
@@ -441,8 +445,9 @@ class Store:
         ``strategy`` (see APPLY_STRATEGIES) is how a group moves from the rules it holds to the rules wanted:
         "room" adds first while the group has free rules, then removes one old rule (least impact first) for each
         further add (``hits``: flow-log use per inbound rule, {hit_key: (flows, last used)}, ranks that); "bridge"
-        first adds a temporary rule per port spanning the old and new sources, swaps the
-        rules underneath it, then removes it; "remove-first" removes every old rule, then adds the new ones."""
+        adds every new rule before it removes an old one and refuses a group with no room for that (it adds no
+        rule of its own: a temporary rule spanning the sources would be wider than any of them); "remove-first"
+        removes every old rule, then adds the new ones."""
         if strategy not in APPLY_STRATEGIES:
             raise Refused(f"unknown apply strategy {strategy!r}: one of {', '.join(APPLY_STRATEGIES)}")
         limit = rule_limit()
@@ -455,8 +460,10 @@ class Store:
                 held = sum(1 for r in have if r[0] == d)
                 if strategy == "remove-first":
                     out += rm + add
-                elif strategy == "bridge":
-                    out += _bridge_order(gid, rm, add, held, sum(1 for r in want if r[0] == d), limit)
+                elif strategy == "bridge" and add and held + len(add) > limit:
+                    raise Refused(f"{gid}: \"Add everything first, or refuse\" (bridge) adds every new rule before it removes an "
+                                  f"old one, and the group has no room for that ({len(add)} to add; it holds {held}, "
+                                  f"the limit is {limit}). Choose \"Add first, then swap\" (room) or \"Remove first\" (remove-first).")
                 else:
                     out += _room_order(rm, add, held, limit, [r for r in want if r[0] == d], hits)
         return out
@@ -691,6 +698,109 @@ class Store:
         self.audit(actor, "tool", "approvals-on" if on else "approvals-off", "", "", "",
                    {"approvals": "two-person" if on else "off"}, reason)  # fmt: skip
 
+    def approval_max_age(self) -> int:
+        """Days an approval lasts: an approved request older than this is withdrawn instead of applied
+        (``expire``). 0, the default, is no limit."""
+        try:
+            return min(MAX_AGE_DAYS, max(0, int(self.meta_get(MAX_AGE_KEY, 0) or 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    def set_approval_max_age(self, days: int, actor: str, reason: str) -> None:
+        if not reason.strip():
+            raise Refused("a reason is required: it goes in the audit trail")
+        if not 0 <= days <= MAX_AGE_DAYS:
+            raise Refused(f"the limit is a number of days up to {MAX_AGE_DAYS}; 0 or off is no limit")
+        before = self.approval_max_age()
+        if before == days:
+            return
+        self.meta_set(MAX_AGE_KEY, days)
+        self.audit(actor, "tool", "approval-expiry-set", "", "", "", {"days": days, "before": before}, reason)
+
+    def overdue(self, account: str = "", region: str = "") -> list[dict]:
+        """Approved requests past the approval limit: the next read or apply of their region withdraws them."""
+        now = _now()
+        return [r for r in self.requests("approved", account, region)
+                if r.get("expires_at", now + "~") <= now and not self._held(r)]  # fmt: skip
+
+    def _held(self, r: dict) -> bool:
+        """AWS (as last read) already matches one of this rule request's changes, whoever made it so: the request
+        is partly applied, or about to be marked applied, and is not withdrawn."""
+        if r["kind"] != "rules":
+            return False
+        known = self.groups(r["account"], r["region"])
+        have = {g: self.rules(r["account"], r["region"], g, "synced") for g in {c["group"] for c in r["changes"]} & set(known)}
+        return any((c["op"] == "add") == (_rule_tuple(c["rule"]) in have[c["group"]]) for c in r["changes"] if c["group"] in have)
+
+    def expire(self, account: str, region: str, actor: str) -> list[int]:
+        """Withdraw this region's approved requests that are older than the approval limit; with no limit set (the
+        default) this does nothing. Call inside a transaction, under the region's lock (an apply already running
+        has decided what to send to AWS). Returns the requests withdrawn.
+
+        Approving a rule request wrote its changes into desired, so withdrawing it takes them back out. A change
+        stays when another request that is still approved asks for it too, and when the approval that made it
+        (the latest ``desired-changed`` audit entry holding the rule) belongs to a request since applied: that
+        rule was in desired before this request was approved. A change kept for another request comes out when
+        the last request asking for it expires. A rule request AWS already holds in full is marked applied
+        instead, and one AWS holds in part stays approved: withdrawing the rest could leave a group with the
+        old rule gone and its replacement never added. So expiry never asks for a new change in AWS."""
+        days = self.approval_max_age()
+        if not days:
+            return []
+        self.settle(account, region)
+        now, known = _now(), self.groups(account, region)
+        approved = self.requests("approved", account, region)[::-1]  # oldest first
+        going = []
+        for r in approved:
+            if r["expires_at"] > now:
+                continue
+            if self._held(r):
+                LOG.info("request #%s is past the %d-day approval limit but AWS already holds part of it: "
+                         "not withdrawn. Apply the rest or put it back.", r["id"], days)  # fmt: skip
+                continue
+            going.append(r)
+        gone = {r["id"] for r in going}
+        kept = {(c["group"], c["op"], _rule_tuple(c["rule"])) for q in approved
+                if q["kind"] == "rules" and q["id"] not in gone for c in q["changes"]}  # fmt: skip
+        undone = gone | {q["id"] for q in self.requests("cancelled", account, region)}  # approvals that no longer stand
+        done = [(q["decided_at"], (c["group"], c["op"], _rule_tuple(c["rule"])))
+                for q in self.requests("applied", account, region) if q["kind"] == "rules" for c in q["changes"]]  # fmt: skip
+        for r in going:
+            why = f"request #{r['id']} expired: approved {r['decided_at']}, not applied within {days} day(s)"
+            out = {"taken_out": [], "put_back": []}
+            for gid in sorted({c["group"] for c in r["changes"]} & set(known)) if r["kind"] == "rules" else ():
+                made = [(reason, at, json.loads(detail)) for reason, at, detail in self.db.execute(
+                    "SELECT reason, at, detail FROM audit WHERE origin = 'approved' AND action = 'desired-changed' AND "
+                    "account = ? AND region = ? AND group_id = ? ORDER BY seq DESC", (account, region, gid))]  # fmt: skip
+
+                def lapsed(op: str, t: Rule) -> bool:
+                    """The approval that last made this change in desired no longer stands, and no request approved
+                    since and now applied asks for it too (an approval that changes nothing leaves no entry)."""
+                    for reason, at, was in made:
+                        if any(_rule_tuple(x) == t for x in was["added" if op == "add" else "removed"]):
+                            m = re.match(r"request #(\d+): ", reason)
+                            return (bool(m) and int(m.group(1)) in undone
+                                    and not any(when >= at and ask == (gid, op, t) for when, ask in done))  # fmt: skip
+                    return False
+
+                mine = [(c["op"], _rule_tuple(c["rule"])) for c in r["changes"] if c["group"] == gid]
+                mine = [(op, t) for op, t in mine if (gid, op, t) not in kept and lapsed(op, t)]
+                have = self.rules(account, region, gid, "synced")
+                d = self.desire(account, region, gid, actor, why, r["ticket"], origin="expired",
+                                remove=[t for op, t in mine if op == "add"],
+                                add={t: have.get(t, "") for op, t in mine if op == "remove"})  # fmt: skip
+                out["taken_out"] += [{"group": gid, **x} for x in d["removed"]]
+                out["put_back"] += [{"group": gid, **x} for x in d["added"]]
+            self.db.execute("UPDATE requests SET status = 'cancelled', decided_by = ?, decided_at = ?, "
+                            "note = TRIM(note || ' ' || ?) WHERE id = ?",
+                            (actor, now, f"Approved by {principal(r['decided_by'])} at {r['decided_at']}. Expired: not "
+                             f"applied within {days} day(s).", r["id"]))  # fmt: skip
+            self.audit(actor, "tool", "request-expired", account, region, _groups_of_json(r["changes"]),
+                       {"request": r["id"], "approved_by": r["decided_by"], "approved_at": r["decided_at"],
+                        "limit_days": days, **out}, why, r["ticket"])  # fmt: skip
+            LOG.warning("%s: withdrawn, propose it again", why)
+        return sorted(gone)
+
     def propose(self, account: str, region: str, actor: str, reason: str, ticket: str,
                 changes: list[tuple[str, str, Rule, str]]) -> int | None:  # fmt: skip
         """A change request: (group, "add" or "remove", rule, description) each. With approvals off it is
@@ -725,7 +835,7 @@ class Store:
         q, args, where = ("SELECT id, at, account, region, proposer, reason, ticket, changes, status, decided_by, "
                           "decided_at, note, applied_at FROM requests"), [], []  # fmt: skip
         for col, v in (("status", status), ("account", account), ("region", region), ("id", rid)):
-            if v:
+            if v not in ("", None):  # 0 is an id to look for (and never finds), not "no filter"
                 where.append(f"{col} = ?")
                 args.append(v)
         if where:
@@ -733,12 +843,15 @@ class Store:
         cols = ("id", "at", "account", "region", "proposer", "reason", "ticket", "changes", "status", "decided_by",
                 "decided_at", "note", "applied_at")  # fmt: skip
         out = [{**dict(zip(cols, r)), "changes": json.loads(r[7])} for r in self.db.execute(q + " ORDER BY id DESC", args)]
+        days = self.approval_max_age()
         for r in out:  # an asset request (sg_assets) holds one plan, not a list of rule changes
             r["kind"] = (r["changes"].get("kind") or "asset") if isinstance(r["changes"], dict) else "rules"
+            if days and r["status"] == "approved":  # only with an approval limit set: when the approval runs out
+                r["expires_at"] = _expires(r["decided_at"] or r["at"], days)
         return out
 
     def _request(self, rid: int) -> dict:
-        got = self.requests(rid=rid)
+        got = [] if rid in ("", None) else self.requests(rid=rid)  # no id is no request, never the newest one
         if not got:
             raise Refused(f"no change request #{rid}")
         return got[0]
@@ -813,11 +926,21 @@ class Store:
         return done
 
     def synced(self, account: str, region: str, gid: str, live: dict | None, actor: str, origin: str,
-               action: str, reason: str = "", ticket: str = "", desired_too: bool = False) -> dict:  # fmt: skip
+               action: str, reason: str = "", ticket: str = "", desired_too: bool = False,
+               only: Iterable[Rule] | None = None) -> dict:  # fmt: skip
         """After a change this tool (or sg_tightener, sg_extend, sg_compact) made: take AWS's group as synced,
-        and with ``desired_too`` as desired as well. Records what AWS now holds that differs."""
+        and with ``desired_too`` make the same change to desired: the rules AWS now holds that synced did not go
+        in, those it no longer holds come out. The rest of desired stays, so a change made outside the tool or
+        one not applied yet is still pending. ``only`` is for a caller that could not first read what changed
+        outside: just the rules it names are taken from AWS (wanted if AWS holds them, not wanted if it does
+        not), and every other rule stays as last read, so the next read records it as the outside change it is.
+        A group the database does not have yet, or one that is gone, is taken whole all the same.
+        Records what AWS now holds that differs."""
         have = self.rules(account, region, gid, "synced")
         new = (live or {}).get("rules", {})
+        own = None if only is None or live is None or gid not in self.groups(account, region) else set(only)
+        if own is not None:
+            new = {**{r: d for r, d in have.items() if r not in own}, **{r: new[r] for r in own if r in new}}
         detail = {"added": [_rule_json(r, d) for r, d in sorted(new.items()) if r not in have],
                   "removed": [_rule_json(r, d) for r, d in sorted(have.items()) if r not in new]}  # fmt: skip
         if live is None:
@@ -826,7 +949,10 @@ class Store:
             self._put_group(account, region, gid, live)
             self._set_rules(account, region, gid, "synced", new)
             if desired_too:
-                self._set_rules(account, region, gid, "desired", new)
+                want, mine = self.rules(account, region, gid, "desired"), set(have) ^ set(new) if own is None else own
+                self._set_rules(account, region, gid, "desired",
+                                {**{r: new.get(r, d) for r, d in want.items() if r in new or r not in mine},
+                                 **{r: new[r] for r in mine if r in new}})  # fmt: skip
         self.audit(actor, origin, action, account, region, gid, detail, reason, ticket)
         self._touch(account, region)
         return detail
@@ -835,6 +961,30 @@ class Store:
 def principal(actor: str) -> str:
     """The AWS identity in an actor name ("arn (local user)"): who must differ between proposer and approver."""
     return actor.split(" (", 1)[0]
+
+
+def _expires(approved_at: str, days: int) -> str:
+    try:
+        return (dt.datetime.fromisoformat(approved_at) + dt.timedelta(days=days)).isoformat()
+    except ValueError:
+        return ""  # an approval time that cannot be read cannot show the approval is recent: past the limit
+
+
+@contextlib.contextmanager
+def applying(store: Store, account: str, rid: int, actor: str):
+    """Around the apply of one request (an asset, a merge, a block): the region's lock, so a second apply of it
+    waits and then reads what the first did, and approvals past their limit withdrawn before it is read."""
+    region = store._request(rid)["region"]
+    with store.region_lock(account, region):
+        if store.approval_max_age():
+            with store:
+                store.expire(account, region, actor)
+        yield
+
+
+def why_not_approved(r: dict) -> str:
+    """What to add after "request #N is <status>" when an apply finds the request is not approved."""
+    return ": it must be approved by a second person first" if r["status"] == "pending" else f": {r['note']}" if r["note"] else ""
 
 
 def _groups_of(changes) -> str:
@@ -882,7 +1032,13 @@ def account_of(session=None) -> tuple[str, str]:
 
 def ensure_current(store: Store, ec2, account: str, region: str, actor: str, who=None, assets: bool = False) -> list[dict]:
     """Import the region on first use; otherwise record any external change. Returns the external changes.
-    With ``assets`` also record every network interface's groups (and any change to them)."""
+    With ``assets`` also record every network interface's groups (and any change to them). The read and the
+    write are one step under the region's lock: an apply cannot land between them."""
+    with store.region_lock(account, region):
+        return _ensure_current(store, ec2, account, region, actor, who, assets)
+
+
+def _ensure_current(store: Store, ec2, account: str, region: str, actor: str, who, assets: bool) -> list[dict]:
     live = read_live(ec2, account)
     found = describe = None
     if assets:
@@ -896,6 +1052,7 @@ def ensure_current(store: Store, ec2, account: str, region: str, actor: str, who
             found = []
         else:
             found = store.observe(account, region, live, actor, who)
+        store.expire(account, region, actor)
         if describe is not None:
             import sg_assets
 
@@ -955,18 +1112,28 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
          ticket: str = "", strategy: str = "room", hits: dict | None = None) -> dict:  # fmt: skip
     """Make AWS match desired. Refuses if AWS changed outside the tool since it was last read (reconcile
     first, so a person has seen it). Refuses in surveillance mode, and before any change unless a DryRun
-    shows every call needed is allowed. Returns {"done": n, "failed": [...]}."""
+    shows every call needed is allowed. Once an add fails in a group, that group's later removes are not tried
+    (each is listed as failed), so no further rule in that group is taken away once one of its adds has failed;
+    its other adds still run. The region's lock is held throughout, so a read of the region waits until every
+    change here is recorded. Returns {"done": n, "failed": [...]}."""
     store.require_enforce(account, "change security groups")
+    with store.region_lock(account, region):
+        return _push(store, ec2, account, region, actor, gid, reason, ticket, strategy, hits)
+
+
+def _push(store: Store, ec2, account: str, region: str, actor: str, gid: str, reason: str, ticket: str,
+          strategy: str, hits: dict | None) -> dict:  # fmt: skip
     groups = [gid] if gid else sorted(store.groups(account, region))
     ext = None
     live = read_live(ec2, account, groups)
     with store:
         ext = store.observe(account, region, live, actor, only=groups)
+        expired = store.expire(account, region, actor)  # before anything is sent: an expired approval applies nothing
     if ext:
         raise Refused(f"{len(ext)} group(s) were changed in AWS outside this tool; they are now in the audit "
                       f"trail. Review them with `sg_db.py reconcile --regions {region}`, then apply (to put them "
                       f"back) or adopt (to keep them).")  # fmt: skip
-    out = {"done": 0, "failed": []}
+    out = {"done": 0, "failed": [], **({"expired": expired} if expired else {})}
     over = store.over_limit(account, region, gid)
     if over:
         raise Refused("nothing was changed: these groups would go over the rule limit, so AWS would refuse part of "
@@ -986,16 +1153,22 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
     for g, op, rule, desc in todo:
         by_group.setdefault(g, []).append((op, rule, desc))
     for g, ops in by_group.items():
+        add_failed = False
         for op, rule, desc in ops:
+            if op == "remove" and add_failed:  # the rule it replaces is not in: removing this one could cut traffic
+                out["failed"].append(f"{g}: remove {rule_text(rule)}: not tried, an add in this group failed")
+                LOG.warning("%s: did not remove %s: an add in this group failed", g, rule_text(rule))
+                continue
             perm = to_permission(rule, "" if op == "remove" else desc)
             call = {("remove", IN): ec2.revoke_security_group_ingress, ("add", IN): ec2.authorize_security_group_ingress,
                     ("remove", OUT): ec2.revoke_security_group_egress, ("add", OUT): ec2.authorize_security_group_egress}[(op, rule[0])]  # fmt: skip
             try:
                 call(GroupId=g, IpPermissions=[perm])
                 out["done"] += 1
-            except Exception as exc:  # noqa: BLE001 - recorded; the rest still run
+            except Exception as exc:  # noqa: BLE001 - recorded; the group's adds still run, its removes stop
                 out["failed"].append(f"{g}: {op} {rule_text(rule)}: {exc}")
                 LOG.error("%s: could not %s %s: %s", g, op, rule_text(rule), exc)
+                add_failed = add_failed or op == "add"
         live_g = read_live(ec2, account, [g]).get(g)
         with store:
             store.synced(account, region, g, live_g, actor, "apply", "applied", reason, ticket)
@@ -1007,14 +1180,14 @@ def push(store: Store, ec2, account: str, region: str, actor: str, gid: str = ""
 class TrackedEC2:
     """An EC2 client for sg_tightener, sg_extend and sg_compact: before the first change it imports the region
     (first use) or checks nothing changed outside the tool, and after each rule change it records what AWS now
-    holds for that group, as desired and synced, in the audit trail."""
+    holds for that group as synced and makes that one change to desired, in the audit trail."""
 
     WRITES = ("authorize_security_group_ingress", "revoke_security_group_ingress",
               "authorize_security_group_egress", "revoke_security_group_egress", "modify_security_group_rules")  # fmt: skip
 
     def __init__(self, ec2, region: str, tool: str, reason: str = "", store: Store | None = None,
                  account: str = "", arn: str = "", strict: bool = True, undo: bool = False):  # fmt: skip
-        self._ec2, self._region, self._tool, self._reason = ec2, region, tool, reason
+        self._ec2, self._region, self._tool, self._reason, self._strict = ec2, region, tool, reason, strict
         self._store = store or Store()
         if not account:
             account, arn = account_of()
@@ -1041,18 +1214,55 @@ class TrackedEC2:
             raise SystemExit(f"the database has changes for {region} not yet applied (sg_db.py diff --region {region}). "
                              f"Apply them (sg_db.py apply) or put them back before running {tool}.")  # fmt: skip
 
+    def record(self, gid: str, *, restored: Iterable[dict], taken: Iterable[dict]) -> None:
+        """After a revert of the group: whatever AWS holds that the database does not know of is recorded as an
+        external change (a change whose record failed is one), and desired is put right for the rules the revert
+        was for, whether or not it had to make a call: the inbound permissions it ``restored`` that AWS holds go
+        in, those it has ``taken`` away that AWS no longer holds come out. Nothing else in desired changes."""
+        with self._store.region_lock(self._account, self._region):
+            live = read_live(self._ec2, self._account, [gid])
+            new = live.get(gid, {}).get("rules", {})
+            with self._store:
+                ext = self._store.observe(self._account, self._region, live, self._actor, only=[gid])
+                if gid in live:
+                    self._store.desire(
+                        self._account, self._region, gid, self._actor, self._reason or self._tool, origin=self._tool,
+                        add={r: new[r] for r in rules_from_permissions(restored, IN, self._account) if r in new},
+                        remove=[r for r in rules_from_permissions(taken, IN, self._account) if r not in new])
+            if ext:
+                LOG.warning("%s was changed outside sg-tightener; recorded in the audit trail (sg_db.py reconcile "
+                            "--regions %s)", gid, self._region)
+
     def __getattr__(self, name):
         attr = getattr(self._ec2, name)
         if name not in self.WRITES:
             return attr
 
         def write(**kw):
-            res = attr(**kw)
-            gid = kw.get("GroupId", "")
-            live = read_live(self._ec2, self._account, [gid]).get(gid)
-            with self._store:
-                self._store.synced(self._account, self._region, gid, live, self._actor, self._tool,
-                                   name.replace("_", "-"), self._reason, desired_too=True)  # fmt: skip
+            # the change and its record under the region's lock: a read between them would call it external
+            with self._store.region_lock(self._account, self._region):
+                gid, own = kw.get("GroupId", ""), None
+                if not self._strict:  # a strict tool started with nothing waiting; these two go ahead whatever is
+                    try:  # what changed outside since the last read is recorded as that, not as part of this change
+                        before = read_live(self._ec2, self._account, [gid])  # AWS is not asked inside a transaction
+                        with self._store:
+                            ext = self._store.observe(self._account, self._region, before, self._actor, only=[gid])
+                        if ext:
+                            LOG.warning("%s was changed outside sg-tightener; recorded in the audit trail (sg_db.py "
+                                        "reconcile --regions %s)", gid, self._region)
+                    except Exception as exc:  # noqa: BLE001 - a read that fails does not hold back the change
+                        # ... but then only the rules this call names can be told from an outside change (a call
+                        # that names none, modify_security_group_rules, is left for the next read to record)
+                        own = rules_from_permissions(kw.get("IpPermissions"), OUT if "egress" in name else IN, self._account)
+                        LOG.warning("%s: could not check for outside changes before the change: %s", gid, exc)
+                res = attr(**kw)
+                live = read_live(self._ec2, self._account, [gid]).get(gid)
+                with self._store:
+                    self._store.synced(self._account, self._region, gid, live, self._actor, self._tool,
+                                       name.replace("_", "-"), self._reason, desired_too=True, only=own)  # fmt: skip
+                    done = self._store.settle(self._account, self._region)
+                if done:
+                    LOG.info("request(s) %s are now fully in AWS: marked applied", ", ".join(f"#{i}" for i in done))
             return res
 
         return write
@@ -1352,6 +1562,8 @@ def cmd_diff(args, store: Store) -> int:
         print(f"{'-' if op == 'remove' else '+'} {g}: {rule_text(r, d)}")
     if not pend:
         print("nothing to apply: AWS (as last read) matches the database")
+    for r in store.overdue(account, args.region):
+        print(f"request #{r['id']} is past the approval limit: the next read or apply withdraws it and its changes above")
     return 1 if pend else 0
 
 
@@ -1414,15 +1626,29 @@ def cmd_propose(args, store: Store) -> int:
     t = Targets(args)
     account = args.account or t.account
     ensure_current(store, t.session(account).client("ec2", region_name=region), account, region, t.actor)
+    reason = args.reason
+    unread = sg_tightener.warn_unread(plan, "this plan")
+    if unread and reason.strip():  # the reason is what whoever approves it reads; none given is still refused
+        reason += f" [built without {len(unread)} S3 flow-log object(s) that could not be read]"
     with store:
-        rid = store.propose(account, region, t.actor, args.reason, args.ticket, plan_changes(plan, account))
+        rid = store.propose(account, region, t.actor, reason, args.ticket, plan_changes(plan, account))
     print(_requested(store, rid, region))
     return 0
+
+
+def _withdrawn(store: Store, ids) -> str:
+    return (f"request(s) past the {store.approval_max_age()}-day approval limit were withdrawn, not applied: "
+            + ", ".join(f"#{i}" for i in ids) + ". Propose them again.")  # fmt: skip
 
 
 def cmd_apply(args, store: Store) -> int:
     t = Targets(args)
     account = args.account or t.account
+    if store.approval_max_age():  # first, so the list below is what will be applied
+        with store.region_lock(account, args.region), store:
+            gone = store.expire(account, args.region, t.actor)
+        if gone:
+            print(_withdrawn(store, gone))
     pend = store.pending(account, args.region, args.group or "", args.strategy)
     if not pend:
         print("nothing to apply")
@@ -1436,6 +1662,8 @@ def cmd_apply(args, store: Store) -> int:
                    args.group or "", args.reason or "sg_db.py apply", args.ticket, args.strategy)  # fmt: skip
     except Refused as exc:
         raise SystemExit(str(exc))
+    if res.get("expired"):
+        print(_withdrawn(store, res["expired"]))
     print(f"{res['done']} change(s) made" + (f", {len(res['failed'])} failed" if res["failed"] else "")
           + (f"; request(s) applied: {', '.join('#' + str(i) for i in res['settled'])}" if res.get("settled") else ""))
     return 1 if res["failed"] else 0
@@ -1467,6 +1695,9 @@ def cmd_requests(args, store: Store) -> int:
                 print(f"    {'+' if c['op'] == 'add' else '-'} {c['group']}: {rule_text(_rule_tuple(c['rule']), c['rule'].get('description', ''))}")
         if r["decided_by"]:
             print(f"    {r['status']} by {principal(r['decided_by'])} at {r['decided_at']}" + (f": {r['note']}" if r["note"] else ""))
+        if "expires_at" in r:  # only with an approval limit set
+            print(f"    the approval lasts until {r['expires_at']}" if r["expires_at"] > _now() else
+                  "    past the approval limit: the next read or apply withdraws it (unless AWS already holds part of it)")  # fmt: skip
     if not rows:
         print("no change requests" + (f" {args.status}" if args.status else ""))
     return 0
@@ -1491,6 +1722,24 @@ def cmd_approvals(args, store: Store) -> int:
     with store:
         store.set_approvals(args.state == "on", _caller_actor(args), args.reason)
     print(f"two-person approval is {'on' if store.approvals() else 'off'}")
+    return 0
+
+
+def cmd_approval_expiry(args, store: Store) -> int:
+    if args.days is not None:
+        if args.days != "off" and not args.days.isdigit():
+            raise SystemExit("give a number of days, or off")
+        if not args.reason.strip():
+            raise SystemExit("--reason is required to change the limit")
+        with store:
+            store.set_approval_max_age(0 if args.days == "off" else int(args.days), _caller_actor(args), args.reason)
+    days = store.approval_max_age()
+    print(f"an approved request can be applied for {days} day(s) after its approval; after that it is withdrawn and "
+          "must be proposed again" if days else "approved requests do not expire")  # fmt: skip
+    late = store.overdue()
+    if late:
+        print(f"{len(late)} approved request(s) are already past the limit (" + ", ".join(f"#{r['id']}" for r in late)
+              + "): the next read or apply of their region withdraws them")  # fmt: skip
     return 0
 
 
@@ -1666,12 +1915,13 @@ def cmd_create_group(args, store: Store) -> int:
     account = args.account or t.account
     store.require_enforce(account, "create security groups")
     ec2 = t.session(account).client("ec2", region_name=args.region)
-    ensure_current(store, ec2, account, args.region, t.actor)
-    gid = ec2.create_security_group(GroupName=args.name, Description=args.description, VpcId=args.vpc)["GroupId"]
-    live = read_live(ec2, account, [gid]).get(gid)
-    with store:
-        store.synced(account, args.region, gid, live, t.actor, "tool", "group-created", args.reason, args.ticket,
-                     desired_too=True)  # fmt: skip
+    with store.region_lock(account, args.region):  # a read between the create and its record would call it external
+        ensure_current(store, ec2, account, args.region, t.actor)
+        gid = ec2.create_security_group(GroupName=args.name, Description=args.description, VpcId=args.vpc)["GroupId"]
+        live = read_live(ec2, account, [gid]).get(gid)
+        with store:
+            store.synced(account, args.region, gid, live, t.actor, "tool", "group-created", args.reason, args.ticket,
+                         desired_too=True)  # fmt: skip
     print(gid)
     return 0
 
@@ -1801,6 +2051,11 @@ def _build_parser() -> argparse.ArgumentParser:
     q.add_argument("state", choices=("on", "off"))
     q.add_argument("--reason", required=True)
     add_profile_arg(q)
+    q = sub.add_parser("approval-expiry", help="how long an approval lasts before its request must be proposed again "
+                                               "(audited; off by default)")  # fmt: skip
+    q.add_argument("days", nargs="?", help="a number of days, or off; omit to show the limit")
+    q.add_argument("--reason", default="", help="required to change the limit")
+    add_profile_arg(q)
     q = sub.add_parser("mode", help="surveillance (report only, the default) or enforce (apply allowed), per account")
     q.add_argument("state", nargs="?", choices=("show", SURVEILLANCE, ENFORCE))
     q.add_argument("--account")
@@ -1885,7 +2140,7 @@ def main(argv=None) -> int:
                    "exec": cmd_exec, "apply": cmd_apply, "adopt": cmd_adopt, "create-group": cmd_create_group,
                    "log": cmd_log, "verify": cmd_verify, "propose": cmd_propose, "requests": cmd_requests,
                    "approve": cmd_decide, "reject": cmd_decide, "cancel": cmd_decide,
-                   "approvals": cmd_approvals, "mode": cmd_mode, "check": cmd_check,
+                   "approvals": cmd_approvals, "approval-expiry": cmd_approval_expiry, "mode": cmd_mode, "check": cmd_check,
                    "assets": cmd_assets, "asset-plan": cmd_asset_plan, "asset-propose": cmd_asset_propose,
                    "asset-apply": cmd_asset_apply, "asset-revert": cmd_asset_revert, "asset-log": cmd_asset_log}.get(args.cmd)  # fmt: skip
         try:

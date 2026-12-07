@@ -68,7 +68,11 @@ Each group's rules are held twice:
 `apply` refuses when AWS changed since it was last read: run `reconcile` first, so a person has
 seen the change before it is overwritten. `sg_tightener apply` and `sg_compact apply` refuse the
 same way, and also while the database has changes not applied yet. `revert` and `sg_extend`
-(break-glass) go ahead, warn, and record what they did.
+(break-glass) go ahead, warn, and record what they did. They change desired only by their own rules:
+any other change made outside the tool is still an external change waiting for `apply` or `adopt`,
+and any other change not applied yet (an approved request's too) is still waiting for `apply`. A
+rule they add or restore is wanted from then on, and one a revert takes away is not, whatever was
+waiting for that same rule. An approved request whose every change they made is marked applied.
 
 ---
 
@@ -115,7 +119,7 @@ python sg_db.py apply --region eu-west-1      # request 12 is marked applied onc
 ```
 
 - The approver must be a different AWS principal from the proposer; rejecting needs a note; only the
-  proposer can cancel. Each step is an audit entry (`request-proposed`, `request-approved`,
+  proposer can cancel (applying an approved group merge cancels it when a rule now names one of its groups). Each step is an audit entry (`request-proposed`, `request-approved`,
   `request-rejected`, `request-cancelled`, then `desired-changed` and `applied`).
 - `add`, `remove`, `exec` and `adopt` create requests. A plan from `sg_tightener plan` or
   `sg_compact plan` becomes one request with `propose --plan plan.json --reason "…"`.
@@ -123,6 +127,39 @@ python sg_db.py apply --region eu-west-1      # request 12 is marked applied onc
   plan. `sg_extend` (break-glass) and `revert` go straight through and are recorded as such.
 - `approvals off --reason "…"` (audited) makes the proposer's request approved at once, for a single
   operator.
+
+### How long an approval lasts
+
+By default an approval never runs out: an approved request can be applied a day or a year later.
+`approval-expiry DAYS --reason "…"` (audited, kept as `meta.approval_max_age_days` beside
+`meta.approvals`; `approval-expiry off` clears it, and with no argument it shows the limit) sets a
+limit. With a limit set:
+
+- An approved request that has not been applied within that many days of its **approval** is
+  withdrawn the next time its region is read (`reconcile`, the console's scheduled read) or applied
+  (`apply`, `asset-apply`, a merge or a block from the console). Apply withdraws it before anything is
+  sent to AWS, and says so. It applies to requests approved before the limit was set too.
+- Withdrawing a rule request takes out of *desired* what its approval put in (and puts back what it
+  took out), so nothing of it is left to apply. A change that another request still approved also
+  asks for stays until the last such request is withdrawn; a rule that was already in *desired*
+  through a request since applied stays. The request becomes `cancelled` with a note naming who had approved it and
+  when, and the audit trail gets `request-expired` and, per group, `desired-changed` with origin
+  `expired`.
+- It cannot be approved again: propose it again, so it is planned and approved on what the flow logs
+  show now.
+- A rule request AWS already holds in full is marked applied, not withdrawn. One AWS holds **in
+  part** is not withdrawn either, because taking back the rest could leave a group without the old
+  rule and without the one that replaces it: apply the rest, or put it back. "Holds" is what AWS
+  showed when last read, whoever made it so: an apply that failed half way, or a rule someone
+  removed by hand that the request also removes. An asset, merge or block request is withdrawn at
+  the limit whatever an earlier failed apply of it left in AWS (the audit trail has each step).
+- `requests` shows until when each approval lasts; `diff` and the console's apply preview name the
+  requests an apply will withdraw. A read or an apply that withdraws one says so in its log.
+- The limit is kept only by a version that knows it: an older sg-tightener writing to the same
+  database applies approved requests whatever their age.
+
+With `approvals off` the proposer's request is approved at once, so the clock starts at the proposal.
+`sg_extend` (break-glass) and `revert` never wait on an approval and are not affected.
 
 The [console](console.md) does all of this from a web page.
 
@@ -227,10 +264,11 @@ python sg_db.py show --region eu-west-1 --account 444455556666
 | `requests [--status pending] [--json]` | Change requests |
 | `approve ID [--note "…"]`, `reject ID --note "…"`, `cancel ID` | Decide a request (a different person), or withdraw your own |
 | `approvals on\|off --reason "…"` | Two-person approval (on by default) |
+| `approval-expiry [DAYS \| off] --reason "…"` | How many days an approval lasts before its request is withdrawn and must be proposed again (no limit by default; with no argument, shows it) |
 | `mode [show\|surveillance\|enforce] (--account ID \| --all) --reason "…" [--anyway]` | Surveillance (report only, the default) or enforce (apply) |
 | `check --regions R [--ou-id …] [--assets] [--sample N]` | DryRun every write on every group: can this identity apply here? Nothing changes |
 | `assets --region R [--account ID] [--json]` | Every network interface, its groups and whether it can have its own group |
-| `asset-plan --region R (--eni E \| --instance I) --approved approved.json [--out F]` | A group of its own for one asset, from its own flows |
+| `asset-plan --region R (--eni E \| --instance I) --approved approved.json [--out F]` | A group of its own for one asset, from its own flows. Flows to its address that an interface no longer in the region logged are kept too, and the plan says so |
 | `asset-propose --plan asset-plan.json --reason "…"`, `asset-apply ID [--yes]` | Propose it; apply it once approved (enforce mode) |
 | `asset-revert --region R --eni E --reason "…"`, `asset-log (--eni E \| --instance I) [--json]` | Put the asset's groups back; its history |
 
@@ -240,11 +278,23 @@ python sg_db.py show --region eu-west-1 --account 444455556666
 
 - **One database per estate.** Keep it on the host (or in the container volume) that runs
   sg-tightener, and run `reconcile` hourly from cron.
-- **Back it up.** `sqlite3 ~/.sg-tightener/sg.db ".backup /backups/sg-$(date +%F).db"` is safe while
-  the tools run. If it is lost, `import` rebuilds the groups and rules from AWS, but the history is
+- **Back it up.** `python sg_store.py backup` ([above](#where-it-is-kept)) is safe while the tools
+  run. If the database is lost, `import` rebuilds the groups and rules from AWS, but the history is
   gone.
-- **Concurrency.** Writers take an immediate lock (WAL mode), so two tools changing the database at
-  once queue rather than interleave.
+- **Concurrency.** Every write is one PostgreSQL transaction that first takes a lock all writers
+  share (an advisory lock), so two tools changing the database at once queue rather than interleave.
+  That lock is never held across a call to AWS. A second lock, one per account and region, covers a
+  whole operation on that region: a read (`reconcile`, the console's scheduled read) holds it from
+  before it asks AWS until it has recorded the answer, and an apply (`apply`, `exec`, `create-group`,
+  `asset-apply`, `asset-revert`, a merge or a block, each write by `sg_tightener`, `sg_compact` and
+  `sg_extend`) from before its first call until its last change is recorded. So a read never lands
+  in the middle of an apply and records the tool's own change as made outside it, and a second apply
+  of the same request waits for the first and is then refused because the request is applied. Only
+  operations on the same account and region wait for each other, for up to 60 seconds
+  (`SG_TIGHTENER_LOCK_WAIT`, in seconds; `0` waits without limit), and are then refused with "another
+  sg-tightener operation is running in …": nothing was changed, try again. The region lock belongs
+  to the database connection, so connect to PostgreSQL directly, not through a pooler that shares
+  connections between transactions.
 - **Permissions.** `apply` and `exec` need the write calls in
   [`iam-policy-write.json`](../iam-policy-write.json), including the egress ones and, for
   `create-group`, `ec2:CreateSecurityGroup`. `reconcile` needs `ec2:DescribeSecurityGroups` and,

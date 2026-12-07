@@ -117,7 +117,8 @@ def plan_rule(r: dict) -> dict:
     return {"key": f"{r['region']}|{r['group']}|{r['proto']}|{r['from']}|{r['to']}|{r['source']}",
             "region": r["region"], "group": r["group"], "gname": r.get("gname", ""), "proto": str(r["proto"]),
             "from": int(r["from"]), "to": int(r["to"]), "ports": r.get("ports", ""), "source": r["source"],
-            "v6": ":" in r["source"], "desc": r.get("desc", ""), "status": status, "note": r.get("note", ""),
+            "v6": ":" in r["source"], "open": sg_review.open_source(r["source"]), "desc": r.get("desc", ""),
+            "status": status, "note": r.get("note", ""),
             "action": action, "new": new, "addresses": allowed,
             "new_addresses": allowed if new is None else new_addr,
             "internal": internal, "new_internal": new_internal,
@@ -130,11 +131,11 @@ def plan_rule(r: dict) -> dict:
 
 
 def urgent(r: dict, action: str) -> bool:
-    """Critical: a rule open to the whole internet (0.0.0.0/0 or ::/0) through which no internet address was seen
+    """Critical: a rule open to the whole internet (0.0.0.0/0, ::/0 or a public IPv4 /16 or wider) through which no internet address was seen
     in the flow logs read. Everything it lets in from outside is exposure nothing uses, so narrowing or removing
     it comes first. Also on evidence cut at the row limit (the busiest connections were read): acting on what was
     seen is the user's call, and Rejected traffic opens a rule again if something outside was missed."""
-    return r.get("source") in ("0.0.0.0/0", "::/0") and action in ("tighten", "ports", "remove") and r.get("ext") == 0
+    return sg_review.open_source(r.get("source")) and action in ("tighten", "ports", "remove") and r.get("ext") == 0
 
 
 def _tup(direction: str, proto, frm, to, source: str) -> tuple:
@@ -244,13 +245,28 @@ def after(g: dict, groups: dict) -> set:
     return have
 
 
+def referenced(sources) -> set:
+    """The groups these rule sources (or destinations) name: "sg-..." or, for another account's, "account/sg-..."."""
+    return {s.rpartition("/")[2] for s in sources if s.rpartition("/")[2].startswith("sg-")}
+
+
+def named_in_store(store: sg_db.Store, region: str, ids) -> set:
+    """Which of these groups a rule in the database names. Every account's rules, as another account's group may
+    name one; and the rules wanted as well as those AWS holds, as an approved rule may not be applied yet."""
+    return set(ids) & referenced(x for (x,) in store.db.execute(
+        "SELECT DISTINCT source FROM rules WHERE region = ? AND source LIKE '%sg-%'", (region,)))
+
+
 def find_merges(plan_groups: list[dict], groups: dict, chosen: set | None = None) -> list[dict]:
     """Groups that can become one once tightened: same region, VPC and outbound rules, and every member keeps its
     near enough the same: see _fits. Only groups whose every interface can be moved
-    (not auto scaling, EKS, ECS or AWS-managed) are merged."""
+    (not auto scaling, EKS, ECS or AWS-managed) are merged, and never a group that a rule names as its source or
+    destination: moving interfaces between groups changes who that rule lets through, which no rule here shows."""
+    named = {region: referenced(t[4] for g in gs.values() for d in ("in", "out") for t in g.get(d) or {})
+             for region, gs in groups.items()}  # fmt: skip
     buckets: dict = {}
     for g in plan_groups:
-        if not g["movable"] or (chosen is not None and g["id"] not in chosen):
+        if not g["movable"] or (chosen is not None and g["id"] not in chosen) or g["id"] in named.get(g["region"], ()):
             continue
         outb = frozenset((groups[g["region"]][g["id"]].get("out") or {}).keys())
         buckets.setdefault((g["region"], g["vpc"], outb), []).append((g, after(g, groups)))
@@ -284,9 +300,6 @@ def find_merges(plan_groups: list[dict], groups: dict, chosen: set | None = None
     return merges
 
 
-OPEN = ("0.0.0.0/0", "::/0")
-
-
 def _private(net) -> bool:
     """Inside the private ranges the product uses. Not ipaddress's is_private, which also counts documentation
     and reserved ranges (203.0.113.0/24, 2001:db8::/32) that are public as far as a security group goes."""
@@ -302,7 +315,7 @@ def _fits(own: set, union: set) -> bool:
     extra = union - own
     if not extra:
         return True
-    if any(t[4] in OPEN for t in extra):
+    if any(sg_review.open_source(t[4]) for t in extra):
         return False
     have_ports, sources = {t[:4] for t in own}, {t[4] for t in own}
     new_ports = {t[:4] for t in extra} - have_ports
@@ -388,6 +401,16 @@ def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dic
     keep = set(chosen)
     picked = [g for g in p["groups"] if g["id"] in keep and g["changes"]]
     merges = [m for m in find_merges(p["groups"], groups, keep) if m["id"] in set(merge_ids)]
+    bad = []  # the plan saw this account's rules in AWS only: said here, by the names the page shows, not left out in silence
+    for m in merges:
+        named = named_in_store(store, m["region"], [x["id"] for x in m["members"]])
+        if named:
+            both = " + ".join(x["name"] for x in m["members"])
+            bad.append(f"{both} ({', '.join(x['name'] + ' ' + x['id'] for x in m['members'] if x['id'] in named)})")
+    if bad:
+        raise RemediateError(f"untick the merge of {'; of '.join(bad)} and propose again: a rule (in another account, or not "
+                             "applied yet) names the group in brackets as its source or destination, so merging would "
+                             "change who that rule lets through")  # fmt: skip
     if not picked and not merges:
         raise RemediateError("nothing chosen to change")
     made = []
@@ -487,12 +510,21 @@ def _free_rule_number(entries: list) -> int | None:
 def apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     """Carry out an approved block: each subnet's network ACL gets an inbound deny for the source, numbered
     ahead of its allows. An ACL that already denies it is left alone; one shared by several subnets is changed
-    once. The ACL entries can be deleted in AWS to undo it (each one is in the audit trail)."""
+    once. The ACL entries can be deleted in AWS to undo it (each one is in the audit trail, recorded as it is
+    added: a later ACL's create may fail, and the earlier entries are in AWS by then). An entry whose record
+    could not be written is noted by the next apply that reaches its ACL; until one does, the entry stays in
+    AWS with only the request itself on record. Under the region's lock, with the request read inside it: a
+    second apply of the same request waits for the first."""
+    with sg_db.applying(store, account, rid, actor):
+        return _apply_block(store, ec2, account, rid, actor)
+
+
+def _apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     r = store._request(rid)
     if r.get("kind") != "block":
         raise RemediateError(f"request #{rid} is not a block")
     if r["status"] != "approved":
-        raise RemediateError(f"request #{rid} is {r['status']}: it must be approved by a second person first")
+        raise RemediateError(f"request #{rid} is {r['status']}" + sg_db.why_not_approved(r))
     region, b = r["region"], r["changes"]
     store.require_enforce(account, "block a source at the network ACL")
     acls = ec2.describe_network_acls(Filters=[{"Name": "association.subnet-id", "Values": b["subnets"]}]).get("NetworkAcls", [])
@@ -500,26 +532,40 @@ def apply_block(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> 
         raise RemediateError(f"no network ACL found for {', '.join(b['subnets'])}: the subnets may be gone")
     v6 = ":" in b["cidr"]
     done, skipped = [], []
+
+    def record(action: str, aid: str, n: int, subs: list) -> None:
+        # "undo" only for an entry this request is known to have added: one that was found may be someone else's
+        with store:
+            store.audit(actor, "apply", action, account, region, aid,
+                        {"request": rid, "cidr": b["cidr"], "rule": n, "subnets": subs,
+                         "undo" if action == "nacl-deny-added" else "remove":
+                             f"aws ec2 delete-network-acl-entry --network-acl-id {aid} --rule-number {n} --ingress --region {region}"},
+                        f"request #{rid}: {r['reason']}", r["ticket"])  # fmt: skip
+
     for acl in acls:
         aid, entries = acl["NetworkAclId"], acl.get("Entries") or []
-        if any(not e.get("Egress") and e.get("RuleAction") == "deny" and (e.get("Ipv6CidrBlock") if v6 else e.get("CidrBlock")) == b["cidr"]
-               for e in entries):  # fmt: skip
+        subs = sorted(a["SubnetId"] for a in acl.get("Associations") or [] if a.get("SubnetId") in b["subnets"])
+        held = next((e for e in entries if not e.get("Egress") and e.get("RuleAction") == "deny"
+                     and (e.get("Ipv6CidrBlock") if v6 else e.get("CidrBlock")) == b["cidr"]), None)  # fmt: skip
+        if held:
             skipped.append(f"{aid}: already denies {b['cidr']}")
+            # Not on record for this request: an earlier apply added it and failed before it could say so, or
+            # the deny was there before. Noted, so the trail has its rule number and the command to remove it.
+            if not any(e["action"] in ("nacl-deny-added", "nacl-deny-found") and e["detail"].get("request") == rid
+                       for e in store.log(account=account, region=region, group_id=aid)):  # fmt: skip
+                record("nacl-deny-found", aid, held["RuleNumber"], subs)
             continue
         n = _free_rule_number(entries)
         if n is None:
             skipped.append(f"{aid}: no free rule number ahead of its allows; renumber its entries first")
             continue
+        # The create comes first, outside any transaction: the write lock is not held across an AWS call, and a
+        # connection lost during one cannot lose the record with it.
         ec2.create_network_acl_entry(NetworkAclId=aid, RuleNumber=n, Protocol="-1", RuleAction="deny", Egress=False,
                                      **({"Ipv6CidrBlock": b["cidr"]} if v6 else {"CidrBlock": b["cidr"]}))  # fmt: skip
-        subs = sorted(a["SubnetId"] for a in acl.get("Associations") or [] if a.get("SubnetId") in b["subnets"])
+        record("nacl-deny-added", aid, n, subs)
         done.append({"acl": aid, "rule": n, "subnets": subs})
     with store:
-        for d in done:
-            store.audit(actor, "apply", "nacl-deny-added", account, region, d["acl"],
-                        {"request": rid, "cidr": b["cidr"], "rule": d["rule"], "subnets": d["subnets"],
-                         "undo": f"aws ec2 delete-network-acl-entry --network-acl-id {d['acl']} --rule-number {d['rule']} --ingress --region {region}"},
-                        f"request #{rid}: {r['reason']}", r["ticket"])  # fmt: skip
         if done or not skipped or all("already denies" in s for s in skipped):
             store.db.execute("UPDATE requests SET status = 'applied', applied_at = ? WHERE id = ?", (sg_db._now(), rid))
     return {"cidr": b["cidr"], "added": done, "skipped": skipped}
@@ -529,17 +575,38 @@ def apply_merge(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> 
     """Carry out an approved merge: the target must already hold every rule the members need (apply the rule
     request first); then each member's interfaces carry the target instead. The emptied groups are left in place
     (on no interface, they protect nothing) for deleting later; each move can be undone from the interface's
-    History."""
+    History. Under the region's lock, with the request read inside it: a second apply of the same request waits
+    for the first."""
+    with sg_db.applying(store, account, rid, actor):
+        return _apply_merge(store, ec2, account, rid, actor)
+
+
+def _apply_merge(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     r = store._request(rid)
     if r.get("kind") != "merge":
         raise RemediateError(f"request #{rid} is not a merge")
     if r["status"] != "approved":
-        raise RemediateError(f"request #{rid} is {r['status']}: it must be approved by a second person first")
+        raise RemediateError(f"request #{rid} is {r['status']}" + sg_db.why_not_approved(r))
     region, m = r["region"], r["changes"]
     store.require_enforce(account, "merge security groups")
     ext = sg_db.ensure_current(store, ec2, account, region, actor)
     if ext:
         raise RemediateError(f"{len(ext)} group(s) were changed in AWS outside this tool: Refresh from AWS and review them first")
+    # asked again here: the request may be older than the rule, or than this check
+    named = named_in_store(store, region, [m["target"], *m["members"]])
+    if named:
+        why = (f"{', '.join(sorted(named))} is named as the source or destination of a rule: merging would change who "
+               "that rule lets through, so these groups are not merged")  # fmt: skip
+        with store:  # it can never be applied: closed, so it does not wait on the page for good. Who approved it is kept
+            # only while still approved: another apply may have finished it since it was read above
+            closed = store.db.execute("UPDATE requests SET status = 'cancelled', decided_by = ?, decided_at = ?, "
+                                      "note = TRIM(note || ' ' || ?) WHERE id = ? AND status = 'approved'",
+                                      (actor, sg_db._now(), f"Approved by {sg_db.principal(r['decided_by'])}. Cancelled "
+                                       f"when it came to be applied: {why}", rid)).rowcount  # fmt: skip
+            if closed:
+                store.audit(actor, "tool", "request-cancelled", account, region, ",".join([m["target"]] + m["members"]),
+                            {"request": rid, "named": sorted(named)}, why, r["ticket"])
+        raise RemediateError(f"request #{rid} is {'cancelled' if closed else 'no longer approved'}: {why}")
     have = store.rules(account, region, m["target"], "synced")
     missing = [x for x in m["need"] if sg_db._rule_tuple(x) not in have]
     if missing:

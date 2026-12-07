@@ -98,7 +98,7 @@ def test_twins_merge_but_never_onto_a_public_source(world):
     assert m["target_name"] == "app-servers"  # the one with the most interfaces
     for x in m["members"]:
         assert x["gain_addresses"] <= rem.MERGE_EXTRA_ADDRESSES and not x["gain_ports"]
-        assert all(r["source"] not in rem.OPEN for r in x["extra"])
+        assert not any(sg_review.open_source(r["source"]) for r in x["extra"])
 
 
 def test_fits_rules():
@@ -156,6 +156,12 @@ class FakeEC2:
         self.calls.append(kw)
 
 
+def _name(st, account, region, state, source):
+    """A rule of some other group that names ``source``."""
+    st.db.execute("INSERT INTO rules (account, region, group_id, state, direction, proto, from_port, to_port, source) "
+                  "VALUES (?, ?, 'sg-0db00000000000099', ?, 'in', 'tcp', 5432, 5432, ?)", (account, region, state, source))
+
+
 def _approved_merge(world):
     c = world["console"]
     p = c.remediation(ACCOUNT, 90)
@@ -164,7 +170,8 @@ def _approved_merge(world):
     st = sg_db.Store(world["db"])
     rid = next(r["id"] for r in st.requests() if r["kind"] == "merge")
     with st:
-        st.db.execute("UPDATE requests SET status = 'approved' WHERE id = ?", (rid,))
+        st.db.execute("UPDATE requests SET status = 'approved', decided_by = 'the approver', decided_at = '2020-01-01T00:00:00Z', "
+                      "note = 'looks fine.' WHERE id = ?", (rid,))
     return st, rid
 
 
@@ -185,8 +192,12 @@ def test_a_merge_waits_for_enforce_and_for_the_rules(world, monkeypatch):
 def test_a_merge_moves_the_interfaces_and_can_be_undone(world, monkeypatch):
     st, rid = _approved_merge(world)
     try:
+        r = st._request(rid)
         with st:
             st.set_mode(ACCOUNT, sg_db.ENFORCE, ACTOR, "test")
+            # rules naming another group, or this merge's target in another region, do not stand in its way
+            _name(st, ACCOUNT, r["region"], "synced", "sg-0other00000000001")
+            _name(st, ACCOUNT, "ap-made-up-1", "synced", r["changes"]["target"])
         m = st._request(rid)["changes"]
         monkeypatch.setattr(sg_db, "ensure_current", lambda *a, **k: [])
         monkeypatch.setattr(st, "rules", lambda *a, **k: {sg_db._rule_tuple(x): "" for x in m["need"]})
@@ -202,6 +213,135 @@ def test_a_merge_moves_the_interfaces_and_can_be_undone(world, monkeypatch):
         assert "asset-swapped" in events and "groups-merged" in events
     finally:
         st.close()
+
+
+_WEB = ("in", "tcp", 443, 443, "10.0.0.0/24")
+_ANY_OUT = ("out", "-1", -1, -1, "0.0.0.0/0")
+
+
+def _twins(a_extra=(), b_extra=(), db_rules=()):
+    """sg-a (the target, on more interfaces) and sg-b let in the same traffic; sg-db is on an interface that cannot
+    move, so it is never a member itself."""
+    def g(*rules):
+        return {"in": {t: "" for t in rules if t[0] == "in"}, "out": {t: "" for t in (_ANY_OUT, *rules) if t[0] == "out"}}
+
+    groups = {"eu-west-1": {"sg-a": g(_WEB, *a_extra), "sg-b": g(_WEB, *b_extra), "sg-db": g(*db_rules)}}
+    plan = [{"id": gid, "region": "eu-west-1", "vpc": "vpc-1", "name": gid, "enis": n, "movable": mv, "rules": []}
+            for gid, n, mv in (("sg-a", 3, True), ("sg-b", 2, True), ("sg-db", 1, False))]  # fmt: skip
+    return plan, groups
+
+
+def test_twins_with_no_rule_naming_them_merge():
+    assert [m["id"] for m in rem.find_merges(*_twins(db_rules=[("in", "tcp", 5432, 5432, "10.0.0.0/24")]))] == ["sg-a+sg-b"]
+
+
+@pytest.mark.parametrize("named", [
+    {"db_rules": [("in", "tcp", 5432, 5432, "sg-a")]},  # the target: sg-b's servers would reach the database
+    {"db_rules": [("in", "tcp", 5432, 5432, "sg-b")]},  # a member: its servers would lose the database
+    {"db_rules": [("out", "tcp", 5432, 5432, "sg-a")]},  # as a destination
+    {"db_rules": [("in", "tcp", 5432, 5432, "111122223333/sg-a")]},  # the way another account's group is written
+    {"a_extra": [("in", "tcp", 22, 22, "sg-a")], "b_extra": [("in", "tcp", 22, 22, "sg-a")]},  # by the twins themselves
+    {"a_extra": [("out", "tcp", 22, 22, "sg-b")], "b_extra": [("out", "tcp", 22, 22, "sg-b")]},
+], ids=["target", "member", "destination", "other-account-form", "twins-name-target", "twins-name-member-out"])  # fmt: skip
+def test_a_group_a_rule_names_is_never_merged(named):
+    assert rem.find_merges(*_twins(**named)) == []
+
+
+def test_a_group_a_rule_names_is_left_out_and_the_rest_still_merge():
+    plan, groups = _twins(db_rules=[("in", "tcp", 5432, 5432, "sg-b")])
+    groups["eu-west-1"]["sg-c"] = copy.deepcopy(groups["eu-west-1"]["sg-a"])
+    plan.append({**plan[0], "id": "sg-c", "name": "sg-c", "enis": 1})
+    assert [m["id"] for m in rem.find_merges(plan, groups)] == ["sg-a+sg-c"]
+
+
+@pytest.mark.parametrize("who, account, state, form", [
+    ("target", ACCOUNT, "synced", "{}"),
+    ("member", "999988887777", "synced", ACCOUNT + "/{}"),  # another account's group names it
+    ("target", ACCOUNT, "desired", "{}"),  # approved, not applied yet
+], ids=["target-same-account", "member-from-another-account", "target-by-a-rule-not-applied-yet"])  # fmt: skip
+def test_a_merge_is_cancelled_when_a_rule_names_one_of_its_groups_by_the_time_it_is_applied(world, monkeypatch, who, account, state, form):
+    st, rid = _approved_merge(world)
+    try:
+        r = st._request(rid)
+        m = r["changes"]
+        gid = m["target"] if who == "target" else m["members"][0]
+        with st:
+            st.set_mode(ACCOUNT, sg_db.ENFORCE, ACTOR, "test")
+            _name(st, account, r["region"], state, form.format(gid))
+        monkeypatch.setattr(sg_db, "ensure_current", lambda *a, **k: [])
+        monkeypatch.setattr(st, "rules", lambda *a, **k: {sg_db._rule_tuple(x): "" for x in m["need"]})
+        monkeypatch.setattr(sg_assets, "describe_assets", lambda ec2: pytest.fail("a refused merge reads no interfaces"))
+        ec2 = FakeEC2()
+        with pytest.raises(rem.RemediateError, match=f"{gid} is named as the source or destination"):
+            rem.apply_merge(st, ec2, ACCOUNT, rid, ACTOR)
+        assert ec2.calls == []
+        after = st._request(rid)
+        assert after["status"] == "cancelled" and gid in after["note"]  # closed: it could never be applied
+        assert after["decided_by"] == ACTOR and after["decided_at"] > "2026"  # by whoever went to apply it, then
+        # what the approver wrote stays, and who that was
+        assert after["note"].startswith("looks fine. Approved by the approver. Cancelled when it came to be applied: ")
+        with pytest.raises(rem.RemediateError, match=f"request #{rid} is cancelled: looks fine. Approved by"):
+            rem.apply_merge(st, ec2, ACCOUNT, rid, ACTOR)  # a second try says why, not "must be approved"
+        assert [d for (d,) in st.db.execute("SELECT detail FROM audit WHERE action = 'request-cancelled'") if gid in d]
+        with st:
+            st.db.execute("UPDATE requests SET status = 'rejected', note = '' WHERE id = ?", (rid,))
+        with pytest.raises(rem.RemediateError, match=f"request #{rid} is rejected$"):  # no note: nothing after it
+            rem.apply_merge(st, ec2, ACCOUNT, rid, ACTOR)
+    finally:
+        st.close()
+
+
+def test_a_merge_another_apply_finished_meanwhile_is_not_cancelled(world, monkeypatch):
+    st, rid = _approved_merge(world)
+    try:
+        r = st._request(rid)
+        with st:
+            st.set_mode(ACCOUNT, sg_db.ENFORCE, ACTOR, "test")
+            _name(st, ACCOUNT, r["region"], "synced", r["changes"]["target"])
+
+        def finished_elsewhere(*a, **k):  # after this apply read the request as approved
+            st.db.execute("UPDATE requests SET status = 'applied', note = 'done' WHERE id = ?", (rid,))
+            return []
+
+        monkeypatch.setattr(sg_db, "ensure_current", finished_elsewhere)
+        ec2 = FakeEC2()
+        with pytest.raises(rem.RemediateError, match=f"request #{rid} is no longer approved: "):
+            rem.apply_merge(st, ec2, ACCOUNT, rid, ACTOR)
+        after = st._request(rid)
+        assert (after["status"], after["note"], after["decided_by"]) == ("applied", "done", "the approver")
+        assert not list(st.db.execute("SELECT 1 FROM audit WHERE action = 'request-cancelled'"))
+        assert ec2.calls == []
+    finally:
+        st.close()
+
+
+@pytest.mark.parametrize("who, account, state, form", [
+    ("target", "999988887777", "synced", ACCOUNT + "/{}"),
+    ("target", ACCOUNT, "desired", "{}"),
+    ("member", ACCOUNT, "desired", "{}"),
+], ids=["target-by-another-account", "target-by-a-rule-not-applied-yet", "member-by-a-rule-not-applied-yet"])  # fmt: skip
+def test_proposing_a_merge_the_database_says_a_rule_names_is_refused_and_makes_no_request(world, who, account, state, form):
+    c = world["console"]
+    p = c.remediation(ACCOUNT, 90)
+    m = p["merges"][0]
+    gid = m["target"] if who == "target" else next(x["id"] for x in m["members"] if x["id"] != m["target"])
+    name = next(x["name"] for x in m["members"] if x["id"] == gid)
+    st = sg_db.Store(world["db"])
+    with st:
+        _name(st, account, m["region"], state, form.format(gid))
+    st.close()
+    body = {"account": ACCOUNT, "days": 90, "groups": [g["id"] for g in p["groups"]], "merges": [m["id"]]}
+    # named the way the page lists the merge, with the group that is in the way in brackets
+    said = rf"untick the merge of app-servers \+ app-servers-blue \({name} {gid}\) and propose again"
+    with pytest.raises(sg_console.ConsoleError, match=said) as exc:
+        c.remediate(body)
+    assert exc.value.status == 400
+    st = sg_db.Store(world["db"])
+    try:
+        assert st.requests() == []
+    finally:
+        st.close()
+    assert sorted(r["kind"] for r in c.remediate({**body, "merges": []})["requests"]) == ["rules"]  # unticked: the rest goes
 
 
 def test_flow_accounts_lists_read_accounts(world):
@@ -302,5 +442,17 @@ def test_open_to_all_with_no_internet_traffic_is_critical():
     assert not rem.plan_rule({**base, "source": "0.0.0.0/0", "status": "open", "ext": 0})["urgent"], "kept: web on a public LB"
     assert not rem.plan_rule({**base, "source": "10.0.0.0/8", "status": "unused", "ext": 0})["urgent"]
     assert rem.plan_rule({**base, "source": "::/0", "status": "unused", "ext": 0})["urgent"]
+    assert rem.plan_rule({**base, "source": "41.0.0.0/8", "status": "unused", "ext": 0})["urgent"], "as open as /0"
+    assert not rem.plan_rule({**base, "source": "41.0.0.0/17", "status": "unused", "ext": 0})["urgent"]
+    assert rem.plan_rule({**base, "source": "41.0.0.0/8", "status": "unused", "ext": 0})["open"]
+    assert not rem.plan_rule({**base, "source": "41.0.0.0/17", "status": "unused", "ext": 0})["open"]
     assert sg_review._external({"10.0.0.5": [3, 0], "100.64.1.1": [2, 0], "8.8.8.8": [4, 0], "fd00::1": [1, 0],
                                 "203.0.113.7": [5, 0]}) == 9, "anything not private is from outside"
+
+
+def test_a_merge_never_adds_a_port_open_to_the_internet():
+    own = {("in", "6", 443, 443, "10.1.0.0/24")}
+    for src in ("0.0.0.0/0", "0.0.0.0/1", "52.0.0.0/8", "::/0"):
+        assert not rem._fits(own | {("in", "6", 443, 443, src)}, own | {("in", "6", 443, 443, src), ("in", "6", 8443, 8443, src)}), src
+    assert rem._fits(own | {("in", "6", 443, 443, "52.0.0.0/17")},
+                     own | {("in", "6", 443, 443, "52.0.0.0/17"), ("in", "6", 8443, 8443, "52.0.0.0/17")})

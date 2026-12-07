@@ -132,6 +132,14 @@ def test_the_profile_is_kept_and_read_back(monkeypatch):
     assert sg_profile.cached("111122223333")["at"] > 0
 
 
+@pytest.mark.parametrize("account", ["../sso", "sso", "", None, "11112222333", "111122223333\n", "1111222233334"])
+def test_only_an_account_id_names_a_kept_profile(account):
+    with pytest.raises(KeyError):
+        sg_profile.cached(account)
+    with pytest.raises(KeyError):
+        sg_profile.save(account, {"at": 1})
+
+
 def test_msk_clusters_are_counted_and_an_older_summary_has_none_rather_than_zero():
     """Owner, 2026-11-25: the hero shows MSK (Kafka) clusters."""
     prof = sg_profile.read(_Sess(), "111122223333", ["af-south-1", "eu-west-1"], _CE())
