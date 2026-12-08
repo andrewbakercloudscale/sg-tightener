@@ -17,3 +17,97 @@ def test_the_fast_ip_address_parser_agrees_with_ipaddress():
         assert sg_ipintel._v4(s) == _slow(ipaddress.IPv4Address, s), s
     for s in v6:
         assert sg_ipintel._v6(s) == _slow(ipaddress.IPv6Address, s), s
+
+
+def test_one_failed_feed_keeps_that_providers_old_ranges(tmp_path, monkeypatch):
+    import sg_ipintel as ipintel
+
+    feeds = {url: name for name, url, _ in ipintel.SAAS_FEEDS} | {url: name for name, url in ipintel.THREAT_FEEDS}
+    good = {"Okta": b'{"us": {"ip_ranges": ["198.51.100.0/24"]}}', "Fastly": b'{"addresses": ["203.0.113.0/24"]}',
+            "Cloudflare": b"104.16.0.0/13\n", "Feodo Tracker botnet C2": b"162.243.103.246\n",
+            "blocklist.de attacker": b"45.33.32.156\n", "GitHub": b'{"hooks": ["192.30.252.0/22"]}'}
+    down: dict = {}
+
+    def fake(url, timeout=30):
+        name = feeds.get(url)
+        if name in down:
+            return down[name]()
+        if name in good:
+            return good[name]
+        raise OSError("not in this test")
+
+    def offline():
+        raise OSError("down")
+
+    old = ipintel.DATA_DIR
+    ipintel.set_data_dir(tmp_path)
+    monkeypatch.setattr(ipintel, "_get", fake)
+    try:
+        ipintel.refresh(force=True)
+        down.update({"Okta": offline, "blocklist.de attacker": offline, "GitHub": offline,
+                     "Fastly": lambda: b"[]"})  # an error page that parses to no ranges counts as failed
+        ipintel.refresh(force=True)
+        intel = ipintel.get()
+        assert "Okta" in intel.label("198.51.100.7")["name"]
+        assert "Fastly" in intel.label("203.0.113.7")["name"]
+        assert "Cloudflare" in intel.label("104.16.0.1")["name"]
+        assert intel.label("192.30.252.1")["name"] == "GitHub (hooks)"  # saved under "Name (detail)"
+        assert intel.label("45.33.32.156")["group"] == "threat"
+        assert intel.label("162.243.103.246")["group"] == "threat"
+        rows = ipintel._read_json(ipintel._dir() / "saas.json")
+        assert len(rows) == len(set(rows))
+    finally:
+        ipintel.set_data_dir(old)
+
+
+def _feeds_stub(good: dict, down: set):
+    import sg_ipintel as ipintel
+
+    feeds = {url: name for name, url, _ in ipintel.SAAS_FEEDS} | {url: name for name, url in ipintel.THREAT_FEEDS}
+
+    def fake(url, timeout=30):
+        name = feeds.get(url)
+        if name in good and name not in down:
+            return good[name]
+        raise OSError("down")
+    return fake
+
+
+def test_a_refresh_with_every_feed_down_writes_nothing(tmp_path, monkeypatch):
+    import sg_ipintel as ipintel
+    import sg_store
+
+    down: set = set()
+    good = {"Okta": b'{"us": {"ip_ranges": ["198.51.100.0/24"]}}', "blocklist.de attacker": b"45.33.32.156\n"}
+    old = ipintel.DATA_DIR
+    ipintel.set_data_dir(tmp_path)
+    monkeypatch.setattr(ipintel, "_get", _feeds_stub(good, down))
+    try:
+        assert {"saas", "threat"} <= set(ipintel.refresh(force=True))
+        names = [ipintel._dir() / "saas.json", ipintel._dir() / "threat.json"]
+        before = sg_store.stamps(names)
+        down.update(good)
+        assert ipintel.refresh(force=True) == {}  # nothing new, so nothing is written and the next run tries again
+        assert sg_store.stamps(names) == before
+    finally:
+        ipintel.set_data_dir(old)
+
+
+def test_a_failed_feed_keeps_its_place_in_the_feed_order(tmp_path, monkeypatch):
+    import sg_ipintel as ipintel
+
+    google = b'{"prefixes": [{"ipv4Prefix": "192.0.2.0/24"}]}'  # in both of Google's lists, as some real prefixes are
+    good = {"Google Cloud (a customer's server)": google, "Google": google,
+            "Feodo Tracker botnet C2": b"45.33.32.156\n", "blocklist.de attacker": b"45.33.32.156\n"}
+    down: set = set()
+    old = ipintel.DATA_DIR
+    ipintel.set_data_dir(tmp_path)
+    monkeypatch.setattr(ipintel, "_get", _feeds_stub(good, down))
+    try:
+        for step in ("all up", "two down"):
+            ipintel.refresh(force=True)
+            assert ipintel.get().label("45.33.32.156")["name"] == "Feodo Tracker botnet C2", step
+            assert ipintel.get().label("192.0.2.7")["name"] == "Google Cloud (a customer's server)", step
+            down.update({"Feodo Tracker botnet C2", "Google Cloud (a customer's server)"})
+    finally:
+        ipintel.set_data_dir(old)
