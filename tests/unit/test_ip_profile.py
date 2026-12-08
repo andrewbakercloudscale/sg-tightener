@@ -145,7 +145,7 @@ def test_the_apply_preview_says_who_each_added_source_is(book):
 
 
 def test_the_page_looks_up_addresses_and_shows_them_before_a_fix_and_an_apply():
-    page = (Path(sg_console.__file__).parent / "assets" / "sg_console.html").read_text()
+    page = (Path(sg_console.__file__).parent / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert 'id="ipQ"' in page and "/api/ip?ip=" in page and 'id="fixWho"' in page
     assert "c.who?.answers" in page
     assert ("seen", "all") in sg_console.WARM

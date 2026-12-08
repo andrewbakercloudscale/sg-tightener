@@ -240,12 +240,12 @@ def test_risk_overview_compares_every_account_read(console):
 
 
 def test_remediate_has_a_box_to_find_an_account():
-    page = sg_console.ASSET.read_text()
+    page = sg_console.ASSET.read_text(encoding="utf-8")
     assert 'id="xFind"' in page and '$("xFind").value' in page
 
 
 def test_the_page_has_the_risk_overview():
-    page = sg_console.ASSET.read_text()
+    page = sg_console.ASSET.read_text(encoding="utf-8")
     for needle in ('data-tab="macro"', 'id="tab-macro"', 'id="mHeat"', 'id="mOwner"', 'id="mOverTime"', 'id="mExposure"',
                    'id="mLetIn"', 'id="mBlind"', "/api/macro", 'data-tab="over"', 'id="oTiles"', 'id="oAccounts"',
                    'id="oAssets"', 'id="oRagTime"', 'id="oWins"', 'id="mFocus"', 'id="mOwn"', 'id="mOwnTag"', 'data-lens="external"',
@@ -272,7 +272,7 @@ def test_overview_shows_each_accounts_mode_and_assets(console):
 def test_rejected_traffic_tab_has_new_ipv6_and_origin_filters():
     import pathlib
 
-    page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text()
+    page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text(encoding="utf-8")
     for needle in ('id="fNew"', 'id="fWhere"', "r.new", "r.v6", "r.internal", "r.scan", "first seen"):
         assert needle in page, needle
 
@@ -615,7 +615,7 @@ def test_an_unexpected_failure_is_explained_in_words_someone_can_act_on():
 def test_remediate_has_an_audit_of_every_rule_before_and_after_and_why():
     import pathlib
 
-    page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text()
+    page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text(encoding="utf-8")
     assert 'id="xAudit"' in page and '<dialog id="auditDlg"' in page, "Explain beside Before and after opens the audit"
     for col in ("<th style=\"width:24%\">Before</th>", "<th style=\"width:24%\">After</th>", "<th>Why</th>"):
         assert col in page
@@ -633,14 +633,14 @@ def test_explain_buttons_look_like_buttons():
     """A quiet (borderless) Explain reads as a label, not a button."""
     import pathlib
     import re
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     for tag in re.findall(r"<button[^>]*>Explain</button>", page):
         assert "quiet" not in tag, tag
 
 
 def test_audit_exports_to_pdf_printing_only_the_audit():
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert 'id="auditPdf"' in page and ">Export to PDF</button>" in page
     assert "body.print-audit > *:not(#auditPrint) { display: none !important; }" in page
     assert '$("auditPdf").addEventListener("click", auditPdf)' in page
@@ -648,7 +648,7 @@ def test_audit_exports_to_pdf_printing_only_the_audit():
 
 def test_remediate_can_propose_a_single_group():
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert 'data-xp="${esc(g.id)}"' in page and ">Propose this group</button>" in page
     assert "proposeFix(b, [b.dataset.xp], [])" in page
 
@@ -656,7 +656,7 @@ def test_remediate_can_propose_a_single_group():
 def test_change_request_has_a_cancel_button_at_the_top_for_its_proposer():
     """With 1,239 changes listed, a Withdraw button at the bottom of the card could not be found."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     head = page[page.index("proposed by ${who(r.proposer)}"):]
     head = head[:head.index("<ul>${changes}</ul>")]
     assert 'data-dec="cancel|${r.id}"' in head and ">Cancel request</button>" in head
@@ -667,7 +667,7 @@ def test_change_request_has_a_cancel_button_at_the_top_for_its_proposer():
 def test_change_requests_page_switches_two_person_approval():
     import pathlib
     import sg_console
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert 'id="rTwo"' in page and 'api("/api/approvals", {on: e.target.checked})' in page
     assert "mine && S.approvals" in page  # with it off, the proposer gets Approve and Reject
     assert hasattr(sg_console.Console, "set_approvals")
@@ -676,14 +676,14 @@ def test_change_requests_page_switches_two_person_approval():
 def test_audit_trail_has_fixed_column_widths_and_folds_long_entries():
     """A 1,239-change request squeezed What into one word a line and pushed Where off the screen."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert '<table class="trail-t"><colgroup>' in page and ".trail-t { table-layout: fixed;" in page
     assert "more change(s)</summary>" in page and "groups in all</summary>" in page
 
 
 def test_switching_account_never_leaves_the_last_accounts_summary_showing():
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     body = page[page.index("async function loadHero(a, read) {"):]
     body = body[:body.index("const HERO_ICON")]
     assert "box.dataset.acct !== a" in body and "Loading the account summary" in body
@@ -765,7 +765,7 @@ def test_an_unconfirmed_read_is_priced_again_after_a_restart_but_never_read_with
 def test_a_read_waiting_for_a_yes_says_so_on_the_disabled_button():
     """The greyed-out Re-read button read as broken while the read waited for confirmation."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert '"Waiting for your yes below"' in page and "Not read yet: press the button below to start." in page
     assert 'day${Math.round(a.days) === 1 ? "" : "s"} of flow logs' in page
 
@@ -773,7 +773,7 @@ def test_a_read_waiting_for_a_yes_says_so_on_the_disabled_button():
 def test_one_re_read_button_on_remediate():
     """The summary's own Read again sat beside Re-read this account, which reads the summary too."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     hero = page[page.index("function drawHero(p, refreshing) {"):]
     hero = hero[:hero.index("function exportFixPdf")]
     assert ">Read again</button>" not in hero and "Read again" not in hero
@@ -783,7 +783,7 @@ def test_every_button_has_a_border():
     """Borderless 'quiet' buttons (Stop, Cancel, Explain) read as plain text: every button is drawn as one."""
     import pathlib
     import re
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     for rule in re.findall(r"\.btn[^{]*\{[^}]*\}", page):
         assert "border-color: transparent" not in rule and "border: 0" not in rule and "border: none" not in rule, rule
 
@@ -791,7 +791,7 @@ def test_every_button_has_a_border():
 def test_security_groups_does_not_repeat_remediate_and_shows_a_loader():
     """It had its own copy of the flow-log plan, built in the request, which hung the tab on a large account."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     body = page[page.index("async function loadGroups() {"):]
     body = body[:body.index("const PN = ")]
     assert "/api/verdicts" not in body and "loading(`Loading the security groups" in body
@@ -801,7 +801,7 @@ def test_security_groups_does_not_repeat_remediate_and_shows_a_loader():
 def test_security_groups_is_part_of_remediate_not_a_second_tab():
     """'security groups seems the same as remediate... why do we have 2 tabs?': one tab, the rules at its end."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     fix = page[page.index('id="tab-fix"'):]
     fix = fix[:fix.index("</section>")]
     assert 'id="fixRules"' in fix and 'id="groupList"' in fix and 'id="proposeBox"' in fix
@@ -814,7 +814,7 @@ def test_buttons_are_never_the_colour_of_the_card():
     """'buttons should never be white on white': a plain button is filled with a tint, not the card surface."""
     import pathlib
     import re
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     for rule in re.findall(r"(?m)^\.btn(?:\.quiet|\.danger|\[disabled\][^{]*)?(?::hover)?\s*\{[^}]*\}", page):
         assert "background: var(--surface)" not in rule and "background: var(--surface-2)" not in rule, rule
     assert "--btn-bg: color-mix(in srgb, var(--accent)" in page
@@ -823,7 +823,7 @@ def test_buttons_are_never_the_colour_of_the_card():
 def test_the_read_waiting_for_a_yes_flashes_its_button_and_buttons_sit_clear_of_text():
     """'make the button flash' / 'sometimes gap is v small': the confirm button pulses and sits on its own row."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert 'class="btn sm primary pulse" data-rr="confirm"' in page and ".btn.pulse { animation: pulse" in page
     assert '<div class="acts"><button class="btn sm primary pulse" data-rr="confirm"' in page
     assert '<div class="acts"><button class="btn sm" data-rr="stop"' in page
@@ -832,7 +832,7 @@ def test_the_read_waiting_for_a_yes_flashes_its_button_and_buttons_sit_clear_of_
 def test_critical_rules_and_explicit_no_outside_traffic_are_shown():
     """Critical open-to-all rules come first; the evidence says outright when nothing came from outside."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert "T.urgent ?" in page and 'class="pill crit"' in page and "(b.urgent || 0) - (a.urgent || 0)" in page
     assert "No traffic from outside your network:" in page and 'const OUTSIDE = ["aws", "saas", "internet"]' in page
     assert "<b>none</b>" in page
@@ -843,7 +843,7 @@ def test_the_propose_bar_does_not_float_over_the_page():
     """A sticky bar sat on top of the asset tiles mid-page (and in the PDF)."""
     import pathlib
     import re
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     rule = re.search(r"\.fix-go \{[^}]*\}", page).group(0)
     assert "sticky" not in rule and "fixed" not in rule
 
@@ -856,7 +856,7 @@ def test_spawned_plan_and_report_processes_use_the_consoles_data_directory(tmp_p
     got = sg_console._child_data_dir()
     assert got["initializer"] is sg_console._child_init and got["initargs"] == (str(tmp_path), False)
     import pathlib
-    src = pathlib.Path(sg_console.__file__).read_text()
+    src = pathlib.Path(sg_console.__file__).read_text(encoding="utf-8")
     assert src.count("**_child_data_dir(") == 4, "every process pool: plans, reports, whole-account reports and one-off builds"
     seen = []
     monkeypatch.setattr(sg_ipintel, "set_data_dir", seen.append)
@@ -875,7 +875,7 @@ def test_report_builds_are_throttled_and_one_kind_rebuilds_alone():
 def test_the_audit_trail_shows_interfaces_that_came_or_went_not_undefined():
     """'assets-imported' entries listed '+ undefined undefined': their rows are interfaces, not rules."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     body = page[page.index('$("auditRows").innerHTML'):][:1500]
     assert "r.eni" in body and "r.instance" in body
 
@@ -883,7 +883,7 @@ def test_the_audit_trail_shows_interfaces_that_came_or_went_not_undefined():
 def test_an_asset_request_says_which_rules_go_and_which_replace_them():
     """The pills read 'narrowed' on a rule that is dropped and 'to' on its replacement."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text()
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert ">not carried over</span> ${ruleLine(c)}" in page and ">in its place</span> ${ruleLine(c)}" in page
 
 
