@@ -143,8 +143,11 @@ def _covered(rule, by: list) -> bool:
 
 
 def hit_key(gid: str, rule) -> str:
-    """How flow-log hits are keyed for apply's removal order: group|protocol|from|to|source (inbound rules)."""
-    return f"{gid}|{rule[1]}|{rule[2]}|{rule[3]}|{rule[4]}"
+    """How flow-log hits and verdicts are keyed: group|protocol|from|to|source (inbound rules), in the review's
+    spelling (sg_review._rule: protocol numbers, all ports 0-65535), whichever spelling ``rule`` is in."""
+    p = {"tcp": "6", "udp": "17", "icmp": "1", "icmpv6": "58"}.get(str(rule[1]), str(rule[1]))
+    lo, hi = (0, 65535) if p == "-1" or int(rule[2]) == -1 else (int(rule[2]), 65535 if int(rule[3]) == -1 else int(rule[3]))
+    return f"{gid}|{p}|{lo}|{hi}|{rule[4]}"
 
 
 def _impact(rule, want: list, hit=None) -> tuple:
