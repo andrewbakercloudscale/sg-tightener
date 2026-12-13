@@ -4666,9 +4666,10 @@ def each_region(fn, regions: Sequence[str], workers: int = REGION_WORKERS) -> li
         return list(pool.map(gated, regions))
 
 
-def plan_read(sess, doc: dict, regions: Sequence[str], days: int, now: float, say=LOG.info) -> list[tuple]:
+def plan_read(sess, doc: dict, regions: Sequence[str], days: int, now: float, say=LOG.info,
+              regroup: bool = True) -> list[tuple]:
     """Take each region's snapshot and rule history into ``doc`` (the regions at once) and return the
-    slices still to read."""
+    slices still to read. ``regroup`` False leaves hours that missed log groups (missed_groups) to a later read."""
     safe = SafeSession(sess)
 
     def fetch(region):
@@ -4704,7 +4705,7 @@ def plan_read(sess, doc: dict, regions: Sequence[str], days: int, now: float, sa
             doc["chunks"] = [c for c in doc["chunks"] if c["r"] != region or "egr" in c]
         drop_stale_tails(doc, region, now)
         have = [(c["s"], c["e"]) for c in doc["chunks"] if c["r"] == region and c["st"] in ("ok", "cut")
-                and not c.get("tail") and not coarse_cut(c) and not missed_groups(doc, c)]  # fmt: skip
+                and not c.get("tail") and not coarse_cut(c) and not (regroup and missed_groups(doc, c))]  # fmt: skip
         vpcs = _vpc_ranges(entry["snapshot"])
         span = None if _whole(entry) else entry.get("slice")  # how short slices had to be to fit the row limit
         tasks += [(region, a, b, qsets, vpcs) for s, e in plan(now, days, have) for a, b in _pieces(s, e, span)]
@@ -4746,9 +4747,9 @@ def missed_groups(doc: dict, c: dict) -> bool:
     that for one format: the groups after the 50th were never read, so it is read again and replaced."""
     if "g50" in c:
         return False
+    # a slice does not say whether Athena or Logs Insights read it (Athena may have been set up since), so an
+    # hour Athena could read now is read again too: once, and through Athena
     qsets = (doc["regions"].get(c["r"]) or {}).get("query_sets") or []
-    if any(q.get("s3") and c["s"] >= (q.get("since") or 0) for q in qsets):  # read through Athena: no such limit
-        return False
     return any(len(q.get("groups") or []) > INSIGHTS_MAX_GROUPS for q in qsets)
 
 
@@ -5307,7 +5308,9 @@ def watch_once(sess, args, now: float | None = None) -> dict:
     doc = load(account) or new_doc(account, args.name or "")
     if args.name:
         doc["name"] = args.name
-    tasks = plan_read(sess, doc, regions, 1, now, say=LOG.debug)
+    # not the one-off re-read of hours that missed log groups: a whole day at once could pass --max-cost on every
+    # run, and watch would then read nothing again; `read` does it
+    tasks = plan_read(sess, doc, regions, 1, now, say=LOG.debug, regroup=False)
     if getattr(args, "tail", True):
         tasks += plan_tail(doc, regions, now)
     # hours that failed wait an hour, then two, then four, then six at a time: every try bills the queries that work

@@ -1550,7 +1550,7 @@ def _groups_doc(n):
     return doc, old, start
 
 
-def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups_were_missed():
+def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups_were_missed(monkeypatch):
     many, old, start = _groups_doc(60)
     few, _, _ = _groups_doc(40)
     now = start + 3 * 3600
@@ -1558,7 +1558,7 @@ def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups
     assert sg_review.missed_groups(many, old) and not sg_review.missed_groups(few, few["chunks"][0])
     on_s3, s3_old, _ = _groups_doc(60)
     on_s3["regions"]["eu-west-1"]["query_sets"].append({"format": sg_review.DEFAULT_FORMAT, "s3": "1", "since": start})
-    assert not sg_review.missed_groups(on_s3, s3_old), "an hour read through Athena never missed groups"
+    assert sg_review.missed_groups(on_s3, s3_old), "a slice does not say how it was read: Athena may be newer"
     assert missing(many) == missing(few) + 1, "the hour that missed groups 51 to 60 is read again"
 
     logs = _Logs()
@@ -1567,13 +1567,9 @@ def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups
         def client(self, *_a, **_k):
             return logs
 
-    orig = sg_review.save
-    sg_review.save = lambda d: None
-    try:
-        qsets = many["regions"]["eu-west-1"]["query_sets"]
-        sg_review.run_read(Sess(), many, [("eu-west-1", start, start + 3600, qsets, ["10.0.0.0/16"])], 1, now)
-    finally:
-        sg_review.save = orig
+    monkeypatch.setattr(sg_review, "save", lambda d: None)
+    qsets = many["regions"]["eu-west-1"]["query_sets"]
+    sg_review.run_read(Sess(), many, [("eu-west-1", start, start + 3600, qsets, ["10.0.0.0/16"])], 1, now)
     assert old not in many["chunks"], "replaced, not counted twice"
     (new,) = many["chunks"]
     assert new["g50"] == 1 and any(r[2] == "eni-55" for r in new["rows"])
@@ -1590,6 +1586,8 @@ def test_plan_read_asks_again_for_an_hour_that_missed_groups(monkeypatch):
         monkeypatch.setattr(sg_review, "rule_history", lambda *_a: {"events": [], "whole_since": now, "read": True})
         tasks = sg_review.plan_read(object(), doc, ["eu-west-1"], 1, now)
         assert any(s <= start < e for _r, s, e, *_ in tasks) is again
+        tasks = sg_review.plan_read(object(), doc, ["eu-west-1"], 1, now, regroup=False)  # as watch asks
+        assert not any(s <= start < e for _r, s, e, *_ in tasks), "left to a later read"
 
 
 def test_coverage_measures_today_up_to_the_scan_not_up_to_now():

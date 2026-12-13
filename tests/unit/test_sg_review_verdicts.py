@@ -168,7 +168,7 @@ def test_watch_reads_the_gap_posts_new_items_and_keeps_quiet_next_time(monkeypat
     monkeypatch.setattr(sg_review, "_session", lambda profile: _Sess(demo.ACCOUNT))
     sg_review.save(demo.build_doc(demo.ACCOUNT, time.time(), 7))
     asked = []
-    monkeypatch.setattr(sg_review, "plan_read", lambda sess, doc, regions, days, now, say=None: asked.append(days) or [])
+    monkeypatch.setattr(sg_review, "plan_read", lambda sess, doc, regions, days, now, say=None, regroup=True: asked.append(days) or [])
     monkeypatch.setattr(sg_review, "plan_tail", lambda doc, regions, now: asked.append("tail") or [])
     posted = []
     monkeypatch.setattr(sg_review, "post_slack", lambda url, text: posted.append((url, text)))
@@ -216,6 +216,23 @@ def test_tail_reads_to_five_minutes_ago_and_gives_way_to_the_hourly_read():
     later = now + 3600  # the hourly read now covers the tail: it goes, and the tail starts at the new hour
     (t3,) = sg_review.plan_tail(doc, ["r"], later)
     assert not [c for c in doc["chunks"] if c.get("tail")] and t3[1] == sg_review.read_end(later)
+
+
+def test_watch_leaves_the_re_read_of_hours_that_missed_log_groups_to_read(monkeypatch):
+    """A whole day read again at once could pass --max-cost on every run, and watch would then never read."""
+    sg_review.save(demo.build_doc(demo.ACCOUNT, time.time(), 7))
+    asked = []
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: asked.append(k) or [])
+    monkeypatch.setattr(sg_review, "plan_tail", lambda *a, **k: [])
+    monkeypatch.setattr(sg_review, "fresh_items", lambda items, *a, **k: [])
+
+    class A:
+        regions, name, max_cost, min_severity, repeat, alerts = demo.REGION, "", 0.5, "medium", 24, "refused"
+        slack = email_to = names = None
+        onprem = internal = ""
+
+    sg_review.watch_once(_Sess(demo.ACCOUNT), A())
+    assert [k.get("regroup") for k in asked] == [False]
 
 
 def test_watch_skips_a_read_over_the_cost_cap(monkeypatch):
