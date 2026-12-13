@@ -140,13 +140,17 @@ def archived(f: dict, now: str | None = None) -> dict:
     return {**f, "UpdatedAt": now or _now(), "RecordState": "ARCHIVED", "Workflow": {"Status": "RESOLVED"}}
 
 
-def plan(findings: list[dict], state: dict, scope: str, now: str | None = None) -> list[dict]:
+def plan(findings: list[dict], state: dict, scope: str, now: str | None = None, archive: bool = True) -> list[dict]:
     """What to send for one account and region (`scope`): today's findings, plus the ones sent before that are
-    gone now, archived. `state` keeps, per scope, the findings sent last time; it is updated."""
+    gone now, archived. `state` keeps, per scope, the findings sent last time; it is updated. With
+    `archive=False` (this run's scan was incomplete) nothing is archived and the earlier entries stay in state."""
     sent = state.setdefault("securityhub", {}).setdefault(scope, {})
     current = {f["Id"]: f for f in findings}
     gone = [archived(f, now) for fid, f in sent.items() if fid not in current and f.get("RecordState") == "ACTIVE"]
-    state["securityhub"][scope] = {fid: _slim(f) for fid, f in current.items()}
+    kept = {} if archive else sent
+    if not archive:
+        gone = []
+    state["securityhub"][scope] = {**kept, **{fid: _slim(f) for fid, f in current.items()}}
     return list(current.values()) + gone
 
 
