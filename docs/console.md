@@ -240,8 +240,10 @@ red. A very wide range that is not one of those two, such as `0.0.0.0/1`, is not
 to case and whatever the account and role: `AWSReservedSSO_Admin_…/alice` and `AWSReservedSSO_ReadOnly_…/alice`,
 in the same account or another, are one person, and `…/alice` and `…/bob` are two. Identity Center sets the
 session name to the user name, so for its permission sets this is exact. For any other role the caller chooses
-the session name, so there the check is only as good as how sessions are named. For an IAM user it is the user
-name in its account. Any other principal is compared as its whole ARN.
+the session name, so there the check is only as good as how sessions are named, and two people sharing a role
+with a fixed session name are one person to it. For an IAM user it is the user name in its account, so an IAM
+user and a role session are never the same person, even when switching role keeps the user name as the session
+name. Any other principal is compared as its whole ARN.
 
 The check is only as strong as access to the database: anyone with its DSN can write requests directly.
 

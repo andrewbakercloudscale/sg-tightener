@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Two-person approval compares the person, not the whole ARN**: an assumed role is its session name (any case, account or role), so one person in two Identity Center permission sets or accounts can no longer approve their own request; an IAM user is its name in its account. The Change requests page offers Approve by the same rule. On a shared role with a fixed session name, two people now count as one.
 - **`plan` holds back a group reached only by replies and approved scanners**: a rule covering ports from 32768 up was narrowed to the servers the group's own host called (replies, which security groups admit anyway) and to scanners, as if they were clients, with no warning that no client was seen. Such a group is now listed under `skipped_groups`. New `plan --scanner CIDR` (repeatable) names approved scanner ranges.
 - **`plan` no longer credits a gateway's traffic to every group**: a flow record to a transit gateway attachment's or NAT gateway's own interface (which carries no security group) was kept on every group whose rule admitted its source, so hosts that only sent through the gateway were added to every narrowed rule. Such records are now left out, as the review reads already left them out, and counted under `gateway_hop_records_ignored` in the plan.
 - **The answer first**: the review page opens with how many findings need attention and the first three to act on; the console Overview opens with what is waiting on you, and folds the AWS sign-in card to one line when accounts are already read and nobody is signed in.
