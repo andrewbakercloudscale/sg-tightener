@@ -89,6 +89,7 @@ from sg_tightener import (
     describe_groups,
     friendly_login_errors,
     use_profile,
+    wide_public_v4,
 )
 
 LOG = logging.getLogger("sg_transfer_audit")
@@ -197,7 +198,7 @@ def _ports_overlap(from_p, to_p, lo: int, hi: int) -> bool:
 
 
 def _open_to_world_ports(sgs: list[dict], ports: set[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Return the subset of `ports` covered by a 0.0.0.0/0 or ::/0 ingress
+    """Return the subset of `ports` covered by a 0.0.0.0/0, ::/0 or public IPv4 /16-or-wider ingress
     rule in any of `sgs`."""
     exposed: set[tuple[int, int]] = set()
     for sg in sgs:
@@ -210,7 +211,7 @@ def _open_to_world_ports(sgs: list[dict], ports: set[tuple[int, int]]) -> list[t
                     net = ipaddress.ip_network(cidr, strict=False)
                 except ValueError:
                     continue
-                if net not in PUBLIC_NETS:
+                if net not in PUBLIC_NETS and not wide_public_v4(net):
                     continue
                 for lo, hi in ports:
                     if _ports_overlap(from_p, to_p, lo, hi):

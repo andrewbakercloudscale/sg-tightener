@@ -28,6 +28,8 @@ class _Logs:
         return {"queryId": qid}
 
     def get_query_results(self, queryId):
+        if getattr(self, "status", ""):  # set by a test: every query ends with it
+            return {"status": self.status, "statistics": {"bytesScanned": 5000.0}, "results": []}
         if "dport, f_action as action" in self.q[queryId]:
             # one scan gives every connection, the refused internet ones too
             rows = [("10.1.2.3", "ACCEPT", "5432"), ("10.9.9.9", "REJECT", "5432"), ("198.51.100.9", "REJECT", "22")]
@@ -100,3 +102,22 @@ def test_read_then_report(estate):
     assert rule["here"] == 1 and rule["status"] == "tighten"  # one day of evidence is acted on (owner's decision)
     assert {x["src"] for x in rep["refused"]} == {"10.9.9.9", "198.51.100.9"}
     assert sg_review.approved(doc, REGION)["ips"] == ["10.1.2.3"]
+
+
+def test_hours_with_a_failed_query_are_asked_for_again_and_the_report_says_why(estate):
+    # every query fails here, and such a slice was asked for again before too: the reason in the report is what is new
+    sess, _sg = estate
+    doc = sg_review.new_doc("123456789012", "test")
+    now = time.time()
+    spans = lambda tasks: {(t[1], t[2]) for t in tasks}
+    first = sg_review.plan_read(sess, doc, [REGION], 1, now)
+    bad, good = first[0], first[1]
+    sg_review.run_read(sess, doc, [good], 1, now)
+    sess.logs.status = "Failed"
+    sg_review.run_read(sess, doc, [bad], 1, now)
+    assert sorted((c["st"], c["err"]) for c in doc["chunks"]) == [("failed", "detail query Failed"), ("ok", "")]
+
+    again = spans(sg_review.plan_read(sess, doc, [REGION], 1, now))
+    assert spans([bad]) <= again and not spans([good]) & again, "the failed hours are asked for again, the read ones not"
+    summary = sg_review.build(doc, "24h")["summary"]
+    assert (summary["failed"], summary["failed_why"]) == (1, ["detail query Failed"])

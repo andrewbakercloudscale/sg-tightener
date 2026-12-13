@@ -315,8 +315,8 @@ def _file(path):
 
 
 def _get(url: str, timeout: float = 30) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    req = urllib.request.Request(url, headers={"User-Agent": AGENT})  # noqa: S310 - fixed https feed URLs
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed https feed URLs
         return resp.read()
 
 
