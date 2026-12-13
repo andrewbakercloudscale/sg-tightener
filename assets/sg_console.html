@@ -3716,7 +3716,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("rqN").textContent = `${rows.length.toLocaleString(LOC)} request${rows.length === 1 ? "" : "s"}`;
     const rqp = page("requests", rows.length, loadRequests);
     $("requestList").innerHTML = rqp.bar + rows.slice(rqp.a, rqp.b).map((r) => {
-      const mine = r.proposer.split(" (")[0] === S.me_principal;
+      const mine = r.proposer.split(" (")[0] === S.me_principal, samePerson = r.proposer_person === S.me_person;
       const ruleLine = (c) => `<code>${esc(c.direction === "in" ? "in" : "out")} ${esc(c.proto === "-1" ? "all" : `${c.proto} ${c.from === c.to ? c.from : c.from + "-" + c.to}`)} ${esc(c.source)}</code>`;
       const changes = r.kind === "block"
         ? `<li><span class="pill" style="--p:var(--bad)">deny</span> all traffic from <code>${esc(r.changes.cidr)}</code> at the network ACL of ${r.changes.subnets.map((s) => `<code>${esc(s)}</code>`).join(", ")}${r.changes.lbs?.length ? ` (in front of ${esc(r.changes.lbs.map((l) => l.split("/")[1] || l).join(", "))})` : ""}, numbered ahead of the ACL's allows${r.changes.resets ? `; ${big(r.changes.resets)} connection(s) reset${r.changes.share != null ? `, ${Math.round(r.changes.share * 100)}% of its connections` : ""}` : ""}</li>`
@@ -3730,8 +3730,8 @@ section.nodata .card:not(.empty-state) { display: none; }
            ${(r.changes.unread_objects || []).length ? `<li class="small">Built without ${r.changes.unread_objects.length} S3 flow-log object(s) that could not be read: a source seen only in them looks unused here</li>` : ""}
            <li class="muted small">${r.changes.ingress.length} inbound and ${r.changes.egress.length} outbound rule(s) in all</li>`
         : (r.changes.length > 12 ? (xs) => `${xs.slice(0, 10).join("")}<li class="muted small"><details><summary>Show all ${r.changes.length.toLocaleString(LOC)} changes</summary><ul>${xs.slice(10).join("")}</ul></details></li>` : (xs) => xs.join(""))(r.changes.map((c) => `<li><span class="pill" style="--p:${c.op === "add" ? "var(--good)" : "var(--bad)"}">${c.op}</span> <code>${esc(c.group)}</code> ${esc(c.rule.direction === "in" ? "inbound" : "outbound")} <code>${esc(c.rule.proto === "-1" ? "all traffic" : `${c.rule.proto} ${c.rule.from === c.rule.to ? c.rule.from : c.rule.from + "-" + c.rule.to}`)}</code> ${c.rule.direction === "in" ? "from" : "to"} <code>${esc(c.rule.source)}</code> <span class="muted small">${esc(c.rule.description)}</span></li>`));
-      const buttons = r.status === "pending" ? (mine && S.approvals
-        ? `<span class="muted small">A different person must approve it, or cancel it at the top. On your own laptop? Untick Two-person approval above to approve it yourself.</span>`
+      const buttons = r.status === "pending" ? (samePerson && S.approvals
+        ? `<span class="muted small">A different person must approve it${mine ? ", or cancel it at the top" : ": its proposer has your session name, in another role or account, so only that principal can cancel it"}. On your own laptop? Untick Two-person approval above to approve it yourself.</span>`
         : `<input placeholder="Note (required to reject)" data-note="${r.id}"><button class="btn primary" data-dec="approve|${r.id}">Approve</button><button class="btn danger" data-dec="reject|${r.id}">Reject</button>`)
         : r.status === "approved" && r.kind === "block" ? `<button class="btn primary" data-applyblock="${r.id}">Add the deny to the network ACL</button><span class="muted small">Needs enforce mode for ${esc(r.account)}. Undo by deleting the ACL entry; the audit trail has the command.</span>`
         : r.status === "approved" && r.kind === "merge" ? `<button class="btn primary" data-applymerge="${r.id}">Move ${Object.keys(r.changes.enis).length} interface(s) onto ${esc(r.changes.target_name)}</button><span class="muted small">Apply the rule changes for ${esc(r.region)} first.</span>`

@@ -118,7 +118,7 @@ python sg_db.py approve 12 --note "checked"   # or: reject 12 --note "why"
 python sg_db.py apply --region eu-west-1      # request 12 is marked applied once AWS holds it
 ```
 
-- The approver must be a different AWS principal from the proposer; rejecting needs a note; only the
+- The approver must be a different person from the proposer (see [two-person approval](console.md#two-person-approval)); rejecting needs a note; only the
   proposer can cancel (applying an approved group merge cancels it when a rule now names one of its groups). Each step is an audit entry (`request-proposed`, `request-approved`,
   `request-rejected`, `request-cancelled`, then `desired-changed` and `applied`).
 - `add`, `remove`, `exec` and `adopt` create requests. A plan from `sg_tightener plan` or
