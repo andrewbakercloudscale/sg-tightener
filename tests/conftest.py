@@ -73,6 +73,17 @@ def _own_database():
             os.environ[k] = v
 
 
+@pytest.fixture(autouse=True)
+def _close_new_connections():
+    """sg_store keeps a connection per schema for each thread, and each data directory or sg.db a test uses is a
+    schema of its own: close the ones this test opened, or a long run uses up the server's connections."""
+    before = set(getattr(sg_store._local, "conns", None) or {})
+    yield
+    conns = getattr(sg_store._local, "conns", None) or {}
+    for key in set(conns) - before:
+        conns.pop(key).close()
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _own_data_dir(_own_database, tmp_path_factory):
     old = sg_ipintel.DATA_DIR
