@@ -331,7 +331,7 @@ def test_a_failure_right_after_a_change_took_effect_is_in_the_manifest_and_rever
     ec2, exc = _apply_with(fault)
     assert isinstance(exc, KeyboardInterrupt) or (isinstance(exc, SystemExit) and "HALTED" in str(exc))
     assert ec2.done in ([REVOKE], [REVOKE, AUTHORISE]) and estate.snapshot() != before
-    manifest = json.load(open("manifest.json"))
+    manifest = json.load(open("manifest.json", encoding="utf-8"))
     assert manifest["complete"] is False and len(manifest["groups"]) == 1
     assert manifest["groups"][0]["revoked"] and bool(manifest["groups"][0]["authorised"]) == (AUTHORISE in ec2.done)
     sg_tightener.revert_from_manifest("manifest.json")
@@ -354,7 +354,7 @@ def test_a_database_failure_right_after_a_revoke_is_in_the_manifest_and_revert_u
     assert isinstance(exc, SystemExit) and "HALTED" in str(exc) and "RuntimeError: server closed the connection" in str(exc)
     assert "Revert: sg_tightener.py revert --manifest manifest.json" in str(exc)
     assert ec2.done == [REVOKE] and estate.snapshot() != before
-    assert json.load(open("manifest.json"))["groups"][0]["revoked"]
+    assert json.load(open("manifest.json", encoding="utf-8"))["groups"][0]["revoked"]
     sg_tightener.revert_from_manifest("manifest.json")
     assert estate.snapshot() == before
 
@@ -369,7 +369,7 @@ def test_revert_skips_a_listed_change_that_never_took_effect(estate, observed, f
     before = estate.snapshot()
     ec2, _ = _apply_with(fault)
     assert ec2.done == done
-    listed = json.load(open("manifest.json"))["groups"][0]
+    listed = json.load(open("manifest.json", encoding="utf-8"))["groups"][0]
     assert listed["revoked"] and bool(listed["authorised"]) == (done == [REVOKE])
     sg_tightener.revert_from_manifest("manifest.json")  # no SystemExit: nothing failed
     assert estate.snapshot() == before
@@ -384,7 +384,7 @@ def test_a_group_that_only_gains_rules_is_in_the_manifest_before_the_call_too(es
 
     ec2, exc = _apply_with(_describe_fails_after([AUTHORISE], _aws_error("RequestLimitExceeded", "DescribeSecurityGroups", 503)), only_add)
     assert "HALTED" in str(exc) and ec2.done == [AUTHORISE] and estate.snapshot() != before
-    listed = json.load(open("manifest.json"))["groups"]
+    listed = json.load(open("manifest.json", encoding="utf-8"))["groups"]
     assert len(listed) == 1 and listed[0]["authorised"] and not listed[0]["revoked"]
     sg_tightener.revert_from_manifest("manifest.json")
     assert estate.snapshot() == before
@@ -499,7 +499,7 @@ def test_revert_goes_on_to_the_other_groups_when_the_database_fails_on_one(estat
 def test_revert_restores_the_rest_when_one_rule_is_already_back_and_one_already_gone(estate, observed):
     before = estate.snapshot()
     sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
-    api = next(g for g in json.load(open("manifest.json"))["groups"] if g["group_id"] == estate.groups["api"])
+    api = next(g for g in json.load(open("manifest.json", encoding="utf-8"))["groups"] if g["group_id"] == estate.groups["api"])
     back, gone = api["revoked"][0], api["authorised"][0]
     assert sum(len(p["IpRanges"]) for p in api["revoked"]) > 1 and sum(len(p["IpRanges"]) for p in api["authorised"]) > 1
     # someone put one old rule back by hand and took one new rule away: each call in revert now meets one rule
@@ -514,7 +514,7 @@ def test_revert_restores_the_rest_when_one_rule_is_already_back_and_one_already_
                          ids=["refused", "unreachable"])
 def test_revert_still_reports_a_rule_it_could_not_put_back_when_another_was_already_there(estate, observed, why, caplog):
     sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
-    api = next(g for g in json.load(open("manifest.json"))["groups"] if g["group_id"] == estate.groups["api"])
+    api = next(g for g in json.load(open("manifest.json", encoding="utf-8"))["groups"] if g["group_id"] == estate.groups["api"])
     first, last = api["revoked"][0], api["revoked"][-1]
     assert len(first["IpRanges"]) > 1 and last is not first
     by_hand, refused = ({**first, "IpRanges": [r]} for r in first["IpRanges"][:2])

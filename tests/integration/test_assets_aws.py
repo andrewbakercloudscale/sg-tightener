@@ -187,12 +187,12 @@ def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_
     _Who(monkeypatch)
     assert sg_db.main(["import", "--regions", REGION]) == 0
     path, eni = _approved(estate), estate.enis["10.4.2.10"]
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         approved = json.load(fh)
     approved["flows"].append({"src": "10.20.33.77", "dst": "10.4.2.10", "dstport": 443, "protocol": "6", "interface": "eni-0deleted"})
     approved["ips"].append("10.20.33.77")
     approved["unread_objects"] = ["p/bad.log.gz"]
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         json.dump(approved, fh)
     assert sg_db.main(["asset-plan", "--region", REGION, "--eni", eni, "--approved", path, "--out", "asset-plan.json"]) == 0
     note = "NOTE: flows to 10.4.2.10 were logged by an interface that is gone"
@@ -211,11 +211,11 @@ def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_
 
     other = estate.enis["10.4.2.11"]
     assert sg_db.main(["asset-plan", "--region", REGION, "--eni", other, "--approved", path, "--out", "other.json"]) == 0
-    with open("other.json") as fh:
+    with open("other.json", encoding="utf-8") as fh:
         plan = json.load(fh)
     older = {k: v for k, v in plan.items()
              if k not in ("logged_by_missing_interface", "unread_objects", "integrity")}  # as it was written before
-    with open("older.json", "w") as fh:
+    with open("older.json", "w", encoding="utf-8") as fh:
         json.dump(sg_db.sg_tightener.sign(older, plan["integrity"]["by"]), fh)
     assert sg_db.main(["asset-propose", "--plan", "older.json", "--reason", "isolate api-a"]) == 0
     (old,) = [r for r in _db().requests("approved") if r["changes"]["eni"] == other]
