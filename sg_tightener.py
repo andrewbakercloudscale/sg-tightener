@@ -1650,7 +1650,11 @@ def _attribute_flows(
     interface we know goes to that interface's groups only; when the flow
     records the interface that logged it, that interface decides (exact
     where VPCs reuse addresses), and a record logged by the sending side
-    is dropped. Everything else goes to ``everywhere`` and is treated as
+    is dropped. So is a record to an interface here that carries no
+    security group (a transit gateway attachment, a NAT gateway, a Gateway
+    Load Balancer endpoint): no group's rule decided that packet, and a host
+    reached through the gateway logs its own copy (``gateway_hop_records_ignored``).
+    Everything else goes to ``everywhere`` and is treated as
     before per-group evidence existed, i.e. it counts for every group whose
     rule admits it:
 
@@ -1681,14 +1685,17 @@ def _attribute_flows(
     unknown_dst: set[str] = set()
     ambiguous: set[str] = set()
     missing: set[str] = set()
-    sender_side = 0
+    sender_side = gateway_hops = 0
     for f in flows:
         eni, status = index.resolve(f.get("dst"), f.get("interface"))
         if status == "not-owner":
             sender_side += 1
             continue
         gids = index.groups(eni)
-        if status != "ok" or not gids:
+        if status == "ok" and not gids:
+            gateway_hops += 1
+            continue
+        if status != "ok":
             everywhere.append(f)
             (ambiguous if status == "ambiguous" else unknown_dst).add(f.get("dst") or "-")
             if status == "unknown" and index.owners(f.get("dst")):  # held here, so only the logging interface is missing
@@ -1707,6 +1714,7 @@ def _attribute_flows(
         "ambiguous_destinations": sorted(ambiguous),
         "sources_without_flows": extra,
         "sender_side_records_ignored": sender_side,
+        "gateway_hop_records_ignored": gateway_hops,
     }
     return by_group, everywhere, report
 

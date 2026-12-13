@@ -393,8 +393,9 @@ class TestPerGroupPlan:
         assert live["logged_by_missing_interface"] == [] and "sg-old" not in {g["group_id"] for g in live["groups"] if g["authorise"]}
         bare = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-bare"}],
                           interfaces=[_x_eni("eni-bare", "vpc-a", "10.4.1.20")])
-        assert bare["unattributed_destinations"] == ["10.4.1.20"] and bare["logged_by_missing_interface"] == [], \
-            "an interface with no groups is there: its flow is unattributed, not logged by a missing one"
+        assert bare["unattributed_destinations"] == bare["logged_by_missing_interface"] == [], \
+            "an interface with no groups is there: its flow is no evidence, not logged by a missing one"
+        assert bare["gateway_hop_records_ignored"] == 1
         assert _granted(plan, "sg-old") == {(5432, "10.1.1.1/32")}, "the group that got the traffic keeps its source"
         dash = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "-"}], interfaces=enis)
         assert dash["logged_by_missing_interface"] == dash["unattributed_destinations"] == [], \
@@ -416,6 +417,19 @@ class TestPerGroupPlan:
         plan = build_plan(sgs, ["10.1.1.1"], flows=flows, interfaces=enis)
         assert plan["unattributed_destinations"] == ["10.4.1.20"] and plan["sender_side_records_ignored"] == 0
         assert _granted(plan, "sg-db") == _granted(plan, "sg-other") == {(5432, "10.1.1.1/32")}
+
+    def test_a_record_to_a_groupless_gateway_interface_is_no_evidence_for_any_group(self):
+        """A host calling out through a transit gateway: the record logged by the attachment's interface has that
+        interface's own address as its destination, and the interface carries no group. No group's rule decided
+        it, so it must not be kept on every group. A record to an interface that is gone still is."""
+        sgs = [_group("sg-app", _rule(443, "10.0.0.0/8")), _group("sg-other", _rule(443, "10.0.0.0/8"))]
+        enis = [_x_eni("eni-app", "vpc-a", "10.1.0.10", "sg-app"), _x_eni("eni-other", "vpc-a", "10.1.0.20", "sg-other"),
+                _x_eni("eni-tgw", "vpc-a", "10.1.0.5")]
+        flows = [_iflow("10.1.0.30", "10.1.0.5", 443, "eni-tgw"), _iflow("10.1.0.40", "10.1.0.9", 443, "eni-gone")]
+        plan = build_plan(sgs, ["10.1.0.30", "10.1.0.40"], flows=flows, interfaces=enis)
+        for gid in ("sg-app", "sg-other"):
+            assert _granted(plan, gid) == {(443, "10.1.0.40/32")}, "the gone interface's source kept, the gateway's not"
+        assert plan["gateway_hop_records_ignored"] == 1 and plan["unattributed_destinations"] == ["10.1.0.9"]
 
     def test_missing_destination_counts_as_unknown(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
