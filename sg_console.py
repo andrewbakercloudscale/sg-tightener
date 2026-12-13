@@ -452,7 +452,7 @@ class Console:
                                                    "mode": mode(c["account"]), "reviewed": c["account"] in read})  # fmt: skip
             for a in accounts.values():
                 a["chosen"] = any(c["account"] == a["account"] for c in chosen)
-            return {"me": me, "me_principal": sg_db.principal(me), "account": me_account,
+            return {"me": me, "me_principal": sg_db.principal(me), "me_person": sg_db.person(me), "account": me_account,
                     "service": self.service.status() if self.service else None,
                     "sso": bool(self.sso), "jobs": self.job_list(), "batch": self.batch_status(),
                     "approvals": st.approvals(), "approval_max_age_days": st.approval_max_age(), "db": str(st.path),
@@ -662,8 +662,8 @@ class Console:
 
     def requests(self, status: str = "") -> list[dict]:
         st = self.store()
-        try:
-            return st.requests(status)
+        try:  # the page offers Approve only to another person (sg_db.person), as decide() allows
+            return [{**r, "proposer_person": sg_db.person(r["proposer"])} for r in st.requests(status)]
         finally:
             st.close()
 

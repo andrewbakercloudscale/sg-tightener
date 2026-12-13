@@ -664,12 +664,29 @@ def test_change_request_has_a_cancel_button_at_the_top_for_its_proposer():
     assert 'confirmInline(b, `Press again to cancel #${id}`)' in page
 
 
+def test_approve_is_offered_by_person_and_cancel_by_principal(console):
+    """alice proposes as Admin and opens the console in another permission set: she is the same person, so the page
+    must not offer Approve (decide refuses it), and not Cancel either (only the proposing principal may cancel)."""
+    import pathlib
+    st = sg_db.Store(console["db"])
+    with st:
+        st.propose(ACCOUNT, REGION, "arn:aws:sts::111122223333:assumed-role/Admin/alice (laptop)", "r", "",
+                   [(GID, "add", (sg_db.IN, "tcp", 22, 22, "10.1.0.0/16"), "")])
+    st.close()
+    c = sg_console.Console(str(console["db"]), targets=FakeTargets("arn:aws:sts::444455556666:assumed-role/ReadOnly/Alice"))
+    (row,) = c.requests("pending")
+    assert row["proposer_person"] == "alice" == c.state()["me_person"]
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
+    assert 'samePerson = r.proposer_person === S.me_person' in page and "(samePerson && S.approvals" in page
+    assert '${r.status === "pending" && mine ? `<button class="btn danger sm"' in page  # Cancel stays per principal
+
+
 def test_change_requests_page_switches_two_person_approval():
     import pathlib
     import sg_console
     page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
     assert 'id="rTwo"' in page and 'api("/api/approvals", {on: e.target.checked})' in page
-    assert "mine && S.approvals" in page  # with it off, the proposer gets Approve and Reject
+    assert "samePerson && S.approvals" in page  # with it off, the proposer gets Approve and Reject
     assert hasattr(sg_console.Console, "set_approvals")
 
 
