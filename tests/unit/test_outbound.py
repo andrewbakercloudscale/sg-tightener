@@ -82,3 +82,17 @@ def test_outbound_fixes_name_the_group_assets_and_what_the_rule_should_be(monkey
     assert {(u["proto"], u["port"]) for u in rules["0.0.0.0/0"]["should"]} == {("tcp", 443), ("tcp", 1433)}
     assert rules["10.0.0.0/8"]["should"] == [{"proto": "tcp", "port": 1433, "cidrs": ["10.20.0.4/32"], "dests": 1, "flows": 5}]
     assert "revoke-security-group-egress" in rules["10.0.0.0/8"]["cli"] and "authorize-security-group-egress" in rules["10.0.0.0/8"]["cli"]
+
+
+def test_narrowing_an_outbound_icmp_rule_revokes_the_type_the_group_holds(monkeypatch):
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    # type 0 with any code is saved as 0-65535, as all ICMP is: only the rule's own "icmp" tells them apart
+    reply = sg_review._rule({"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
+    doc = _doc([{**_rule(), **reply}])
+    doc["chunks"] = [{"egr": [["10.1.0.5", "203.0.113.9", "eni-a", "1", 0, 40]]}]
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    revoke = next(ln for ln in r["cli"].splitlines() if "revoke-security-group-egress" in ln)
+    assert "'IpProtocol=icmp,FromPort=0,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in revoke
+    # what is added back is fitted to flow logs, which do not record the type: all ICMP to what was reached
+    (add,) = [ln for ln in r["cli"].splitlines() if "authorize-security-group-egress" in ln]
+    assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=203.0.113.9/32}]'" in add

@@ -154,10 +154,15 @@ def test_destination_with_no_known_interface_is_kept_per_rule(estate, caplog):
         Talker(["10.30.0.5"], "10.4.7.99", 5432),   # no interface has 10.4.7.99
     ]), start, end)
     add_cloudwatch_flow_log(estate, RECOMMENDED_FIELDS, records)
+    approved = _analyse()
     with caplog.at_level("WARNING", logger="sg_tightener"):
-        plan = _plan(_analyse())
-    assert plan["unattributed_destinations"] == ["10.4.7.99"]
-    assert "match no network interface" in caplog.text
+        plan = _plan(approved)
+    assert plan["unattributed_destinations"] == ["10.4.7.99"] and plan["logged_by_missing_interface"] == []
+    assert "match no network interface" in caplog.text and "are held by an interface in" not in caplog.text
+    reused = {**approved, "flows": approved["flows"] + [{**approved["flows"][0], "dst": "10.4.1.20", "interface": "eni-0deleted"}]}
+    with caplog.at_level("WARNING", logger="sg_tightener"):
+        assert sg_tightener.plan_from_approved(reused, REGION)["logged_by_missing_interface"] == ["10.4.1.20"]
+    assert "1 of those destination(s) are held by an interface in %s now" % REGION in caplog.text
     assert _reaches(_granted(plan, estate.groups["db"]), "10.30.0.5", 5432)
     # Still port matched: the API's 443 and 9100 rules never admitted 5432.
     api = next(g for g in plan["groups"] if g["group_id"] == estate.groups["api"])
@@ -419,11 +424,57 @@ def test_a_second_revert_that_finds_everything_restored_puts_the_database_right(
     import sg_db
 
     st = sg_db.Store()
-    try:  # only the group that was behind is recorded: the other was right and gets no entry in the audit trail
-        assert st.db.execute("SELECT count(*) FROM audit WHERE action = 'recorded'").fetchone()[0] == 1
+    try:  # only the group that was behind is put right: the other was right and gets no entry in the audit trail
+        assert st.db.execute("SELECT count(*) FROM audit WHERE action = 'desired-changed' AND origin = "
+                             "'sg_tightener revert'").fetchone()[0] == 1
     finally:
         st.close()
     assert estate.snapshot() == before
+
+
+def test_a_revert_that_finds_aws_restored_and_nothing_recorded_puts_the_database_right(estate, observed):
+    """A revert that restored every rule and recorded none of it (it was stopped). The next finds nothing to
+    do in AWS: it must stop the database wanting the tightened rules, and have it want the restored ones."""
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    with open("manifest.json", encoding="utf-8") as fh:
+        for grp in json.load(fh)["groups"]:
+            for call, key in ((estate.ec2.revoke_security_group_ingress, "authorised"),
+                              (estate.ec2.authorize_security_group_ingress, "revoked")):
+                if grp.get(key):
+                    call(GroupId=grp["group_id"], IpPermissions=sg_tightener._clean_permissions(grp[key]))
+    assert estate.snapshot() == before
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert pending == [] and all(desired and desired == synced for desired, synced in books.values())
+    assert estate.snapshot() == before
+
+
+def test_revert_leaves_an_outside_change_and_a_change_not_applied_yet_waiting(estate, observed):
+    """Revert goes ahead whatever is waiting. It undoes the manifest's rules, in AWS and in what the database
+    wants, and nothing else: taking the whole group as wanted would accept the outside rule unseen and drop the
+    change not applied yet."""
+    import sg_db
+
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    db = estate.groups["db"]
+    assert sg_db.main(["add", "--region", REGION, "--group", db, "--proto", "tcp", "--port", "5432",
+                       "--source", "10.99.0.0/24", "--reason", "new app subnet"]) == 0
+    world = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    estate.ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[world])  # someone in the console
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert sorted((g, op, r[2], r[4]) for g, op, r, _ in pending) == [
+        (db, "add", 5432, "10.99.0.0/24"), (db, "remove", 22, "0.0.0.0/0")]
+    st = sg_db.Store()
+    try:
+        assert [r["status"] for r in st.requests()] == ["approved"]
+        assert "adopted" not in {e["action"] for e in st.log(limit=1000)}
+    finally:
+        st.close()
+    estate.ec2.revoke_security_group_ingress(GroupId=db, IpPermissions=[world])
+    assert estate.snapshot() == before  # the manifest's rules are back
 
 
 def test_revert_goes_on_to_the_other_groups_when_the_database_fails_on_one(estate, observed):

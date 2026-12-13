@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import stat
 import subprocess
+import sys
 
 import pytest
 
@@ -38,7 +39,8 @@ def test_a_backup_is_dumped_in_the_container_checked_and_private(local):
     tmp, calls = local
     out = sg_store.backup(say=lambda _m: None)
     assert out.parent == tmp / "backups" and out.read_bytes() == b"PGDMP fake"
-    assert stat.S_IMODE(out.stat().st_mode) == 0o600 and stat.S_IMODE(out.parent.stat().st_mode) == 0o700
+    if sys.platform != "win32":  # Windows has no POSIX modes; it reports 0o666 whatever chmod set
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600 and stat.S_IMODE(out.parent.stat().st_mode) == 0o700
     dump = calls[0]
     assert dump[:2] == ["/bin/docker", "compose"] and "exec" in dump and "pg_dump" in dump and "-Fc" in dump
     assert any("--list" in c for c in calls), "read back before it counts"

@@ -268,9 +268,12 @@ refers to them by id ([why](#security-groups-live-in-a-local-database-not-in-ter
 | | Rules already at `/24` or narrower |
 | | Groups on a Network Load Balancer behind a PrivateLink endpoint service (consumers' addresses are not in your flow logs) |
 | | Groups whose interfaces are not covered by the flow logs analysed |
+| | Groups on no network interface (launch templates, scaled to zero, standby): no traffic can reach them, so none seen is not evidence |
 
 The `/24` cut-off is configurable with `--prefix-threshold`. Held-back groups
-are listed in the plan under `skipped_groups` with the reason.
+are listed in the plan under `skipped_groups` with the reason. Replacements
+are as narrow as a `/32` unless `--min-prefix` sets a floor (`--min-prefix 24`
+grants a source's `/24`, for clients whose addresses change).
 
 ---
 
@@ -278,6 +281,7 @@ are listed in the plan under `skipped_groups` with the reason.
 
 | Version | Highlights |
 |---|---|
+| **5.69.0** | Every screen explained in plain language, long tables in pages of 50; idle load balancers; Examine (nmap) for internal addresses; faster rebuilds and a database index fix |
 | **5.68.0** | Common network issues found automatically (Valkey 6380, Kafka/STS churn, RDS idle resets, GitHub, late resets, Instana) with checks and fixes; report ranges 1.5-6x faster |
 | **5.67.0** | Approved scanners' scans hidden from Rejected traffic unless Show their scans is ticked |
 | **5.66.0** | Background panel with ETAs and Stop; builds count and keep each account as it finishes; Remediate and read cost never queue; 20 biggest external risks with PDF; By account paged |
@@ -528,7 +532,7 @@ missing. Read [the runbook](docs/runbook.md) before applying to production.
 ## Contributing
 
 Bug reports and pull requests are welcome. Run `python -m pytest`
-before opening a PR; CI runs the same suite on Python 3.9 to 3.12. See
+before opening a PR; CI runs the same suite on Python 3.9 to 3.13. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

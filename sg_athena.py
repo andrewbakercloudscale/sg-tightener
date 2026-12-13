@@ -232,9 +232,9 @@ def detail_sql(cfg: dict, account: str, region: str, log_format: str | None, vpc
     dst = ("COALESCE(NULLIF(pkt_dstaddr, '-'), NULLIF(dstaddr, '-'))" if pkt or "pkt_dstaddr" in fields
            else "NULLIF(dstaddr, '-')")  # fmt: skip
     if cfg["layout"] != "hive":  # text columns are strings: numbers are read as numbers
-        num = lambda c: f"TRY_CAST(NULLIF({c}, '-') AS BIGINT)"  # noqa: E731
+        num = lambda c: f"TRY_CAST(NULLIF({c}, '-') AS BIGINT)"
     else:
-        num = lambda c: f"CAST({c} AS BIGINT)"  # noqa: E731
+        num = lambda c: f"CAST({c} AS BIGINT)"
     dport, sport = num("dstport"), num("srcport")
     flags = f"COALESCE({num('tcp_flags')}, 0)" if "tcp_flags" in fields else "0"
     E = sg_review.EPHEMERAL
@@ -257,7 +257,7 @@ def detail_sql(cfg: dict, account: str, region: str, log_format: str | None, vpc
         where.append(_in_any(f"TRY_CAST({dst} AS IPADDRESS)", vpc_ranges))
     dir_col = ", flow_direction AS dir" if by_dir and "tcp_flags" in fields else ""
     group_dir = ", 7" if dir_col else ""
-    return (f"SELECT {src} AS src, {dst} AS dst, interface_id AS eni, CAST({num('protocol')} AS VARCHAR) AS proto,"
+    return (f"SELECT {src} AS src, {dst} AS dst, interface_id AS eni, CAST({num('protocol')} AS VARCHAR) AS proto,"  # noqa: S608 - names checked at save, values through _q
             f" {port} AS dport, action{dir_col}, COUNT(*) AS flows, SUM({num('bytes')}) AS bytes,"
             f" SUM({rst}) AS resets"
             f" FROM `{cfg['database']}`.`{cfg['table']}`"
@@ -286,7 +286,7 @@ def egress_sql(cfg: dict, account: str, region: str, log_format: str | None, vpc
         where.append(_in_any(f"TRY_CAST({src} AS IPADDRESS)", vpc_ranges))
     else:
         return None
-    return (f"SELECT {src} AS src, {dst} AS dst, interface_id AS eni, CAST({num('protocol')} AS VARCHAR) AS proto,"
+    return (f"SELECT {src} AS src, {dst} AS dst, interface_id AS eni, CAST({num('protocol')} AS VARCHAR) AS proto,"  # noqa: S608 - names checked at save, values through _q
             f" {num('dstport')} AS dport, COUNT(*) AS flows FROM `{cfg['database']}`.`{cfg['table']}`"
             f" WHERE {' AND '.join(where)} AND {src} IS NOT NULL AND {dst} IS NOT NULL"
             f" GROUP BY 1, 2, 3, 4, 5 LIMIT {ROW_CAP}")  # fmt: skip
@@ -309,7 +309,7 @@ def run(cfg: dict, sql: str, wait: float = 900, cancelled=lambda: False, client=
             break
         if state in ("FAILED", "CANCELLED"):
             why = x["Status"].get("StateChangeReason", "")
-            if state == "FAILED" and ("does not exist" in why or "NoSuchKey" in why):
+            if state == "FAILED" and "NoSuchKey" in why:
                 return [], scanned, "Complete"  # nothing delivered for these hours yet
             return None, scanned, f"{state.title()}: {why}"[:300]
         if cancelled() or waited >= wait:
@@ -341,7 +341,7 @@ def test(cfg: dict, account: str = "", region: str = "") -> dict:
     t0 = time.time()
     now = int(time.time()) // 3600 * 3600
     acct, reg = account or cfg["account"], region or cfg["region"]
-    sql = (f"SELECT COUNT(*) AS flows FROM `{cfg['database']}`.`{cfg['table']}` WHERE aws_account_id = {_q(acct)}"
+    sql = (f"SELECT COUNT(*) AS flows FROM `{cfg['database']}`.`{cfg['table']}` WHERE aws_account_id = {_q(acct)}"  # noqa: S608 - names checked at save, values through _q
            f" AND aws_region = {_q(reg)} AND {_partitions(cfg, now - 3600, now)}")  # fmt: skip
     try:
         rows, nbytes, status = run(cfg, sql, wait=120)

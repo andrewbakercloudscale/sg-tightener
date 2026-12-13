@@ -237,6 +237,57 @@ def test_watch_skips_a_read_over_the_cost_cap(monkeypatch):
     assert "over --max-cost" in out["skipped"]
 
 
+def test_watch_waits_longer_after_each_try_before_it_tries_hours_that_failed_again(monkeypatch, caplog):
+    """Watch runs every few minutes and each try of a failed slice bills the queries that work, so a query set
+    that fails on every read would be paid for on every cycle."""
+    now = time.time()
+    doc = demo.build_doc(demo.ACCOUNT, now, 7)
+    failed = {"r": demo.REGION, "st": "failed", "b": 5, "rows": [], "pub": [], "pc": False, "err": "detail query Failed"}
+    H = 3600
+    h = int(now) // H * H - 12 * H
+    doc["chunks"] += [{**failed, "s": h, "e": h + H, "at": now - 600},  # tried ten minutes ago
+                      {**failed, "s": h + 2 * H, "e": h + 3 * H, "at": now - 3700},  # tried over an hour ago
+                      {**failed, "s": h + 3 * H, "e": h + 4 * H, "at": now - 3.5 * H, "n": 3},  # three times: four hours
+                      {**failed, "s": h + 5 * H, "e": h + 6 * H, "at": now - 4 * H - 60, "n": 3},  # and no longer
+                      {**failed, "s": h + 4 * H, "e": h + 5 * H},  # saved by an earlier version: not known when
+                      {**failed, "s": h + 6 * H, "e": h + 7 * H, "at": now - 3700, "n": 2, "err": "Throttling"},  # twice
+                      {**failed, "s": h + 7 * H, "e": h + 8 * H, "at": now - 7300, "n": 2},  # twice, over two hours ago
+                      {**failed, "s": h + 9 * H, "e": h + 10 * H, "at": now - 600},  # ten minutes ago, and not asked for
+                      {**failed, "s": h + 10 * H, "e": h + 11 * H, "at": now - 6 * H - 60, "n": 30},  # six is the longest
+                      {**failed, "s": h + 11 * H, "e": h + 12 * H, "at": now - 5 * H, "n": 30},
+                      {**failed, "s": h - 15 * H, "e": h - 14 * H},  # over a day old, and still in the day watch reads
+                      {**failed, "s": h - 20 * H, "e": h - 19 * H, "err": "over a day old"},
+                      {**failed, "s": h - 90 * 24 * H, "e": h - 90 * 24 * H + H, "err": "three months old"}]  # fmt: skip
+    sg_review.save(doc)
+    # they wait: the hour tried ten minutes ago, the one tried twice an hour ago, the one tried three times under four
+    # hours ago, and the one tried thirty times five hours ago. Then the hour after the first, the two tried an hour
+    # ago or not known when, the one tried three times over four hours ago, the one tried twice over two hours ago,
+    # the hour before a slice that failed, the one tried thirty times over six hours ago, and the first hour in
+    # another region
+    waiting = [(demo.REGION, h + s * H, h + s * H + H, [], []) for s in (0, 6, 3, 11)]
+    tasks = (waiting + [(demo.REGION, h + s * H, h + s * H + H, [], []) for s in (1, 2, 4, 5, 7, 8, 10)]
+             + [("af-south-1", h, h + H, [], [])])  # fmt: skip
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: list(tasks))
+    monkeypatch.setattr(sg_review, "plan_tail", lambda *a, **k: [])
+    monkeypatch.setattr(sg_review, "_read_cost", lambda *a: 0.0)
+    read = []
+    monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, *a, **k: read.extend(tasks) or {"done": 0, "bytes": 0})
+    monkeypatch.setattr(sg_review, "post_slack", lambda *a: None)
+    monkeypatch.delenv("SG_REVIEW_SLACK_WEBHOOK", raising=False)
+
+    class A:
+        regions, name, max_cost, min_severity, repeat = demo.REGION, "", 0.5, "critical", 24
+        slack = email_to = names = None
+        onprem = internal = ""
+
+    with caplog.at_level("WARNING", logger=sg_review.LOG.name):
+        sg_review.watch_once(_Sess(demo.ACCOUNT), A(), now)
+    assert read == tasks[4:], "only the hours tried too lately wait"
+    assert f"{demo.ACCOUNT}: 11 slice(s) of the last day failed to read: " in caplog.text, "not the ones watch no longer reads"
+    assert "Throttling; detail query Failed" in caplog.text
+    assert "three months old" not in caplog.text and "over a day old" not in caplog.text
+
+
 # ------------------------------------------------------------------------------------------- org
 def test_org_rolls_up_every_account_and_names_the_one_not_read(monkeypatch, tmp_path):
     from botocore.exceptions import ClientError

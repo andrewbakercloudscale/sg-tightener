@@ -98,7 +98,7 @@ def test_twins_merge_but_never_onto_a_public_source(world):
     assert m["target_name"] == "app-servers"  # the one with the most interfaces
     for x in m["members"]:
         assert x["gain_addresses"] <= rem.MERGE_EXTRA_ADDRESSES and not x["gain_ports"]
-        assert all(r["source"] not in rem.OPEN for r in x["extra"])
+        assert not any(sg_review.open_source(r["source"]) for r in x["extra"])
 
 
 def test_fits_rules():
@@ -442,5 +442,17 @@ def test_open_to_all_with_no_internet_traffic_is_critical():
     assert not rem.plan_rule({**base, "source": "0.0.0.0/0", "status": "open", "ext": 0})["urgent"], "kept: web on a public LB"
     assert not rem.plan_rule({**base, "source": "10.0.0.0/8", "status": "unused", "ext": 0})["urgent"]
     assert rem.plan_rule({**base, "source": "::/0", "status": "unused", "ext": 0})["urgent"]
+    assert rem.plan_rule({**base, "source": "41.0.0.0/8", "status": "unused", "ext": 0})["urgent"], "as open as /0"
+    assert not rem.plan_rule({**base, "source": "41.0.0.0/17", "status": "unused", "ext": 0})["urgent"]
+    assert rem.plan_rule({**base, "source": "41.0.0.0/8", "status": "unused", "ext": 0})["open"]
+    assert not rem.plan_rule({**base, "source": "41.0.0.0/17", "status": "unused", "ext": 0})["open"]
     assert sg_review._external({"10.0.0.5": [3, 0], "100.64.1.1": [2, 0], "8.8.8.8": [4, 0], "fd00::1": [1, 0],
                                 "203.0.113.7": [5, 0]}) == 9, "anything not private is from outside"
+
+
+def test_a_merge_never_adds_a_port_open_to_the_internet():
+    own = {("in", "6", 443, 443, "10.1.0.0/24")}
+    for src in ("0.0.0.0/0", "0.0.0.0/1", "52.0.0.0/8", "::/0"):
+        assert not rem._fits(own | {("in", "6", 443, 443, src)}, own | {("in", "6", 443, 443, src), ("in", "6", 8443, 8443, src)}), src
+    assert rem._fits(own | {("in", "6", 443, 443, "52.0.0.0/17")},
+                     own | {("in", "6", 443, 443, "52.0.0.0/17"), ("in", "6", 8443, 8443, "52.0.0.0/17")})

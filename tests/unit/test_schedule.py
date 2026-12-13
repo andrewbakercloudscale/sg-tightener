@@ -85,6 +85,72 @@ def test_off_reads_nothing(con, monkeypatch):
     assert con.schedule_tick(at("08:05")) == "" and not started
 
 
+def _saved_schedule(con) -> dict:
+    """The schedule as the database holds it, not as schedule() reads it (which rounds Fill back up)."""
+    st = con.store()
+    try:
+        return st.meta_get("schedule")
+    finally:
+        st.close()
+
+
+def test_fill_back_takes_only_the_days_a_read_accepts(con):
+    for ok in (1, 7, 30, 90):
+        assert con.set_schedule({"on": True, "times": ["08:00"], "days": ok})["days"] == ok
+    con.set_schedule({"on": True, "times": ["08:00"], "days": 30})
+    for bad in (14, 2, 0, 180, 365):  # 180 and 365 are a read's, but a schedule stops at 90
+        with pytest.raises(sg_console.ConsoleError, match="days must be one of 1, 7, 30, 90$") as exc:
+            con.set_schedule({"on": True, "times": ["08:00"], "days": bad})
+        assert exc.value.status == 400
+        assert _saved_schedule(con)["days"] == 30, "a refused value is not saved"
+    with pytest.raises(sg_console.ConsoleError, match="days a whole number") as exc:
+        con.set_schedule({"on": True, "times": ["08:00"], "days": float("inf")})
+    assert exc.value.status == 400
+    with pytest.raises(sg_console.ConsoleError, match="max_cost is US dollars") as exc:
+        con.set_schedule({"on": True, "times": ["08:00"], "max_cost": 10**400})
+    assert exc.value.status == 400
+
+
+@pytest.mark.parametrize("saved,read", [(14, 30), (3, 7), (60, 90), (7, 7), (200, 90), ("14", 30), (None, 7), ("a week", 7), (float("inf"), 7)])
+def test_a_fill_back_saved_before_the_check_reads_the_next_length_up(con, monkeypatch, saved, read):
+    st = con.store()
+    with st:  # as an earlier version saved it: any whole number from 1 to 90
+        st.meta_set("schedule", {"on": True, "times": ["08:00"], "max_cost": 25.0, "days": saved, "on_wake": True})
+    st.close()
+    assert con.schedule()["days"] == read, "the page shows what the next read will fill"
+    asked = []
+
+    def read_all(body):  # the batch is not run here, but each account's read is asked for as the batch asks it
+        asked.append(con.read_start({"account": "111122223333", "days": body["days"]}, start=False)["days"])
+        raise sg_console.ConsoleError(400, "no batch in this test")
+
+    monkeypatch.setattr(con, "_sso_ready", lambda: True)
+    monkeypatch.setattr(con, "read_all", read_all)
+    monkeypatch.setattr(sg_console.threading, "Thread", lambda target, args, **kw: type("T", (), {"start": lambda self: target(*args)})())
+    assert con.schedule_tick(at("08:05")).endswith("08:00")
+    assert asked == [read], "the read took the length: it refuses any it does not accept"
+    assert con.schedule()["runs"][-1]["why"] == "no batch in this test", "and not for its length"
+
+
+@pytest.mark.parametrize("row", [[1, 2], "08:00", 5])
+def test_a_saved_row_that_is_no_schedule_reads_as_the_defaults(con, row):
+    st = con.store()
+    with st:
+        st.meta_set("schedule", row)
+    st.close()
+    s = con.schedule()
+    assert s["days"] == 7 and s["times"] == ["08:00"] and s["on"] is True
+
+
+def test_the_page_offers_fill_back_as_the_same_choices():
+    import re
+
+    page = sg_console.ASSET.read_text(encoding="utf-8")
+    (select,) = re.findall(r'<select id="schedDays">(.*?)</select>', page)
+    assert [int(v) for v in re.findall(r'<option value="(\d+)"', select)] == list(sg_console._schedule_days())
+    assert re.findall(r'<option value="(\d+)" selected', select) == [str(sg_console.SCHEDULE_DEFAULT["days"])]
+
+
 class _Batch:
     def __init__(self, con, cost, unknown=0, status="confirm"):
         self.confirmed = False
