@@ -1646,6 +1646,9 @@ def cmd_propose(args, store: Store) -> int:
     account = args.account or t.account
     ensure_current(store, t.session(account).client("ec2", region_name=region), account, region, t.actor)
     reason = args.reason
+    if plan.get("coverage_checked") is False and reason.strip():  # the reason is what the approver reads
+        LOG.warning("this plan was made with --no-coverage-check: groups its flow logs never saw were planned too")
+        reason += " [plan made with --no-coverage-check: flow-log coverage was not checked]"
     unread = sg_tightener.warn_unread(plan, "this plan")
     if unread and reason.strip():  # the reason is what whoever approves it reads; none given is still refused
         reason += f" [built without {len(unread)} S3 flow-log object(s) that could not be read]"
