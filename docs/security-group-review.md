@@ -28,6 +28,16 @@ environment), not a login of its own.
 
 *Every image on this page comes from `python sg_review.py demo`, a made-up account, set to 3 months.*
 
+The page opens with the answer: how many findings need attention in the time window, by severity,
+and the first three to act on, each with what to do and a **See the evidence** button that jumps to
+its card under Needs attention. **Summary PDF** beside it prints only the heading, that answer and
+every Needs attention item, with the time window, the export time and numbered pages, to send to
+someone who will not open the page.
+
+Under the tabs a bar stays at the top of the window as you scroll: links to each section of the
+Traffic view with the count a reader would act on, above the buttons that choose the kinds of
+source. **Top** at the bottom right returns to the start. Neither prints.
+
 ---
 
 ## Making the graphs in three commands
@@ -126,6 +136,11 @@ table describe the configuration now, so they do not change with the window.
  The **Show** chips switch each kind of source on or off in every
 graph and table. The kinds are internal, data centre, AWS, SaaS and other networks.
 
+> **Long tables.** The Refused and Active tables show 50 rows at a time, with **Previous**, **Next**
+> and **Show all** under them. Their headings sort: the first press puts the largest or latest first
+> (Source: the lowest address first), the second reverses it, the third returns to the page's own
+> order. Print and PDF always carry every row.
+
 ### Needs attention
 
 ![Needs attention: an internal scanner, scanners and a Tor exit let in on RDP, a rule change that cut off two callers, a partner's new address](images/sg-review-needs-attention.png)
@@ -217,7 +232,7 @@ The sixth section checks the configuration itself, whatever traffic flowed. Filt
 
 | Area | Finding | Severity |
 |---|---|---|
-| Exposure | **Reachable from the internet**: a rule lets in `0.0.0.0/0` or `::/0` and at least one interface using the group has a public address, in a subnet routed to an internet gateway, with network ACLs that let the traffic in | Critical on a risky port or all traffic, high on another port, low on 80/443. A load balancer on a web port is left out |
+| Exposure | **Reachable from the internet**: a rule lets in `0.0.0.0/0`, `::/0`, or a public IPv4 range of `/16` or wider (`0.0.0.0/1` and `128.0.0.0/1` together are the whole internet), and at least one interface using the group has a public address, in a subnet routed to an internet gateway, with network ACLs that (for IPv4) let in at least a `/16`'s worth of the rule's public addresses (an ACL letting in only an office's range leaves it "Open, not reachable today") | Critical on a risky port or all traffic, high on another port, low on 80/443. A load balancer on a web port is left out |
 | Exposure | **Open, not reachable today**: the same rule, but no interface is reachable (private subnets, no public address). One change away | Low |
 | IPv6 | **Wide IPv6 range**: a global range of `/32` or wider (`::/0` is treated as `0.0.0.0/0` throughout) | Medium; low when no interface has an IPv6 address |
 | Outbound | **Connected to Tor, a VPN or a scanner**: an interface connected out to one (needs `read --egress`) | High |
@@ -240,7 +255,7 @@ Every source address is attributed, on the computer that writes the page, from t
 | Kind | How it is recognised | What the page shows |
 |---|---|---|
 | **Internal** | The account's own VPC ranges, and the ranges given with `--internal` | The VPC or your name for the range, and the range |
-| **Data centre** | The ranges given with `--onprem`, the routes of the account's VPN connections, and any other private address | Your name for the range (for example "Johannesburg DC" or "Behind VPN …"), and the range |
+| **Data centre** | The ranges given with `--onprem`, the routes of the account's VPN connections (of an internet-wide route, such as `0.0.0.0/0` or a public `/16` or wider, only the private parts), and any other private address | Your name for the range (for example "Johannesburg DC" or "Behind VPN …"), and the range |
 | **AWS** | AWS's published `ip-ranges.json` | The AWS service and region (for example "Route 53 health checks, eu-west-1"), the published prefix, and the AS number |
 | **SaaS** | Providers' published ranges (GitHub, Cloudflare, Google, Atlassian, Okta, Datadog, Fastly and others), then well-known provider AS numbers | The provider, the published prefix, and the AS number |
 | **Other networks** | Everything else | The **AS number and owner**, the country, and the block that network announces |
@@ -589,8 +604,8 @@ port shows the same, and **Find** matches service names too (`postgres`, `smb`, 
 This is the
 low-level view of what each kind of network sends:
 
-- **On-premises**: named from the VPN connections' static routes ("Behind VPN Johannesburg DC"),
-  `--onprem` and your names file.
+- **On-premises**: named from the VPN connections' static routes ("Behind VPN Johannesburg DC"; of
+  an internet-wide route such as `0.0.0.0/0`, only the private parts), `--onprem` and your names file.
 - **Your other AWS accounts**: every account `read` has seen is remembered in
   `~/.sg-tightener/review/vpcs.json` (beside the reads), so traffic from another account's VPC is
   named "payments-prod (111122223333), main" with no flags. Any range you name (`--internal`,
@@ -634,6 +649,15 @@ service also appear next to every port in the tables, and in the rules CSV.
 ### The rules table
 
 ![Rules to act on, with the suggested ranges](images/sg-review-rules.png)
+
+The small bar under **Allowed** is how much of the rule was used: the dark part is **Seen here**,
+the IP addresses that connected through this rule, out of those it lets in. The scale is logarithmic, so 1 address used out of 65,536
+still shows a sliver.
+
+A reason that applies to two or more of the rules shown is written once above the table with a
+letter, and those rows say **Reason A**. A reason on a single rule stays in its row. The letters
+belong to the rows shown: change the filter and they are given out again, so quote the reason, not
+its letter.
 
 Each rule gets one of these statuses:
 
@@ -786,7 +810,11 @@ too: a compromise in progress is not left for `--alerts all`.
 Changes made to security groups outside sg-tightener are reported by `sg_db.py reconcile`, not by
 `watch` ([the database](database.md)). An item that closes is
 forgotten, so it is posted at once if it comes back. A read estimated above `--max-cost` (default
-US$0.50) is skipped and logged. With neither `--slack` nor `--email-to`, the alert is printed.
+US$0.50) is skipped and logged. Hours that failed to read are tried again after an hour, then two,
+then four, then every six, since every try is billed for the queries that worked. `read` tries them
+at once, and its tries count too; an hour that leaves watch's day while it waits is read only by
+`read`. Each cycle logs how many slices of the last day failed and why. With neither `--slack` nor
+`--email-to`, the alert is printed.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -851,9 +879,12 @@ hygiene) to AWS Security Hub in the region it is in, in the AWS Security Finding
 account's own default product. Each finding has a stable id, so sending again updates it rather than
 adding a copy, and a finding sent before that is no longer found is archived (`RESOLVED`). What was
 sent is kept in `~/.sg-tightener/review/<account>.securityhub.json` (`--securityhub-state` for
-`sg_ou_report`). Security Hub must be enabled in that region, and the caller needs
-`securityhub:BatchImportFindings`. From there, Security Hub's own rules, EventBridge and integrations
-route them to tickets or a SIEM.
+`sg_ou_report`). Findings that a failed send did not deliver, or that Security Hub refused, keep what was
+sent before, so an archive that did not get through is sent again next time. New findings in a batch that
+failed count as delivered, since it may have arrived all the same: if it did not, a later run sends an
+archive Security Hub had no finding for, which may show there as a finding already resolved. Security Hub must be enabled
+in that region, and the caller needs `securityhub:BatchImportFindings`. From there, Security Hub's own
+rules, EventBridge and integrations route them to tickets or a SIEM.
 
 ## Where things are kept
 

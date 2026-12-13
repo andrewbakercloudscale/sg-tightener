@@ -124,15 +124,7 @@ def observe_assets(store: sg_db.Store, account: str, region: str, assets: list[d
 def list_assets(store: sg_db.Store, account: str, region: str) -> list[dict]:
     cols = ("eni", "instance", "asg", "kind", "vpc_id", "ips", "groups", "description", "observed_at")
     return [{**dict(zip(cols, r)), "ips": json.loads(r[5]), "groups": json.loads(r[6])} for r in store.db.execute(
-        f"SELECT {', '.join(cols)} FROM assets WHERE account = ? AND region = ? ORDER BY instance, eni", (account, region))]
-
-
-def read_assets(store: sg_db.Store, ec2, account: str, region: str, actor: str) -> list[dict]:
-    """Read every asset from AWS and record it (and any change of groups). Returns the assets."""
-    assets = describe_assets(ec2)
-    with store:
-        observe_assets(store, account, region, assets, actor)
-    return assets
+        f"SELECT {', '.join(cols)} FROM assets WHERE account = ? AND region = ? ORDER BY instance, eni", (account, region))]  # noqa: S608 - column names are fixed
 
 
 def asset_history(store: sg_db.Store, eni: str = "", instance: str = "") -> list[dict]:
@@ -142,7 +134,7 @@ def asset_history(store: sg_db.Store, eni: str = "", instance: str = "") -> list
         return []
     cols = ("seq", "at", "actor", "origin", "action", "account", "region", "group_id", "detail", "reason", "ticket")
     out = []
-    for row in store.db.execute(f"SELECT {', '.join(cols)} FROM audit WHERE (action LIKE 'asset%' OR action LIKE "
+    for row in store.db.execute(f"SELECT {', '.join(cols)} FROM audit WHERE (action LIKE 'asset%' OR action LIKE "  # noqa: S608 - column names are fixed
                                 f"'request-%') AND detail LIKE ? ORDER BY seq", (f"%{needle}%",)):  # fmt: skip
         e = {**dict(zip(cols, row)), "detail": json.loads(row[8])}
         d = e["detail"]
@@ -166,7 +158,9 @@ def _merged_rules(groups: dict[str, dict], account: str, direction: str) -> dict
 def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", instance: str = "",
                max_rules: int = sg_tightener.DEFAULT_MAX_RULES, by: str = "") -> list[dict]:  # fmt: skip
     """One plan per interface of the asset: the group it should have on its own, from its own flows."""
-    assets = [a for a in describe_assets(ec2) if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]
+    everyone = describe_assets(ec2)
+    here = {a["eni"] for a in everyone}
+    assets = [a for a in everyone if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]
     if not assets:
         raise AssetError(f"no network interface {eni or 'for instance ' + instance} in {account} {region}")
     raw = {e["NetworkInterfaceId"]: e for e in ec2.describe_network_interfaces(
@@ -175,6 +169,7 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
     if flows_all is None:
         raise AssetError("approved.json has no flows (approved/v1): re-run sg_tightener analyse for per-interface evidence")
     in_any_flow = {f["src"] for f in flows_all}
+    unread = sg_tightener.warn_unread(approved, "approved.json")
     plans = []
     for a in assets:
         why = why_not_alone(a)
@@ -186,8 +181,11 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         synthetic = {"GroupId": f"asset:{a['eni']}", "GroupName": f"sgt-{a['eni']}", "VpcId": a["vpc_id"],
                      "IpPermissions": [sg_db.to_permission(r, d) for r, d in sorted(ingress.items())]}  # fmt: skip
         iface = {**raw[a["eni"]], "Groups": [{"GroupId": synthetic["GroupId"]}]}
-        ips = set(a["ips"])
-        mine = [f for f in flows_all if f.get("interface") == a["eni"] or (not f.get("interface") and f.get("dst") in ips)]
+        # A flow to this address logged by an interface that is gone may have reached this asset or an earlier
+        # holder of the address: nothing says which, so it is kept, as a flow with no interface id is.
+        own = sg_tightener.InterfaceIndex([iface])  # its addresses and delegated prefixes, as build_plan matches them
+        mine = [f for f in flows_all if f.get("interface") == a["eni"]
+                or (own.owners(f.get("dst")) and (f.get("interface") or "") not in here)]  # fmt: skip
         hand = sorted(set(approved.get("ips") or []) - in_any_flow)  # added by hand: kept wherever a rule admits them
         plan = sg_tightener.build_plan([synthetic], sorted({f["src"] for f in mine}) + hand, flows=mine,
                                        interfaces=[iface], max_rules=max_rules, region=region)  # fmt: skip
@@ -207,12 +205,17 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         doc = {"schema": PLAN_SCHEMA, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "account": account,
                "region": region, "eni": a["eni"], "instance": a["instance"], "vpc_id": a["vpc_id"], "ips": a["ips"],
                "from_groups": a["groups"], "group_name": f"sgt-{a['eni']}",
+               "logged_by_missing_interface": plan["logged_by_missing_interface"], "unread_objects": unread,
                "ingress": [sg_db._rule_json(r, d) for r, d in sorted(final.items())],
                "egress": [sg_db._rule_json(r, d) for r, d in sorted(egress.items())],
                "narrowed": {"removed": [sg_db._rule_json(r, d) for r, d in sorted(removed.items())],
                             "added": [sg_db._rule_json(r, d) for r, d in sorted(added.items())]},
                "evidence": {"flows": len(mine), "sources": len({f["src"] for f in mine}), "hand_added": len(hand)}}  # fmt: skip
         plans.append(sg_tightener.sign(doc, by))
+        if plan["logged_by_missing_interface"]:
+            LOG.warning("%s: flows to %s were logged by an interface that is not in %s now (deleted, or another "
+                        "account's). They may have reached an earlier holder of the address; their sources are kept.",
+                        a["eni"], ", ".join(plan["logged_by_missing_interface"]), region)  # fmt: skip
     return plans
 
 
@@ -225,6 +228,12 @@ def plan_text(p: dict) -> list[str]:
         out.append("  - " + sg_db.rule_text(sg_db._rule_tuple(r), r.get("description", "")))
     for r in p["narrowed"]["added"]:
         out.append("  + " + sg_db.rule_text(sg_db._rule_tuple(r), r.get("description", "")))
+    if p.get("logged_by_missing_interface"):
+        out.append(f"  NOTE: flows to {', '.join(p['logged_by_missing_interface'])} were logged by an interface that is "
+                   "gone: they may have reached an earlier holder of the address, and their sources are kept")
+    if p.get("unread_objects"):
+        out.append(f"  NOTE: built without {len(p['unread_objects'])} S3 flow-log object(s) that could not be read: a "
+                   "source seen only in them looks unused here")
     kept = len(p["ingress"]) - len(p["narrowed"]["added"])
     out.append(f"  {kept} inbound rule(s) kept as they are, {len(p['egress'])} outbound")
     return out
@@ -243,6 +252,8 @@ def propose(store: sg_db.Store, plan: dict, actor: str, reason: str, ticket: str
             raise AssetError(f"request #{c['id']} for {plan['eni']} is already {c['status']}")
     body = {k: plan[k] for k in ("eni", "instance", "vpc_id", "from_groups", "group_name", "ingress", "egress",
                                  "narrowed", "evidence", "generated_at")}  # fmt: skip
+    body["logged_by_missing_interface"] = plan.get("logged_by_missing_interface", [])  # absent from an older plan
+    body["unread_objects"] = sg_tightener.warn_unread(plan, "this asset plan")  # [] from an older plan
     body["kind"] = "asset"
     rid = store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING id",
@@ -261,12 +272,19 @@ def _perms(rules: list[dict]) -> list[dict]:
 
 
 def apply(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
-    """Carry out an approved asset request: create the group, give it the rules, swap the interface onto it."""
+    """Carry out an approved asset request: create the group, give it the rules, swap the interface onto it.
+    Under the region's lock, and the request is read inside it: a second apply of the same request waits for
+    the first and then finds it applied."""
+    with sg_db.applying(store, account, rid, actor):
+        return _apply(store, ec2, account, rid, actor)
+
+
+def _apply(store: sg_db.Store, ec2, account: str, rid: int, actor: str) -> dict:
     r = store._request(rid)
     if r.get("kind") != "asset":
         raise AssetError(f"request #{rid} is not an asset request: sg_db.py apply applies rule changes")
     if r["status"] != "approved":
-        raise AssetError(f"request #{rid} is {r['status']}: it must be approved by a second person first")
+        raise AssetError(f"request #{rid} is {r['status']}" + sg_db.why_not_approved(r))
     region, plan = r["region"], r["changes"]
     store.require_enforce(account, "change an asset's security groups")
     ext = sg_db.ensure_current(store, ec2, account, region, actor)
@@ -339,6 +357,11 @@ def revert(store: sg_db.Store, ec2, account: str, region: str, eni: str, actor: 
     """Put the interface back on the groups it had before the last swap. Allowed in any mode (an undo)."""
     if not reason.strip():
         raise AssetError("a reason is required: it goes in the audit trail")
+    with store.region_lock(account, region):
+        return _revert(store, ec2, account, region, eni, actor, reason)
+
+
+def _revert(store: sg_db.Store, ec2, account: str, region: str, eni: str, actor: str, reason: str) -> dict:
     swaps = [e for e in asset_history(store, eni=eni) if e["action"] == "asset-swapped"]
     if not swaps:
         raise AssetError(f"sg-tightener never swapped {eni}'s groups")

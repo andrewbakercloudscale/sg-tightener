@@ -256,6 +256,7 @@ def test_read_from_the_page_imports_groups_prices_the_flow_logs_then_reads_on_co
 
 # ---------------------------------------------------------------------------------------------- always running
 def test_always_running_on_macos_writes_a_launch_agent_and_starts_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_console.os, "getuid", lambda: 501, raising=False)  # Windows has no os.getuid
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy:8080")
     calls = []
 
@@ -269,7 +270,7 @@ def test_always_running_on_macos_writes_a_launch_agent_and_starts_it(tmp_path, m
     p = plistlib.loads(svc.path.read_bytes())
     assert p["ProgramArguments"][-1] == "--service" and p["KeepAlive"] and p["RunAtLoad"]
     assert p["EnvironmentVariables"]["HTTPS_PROXY"] == "http://proxy:8080"
-    assert calls[-1][:2] == ["launchctl", "bootstrap"]
+    assert calls[-1][:3] == ["launchctl", "bootstrap", "gui/501"]
     svc.uninstall()
     assert not svc.path.exists() and calls[-1][:2] == ["launchctl", "bootout"]
 
@@ -283,7 +284,7 @@ def test_always_running_on_linux_is_a_systemd_user_service(tmp_path):
     svc = sg_console.Service(["/py", "/a b/sg_console.py", "serve"], system="Linux", home=tmp_path,
                              run=lambda cmd, **k: calls.append(cmd) or R())
     svc.install()
-    text = svc.path.read_text()
+    text = svc.path.read_text(encoding="utf-8")
     assert 'ExecStart="/py" "/a b/sg_console.py" "serve"' in text and "Restart=always" in text
     assert ["systemctl", "--user", "enable", "--now", "sg-console.service"] in calls
     assert not sg_console.Service([], system="Windows", home=tmp_path).status()["supported"]
@@ -302,7 +303,7 @@ def test_the_console_address_stays_the_same_across_restarts(tmp_path):
 
 
 def test_the_page_has_sign_in_read_and_always_running():
-    page = sg_console.ASSET.read_text()
+    page = sg_console.ASSET.read_text(encoding="utf-8")
     for needle in ('id="ssoGo"', 'id="ssoAccounts"', 'id="chosenRows"', 'id="svcOn"', "/api/sso/start", "/api/read/confirm",
                    "/api/autostart", 'data-method="keys"', "/api/keys/use", 'id="ouTree"', "/api/sso/ous", "/api/sso/roles",
                    'id="pRole"', "/api/read/all", "/api/read/all/confirm", 'id="batch"'):
@@ -310,6 +311,7 @@ def test_the_page_has_sign_in_read_and_always_running():
 
 
 def test_on_macos_a_copy_in_a_protected_folder_is_bundled_so_the_background_copy_can_read_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg_console.os, "getuid", lambda: 501, raising=False)  # Windows has no os.getuid
     src = tmp_path / "Desktop" / "sg-tightener"
     (src / "assets").mkdir(parents=True)
     (src / "assets" / "sg_console.html").write_text("page")

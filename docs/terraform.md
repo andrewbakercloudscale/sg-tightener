@@ -1,8 +1,8 @@
 # Moving security groups out of Terraform
 
 > **You cannot manage security groups in Terraform with this solution.** Not the groups, not their
-> rules, not some of the rules. Every security group and every rule lives in sg-tightener's local
-> database (`~/.sg-tightener/sg.db`, see [the database](database.md)), and every change to them is
+> rules, not some of the rules. Every security group and every rule lives in sg-tightener's
+> database (PostgreSQL, see [the database](database.md)), and every change to them is
 > recorded there with who, why and when. The same applies to CloudFormation, CDK, Pulumi and the
 > console. See
 > [Security groups live in a local database, not in Terraform](../README.md#security-groups-live-in-a-local-database-not-in-terraform).

@@ -75,7 +75,7 @@ def test_a_write_that_fails_part_way_leaves_the_file_as_it_was(tmp_path):
     _write_json(path, {"groups": ["first"]})
     with pytest.raises(TypeError):
         _write_json(path, {"groups": ["first", "second"], "not json": object()})
-    assert json.load(open(path)) == {"groups": ["first"]}
+    assert json.load(open(path, encoding="utf-8")) == {"groups": ["first"]}
 
 
 def test_a_write_cut_short_leaves_the_file_as_it_was(tmp_path, monkeypatch):
@@ -103,7 +103,7 @@ def test_a_write_cut_short_leaves_the_file_as_it_was(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         _write_json(path, {"groups": ["first", "second"]})
     monkeypatch.undo()
-    assert json.load(open(path)) == {"groups": ["first"]}
+    assert json.load(open(path, encoding="utf-8")) == {"groups": ["first"]}
 
 
 def test_a_write_that_runs_out_of_room_leaves_the_file_as_it_was_and_nothing_beside_it(tmp_path, monkeypatch):
@@ -131,7 +131,7 @@ def test_a_write_that_runs_out_of_room_leaves_the_file_as_it_was_and_nothing_bes
     with pytest.raises(OSError, match="No space left"):
         _write_json(path, {"groups": ["first", "second"]})
     monkeypatch.undo()
-    assert json.load(open(path)) == {"groups": ["first"]}
+    assert json.load(open(path, encoding="utf-8")) == {"groups": ["first"]}
     assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]
 
 
@@ -146,7 +146,7 @@ def test_where_the_file_cannot_be_moved_into_place_it_is_still_written(tmp_path,
 
     monkeypatch.setattr(os, "replace", held_open_elsewhere)
     _write_json(path, {"groups": ["first", "second"]})
-    assert json.load(open(path)) == {"groups": ["first", "second"]}
+    assert json.load(open(path, encoding="utf-8")) == {"groups": ["first", "second"]}
     assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]
 
 
@@ -164,7 +164,7 @@ def test_where_no_file_can_be_made_beside_it_the_file_is_still_written(tmp_path,
     monkeypatch.setattr(builtins, "open", no_new_file)
     _write_json(path, {"groups": ["first"]})
     monkeypatch.undo()
-    assert json.load(open(path)) == {"groups": ["first"]}
+    assert json.load(open(path, encoding="utf-8")) == {"groups": ["first"]}
 
 
 def test_a_link_is_written_through_not_replaced_by_a_file(tmp_path):

@@ -6,8 +6,10 @@
       "Effect": "Allow",
       "Action": [
         "cloudtrail:LookupEvents",
+        "cloudwatch:GetMetricData",
         "ec2:DescribeFlowLogs",
         "ec2:DescribeInstances",
+        "ec2:DescribeManagedPrefixLists",
         "ec2:DescribeNetworkAcls",
         "ec2:DescribeNetworkInterfaces",
         "ec2:DescribeRegions",
@@ -23,8 +25,12 @@
         "ec2:DescribeVpnConnections",
         "ec2:GetManagedPrefixListEntries",
         "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeTargetHealth",
         "iam:ListAccountAliases",
         "logs:DescribeLogGroups",
+        "logs:DescribeQueries",
         "logs:GetQueryResults",
         "logs:StartQuery",
         "logs:StopQuery",
@@ -59,7 +65,8 @@
         "ec2:RevokeSecurityGroupEgress",
         "ec2:CreateSecurityGroup",
         "ec2:ModifyNetworkInterfaceAttribute",
-        "ec2:CreateTags"
+        "ec2:CreateTags",
+        "ec2:CreateNetworkAclEntry"
       ],
       "Resource": "*"
     }

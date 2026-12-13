@@ -37,7 +37,7 @@ import sys
 import threading
 from typing import Sequence
 
-from sg_tightener import add_profile_arg, friendly_login_errors, use_profile
+from sg_tightener import add_profile_arg, friendly_login_errors, use_profile, wide_public_v4
 
 try:
     import boto3
@@ -100,6 +100,12 @@ RFC1918_BLOCKS = [
     ipaddress.ip_network("192.168.0.0/16"),
 ]
 
+
+def _open(net) -> bool:
+    """0.0.0.0/0, ::/0, or a public IPv4 range of a /16 or wider."""
+    return net in PUBLIC_NETS or wide_public_v4(net)
+
+
 CRITICAL_PUBLIC_PORTS = {22, 3389, 3306, 5432, 1433, 27017, 6379, 9200, 9300, 11211}
 WIDE_V6 = 32
 
@@ -117,7 +123,7 @@ def classify_sg_rule(cidr: str, from_p: int | None, to_p: int | None) -> str | N
     except ValueError:
         return None
     ports = _ports_in_range(from_p, to_p)
-    if net in PUBLIC_NETS:
+    if _open(net):
         if ports & CRITICAL_PUBLIC_PORTS:
             return "CRITICAL"
         return "HIGH"
@@ -142,7 +148,7 @@ def classify_nacl_rule(cidr: str, port_range: dict | None) -> str | None:
         net = ipaddress.ip_network(cidr, strict=False)
     except ValueError:
         return None
-    if net in PUBLIC_NETS:
+    if _open(net):
         return "HIGH"
     if isinstance(net, ipaddress.IPv4Network) and any(net.subnet_of(b) for b in RFC1918_BLOCKS):
         if net.prefixlen <= 16:
@@ -284,7 +290,7 @@ def internet_routed_subnets(ec2) -> tuple[set[str], set[str], set[str], set[str]
 
 def scan_reach_and_hygiene(ec2, sgs: list[dict], found: list[Finding], account_id: str, account_name: str,
                            region: str) -> tuple[list[Finding], list[dict]]:
-    """Marks each finding open to 0.0.0.0/0 or ::/0 with whether the internet can reach it today (an interface in
+    """Marks each finding open to the internet (0.0.0.0/0, ::/0, a public IPv4 /16 or wider) with whether the internet can reach it today (an interface in
     the group with a public address, in a subnet routed to an internet gateway), and adds: the default group in
     use with rules beyond its own members (MEDIUM), and rules trusting another account's group (MEDIUM). What
     could not be read is an optional error: it does not make the account incomplete."""
@@ -310,9 +316,9 @@ def scan_reach_and_hygiene(ec2, sgs: list[dict], found: list[Finding], account_i
         return e.get("VpcId") in mains and e.get("SubnetId") not in (s4 | s6)
 
     for f in found:
-        if f.resource_type != "SG" or f.cidr not in ("0.0.0.0/0", "::/0"):
+        if f.resource_type != "SG" or not _open(ipaddress.ip_network(f.cidr, strict=False)):
             continue
-        v6 = f.cidr == "::/0"
+        v6 = ":" in f.cidr
         live = [e for e in members.get(f.resource_id, [])
                 if (e.get("Ipv6Addresses") if v6 else (e.get("Association") or {}).get("PublicIp")) and routed(e, v6)]
         n = len(members.get(f.resource_id, []))
@@ -602,20 +608,25 @@ def send_to_securityhub(rows: list[dict], sessions: dict, state_path: str, regio
     for aid, sess in sessions.items():
         grouped = sg_securityhub.by_region(by_acct.get(aid, []))
         for region in sorted(set(grouped) | set(regions)):
-            todo = sg_securityhub.plan(grouped.get(region, []), state, f"{aid}/{region}", now)
+            scope = f"{aid}/{region}"
+            before = dict((state.get("securityhub") or {}).get(scope) or {})
+            todo = sg_securityhub.plan(grouped.get(region, []), state, scope, now)
             if not todo:
                 continue
             try:
                 res = sg_securityhub.send(sess, region, todo)
             except Exception as exc:  # noqa: BLE001 - one account's Security Hub must not stop the others
-                LOG.warning("%s/%s: not sent to Security Hub: %s", aid, region, exc)
-                continue
+                res = {"sent": 0, "failed": len(todo), "errors": [str(exc)], "unsent": [f["Id"] for f in todo]}
+            unsent = set(res["unsent"])
+            sg_securityhub.keep_unsent(state, scope, before, unsent)
+            if res["errors"]:
+                LOG.warning("%s/%s: not sent to Security Hub: %s", aid, region, "; ".join(res["errors"][:3]))
             total["sent"] += res["sent"]
             total["failed"] += res["failed"]
-            total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED")
+            total["archived"] += sum(1 for f in todo if f["RecordState"] == "ARCHIVED" and f["Id"] not in unsent)
     with open(state_path, "w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=1)
-    LOG.info("Security Hub: %d finding(s) sent, %d archived, %d refused", total["sent"], total["archived"],
+    LOG.info("Security Hub: %d finding(s) sent, %d archived, %d may not have arrived", total["sent"], total["archived"],
              total["failed"])
     return total
 
