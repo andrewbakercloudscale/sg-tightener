@@ -2255,7 +2255,8 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
             raise SystemExit(
                 "approved.json does not record which VPCs, subnets or interfaces its flow "
                 "logs cover (the flow logs could not be described, none delivering to the "
-                "analysed destination was found, or the file predates 2.1.0), so plan "
+                "analysed destination was found, or the file predates 2.1.0 or was not "
+                "written by analyse), so plan "
                 "cannot hold back groups those logs never saw and would revoke their rules "
                 "with no evidence. Re-run analyse where ec2:DescribeFlowLogs can see the "
                 "flow logs, or pass --no-coverage-check to plan every group anyway.")

@@ -297,3 +297,6 @@ def test_a_plan_made_without_the_coverage_check_says_so_on_its_request(estate, m
     assert sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", "90 days of flow logs"]) == 0
     (req,) = _db().requests()
     assert req["reason"].startswith("90 days of flow logs") and "--no-coverage-check" in req["reason"]
+    with pytest.raises(SystemExit, match="a reason is required"):  # the note is not a reason
+        sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", " "])
+    assert len(_db().requests()) == 1
