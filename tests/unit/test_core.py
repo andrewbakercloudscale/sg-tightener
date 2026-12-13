@@ -799,6 +799,43 @@ class TestFlowLogPreflight(unittest.TestCase):
         )
         self.assertTrue(any("delivery error" in w for w in check.warnings))
 
+    def test_a_flow_log_delivered_as_parquet_warns_that_its_traffic_is_not_read(self):
+        text = self._fl(self.DETAILED_FORMAT, ResourceId="vpc-0aaaaaaaaaaaaaaaa",
+                        DestinationOptions={"FileFormat": "plain-text"})
+        for options in (None, {}):  # no options at all is text
+            self.assertEqual(check_flow_log_config([{**text, "DestinationOptions": options}]).warnings, [])
+        to_logs = {**text, "LogDestinationType": "cloud-watch-logs", "DestinationOptions": {"FileFormat": "parquet"}}
+        self.assertEqual(check_flow_log_config([to_logs]).warnings, [], "a log group holds no files, whatever it says")
+        # its own format, traffic type and state bind nothing: none of it is read
+        parquet = self._fl(self.DEFAULT_FORMAT, FlowLogId="fl-0fedcba9876543210", ResourceId="vpc-0bbbbbbbbbbbbbbbb",
+                           TrafficType="REJECT", FlowLogStatus="", DestinationOptions={"FileFormat": "parquet"})
+        alone = check_flow_log_config([text])
+        self.assertEqual((alone.warnings, alone.resources), ([], ["vpc-0aaaaaaaaaaaaaaaa"]))
+        check = check_flow_log_config([text, parquet])
+        self.assertEqual(check.errors, [])  # matched by bucket only: text under another prefix may be what is read
+        self.assertEqual(len(check.warnings), 1)
+        self.assertRegex(check.warnings[0], "fl-0fedcba9876543210 delivers Parquet files, which are not read here.*"
+                         r"only by the console or sg_review, when.*Hive.*Athena.*flow-logs-s3\.md")
+        self.assertEqual((check.fields, check.verified, check.resources), (alone.fields, True, ["vpc-0aaaaaaaaaaaaaaaa"]),
+                         "a VPC whose flow log is not read is not covered")
+
+    def test_parquet_flow_logs_alone_verify_nothing_and_cover_nothing(self):
+        parquet = self._fl(self.DETAILED_FORMAT, ResourceId="vpc-0bbbbbbbbbbbbbbbb",
+                           DestinationOptions={"FileFormat": "parquet"})
+        check = check_flow_log_config([parquet, {**parquet, "FlowLogId": "fl-0second", "LogDestinationType": "s3"}])
+        # text read here was written by neither, so no VPC is known covered and plan leaves every group alone
+        self.assertEqual((check.errors, check.verified, check.resources), ([], False, []))
+        self.assertEqual(check.fields, DEFAULT_LOG_FORMAT_FIELDS)
+        self.assertEqual(len(check.warnings), 4)
+        self.assertIn("fl-0123456789abcdef0 delivers Parquet files", check.warnings[0])
+        self.assertIn("fl-0second delivers Parquet files", check.warnings[1])
+        self.assertIn("only Parquet flow logs deliver to this destination", check.warnings[2])
+        self.assertIn("plan will leave every group alone", check.warnings[2])
+        self.assertIn("no flow log delivering text to this destination was found", check.warnings[3])
+        self.assertEqual(len(check_flow_log_config([]).warnings), 1)
+        self.assertIsNone(check_flow_log_config([]).resources)  # none found at all: delivered from another account
+        self.assertIn("no flow log delivering to this destination was found", check_flow_log_config([]).warnings[0])
+
 
 class TestFlowLogLineParsing(unittest.TestCase):
     """Record parsing must follow the configured field order and prefer the

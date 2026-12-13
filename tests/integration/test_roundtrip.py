@@ -33,7 +33,7 @@ def _analyse(tmp_fields=RECOMMENDED_FIELDS, hours=48):
 
 def _plan(approved):
     plan = sg_tightener.plan_from_approved(approved, REGION)
-    with open("plan.json", "w") as fh:
+    with open("plan.json", "w", encoding="utf-8") as fh:
         json.dump(plan, fh)
     return plan
 
@@ -61,7 +61,7 @@ def test_round_trip_restores_the_exact_original_rules(estate, observed):
     db = {r[3] for r in tightened[estate.groups["db"]]}
     assert "10.4.2.10/32" in db or "10.4.2.10/31" in db
 
-    manifest = json.load(open("manifest.json"))
+    manifest = json.load(open("manifest.json", encoding="utf-8"))
     assert manifest["complete"] is True
     assert manifest["integrity"]["by"].startswith("arn:aws:")  # signed by the caller
     assert sg_tightener.verify(manifest)[0] == "ok"
@@ -73,10 +73,10 @@ def test_revert_refuses_an_edited_manifest(estate, observed):
     approved = _analyse()
     plan = _plan(approved)
     sg_tightener.apply_plan(plan, REGION, manifest_path="manifest.json")
-    with open("manifest.json") as fh:
+    with open("manifest.json", encoding="utf-8") as fh:
         manifest = json.load(fh)
     manifest["groups"][0]["revoked"][0]["IpRanges"] = [{"CidrIp": "0.0.0.0/0"}]
-    with open("manifest.json", "w") as fh:
+    with open("manifest.json", "w", encoding="utf-8") as fh:
         json.dump(manifest, fh)
     tightened = estate.snapshot()
     with pytest.raises(SystemExit, match="SHA-256 does not match"):
@@ -87,11 +87,11 @@ def test_revert_refuses_an_edited_manifest(estate, observed):
 def test_cli_plan_is_signed_and_apply_refuses_it_once_edited(estate, observed):
     _analyse()
     assert sg_tightener.main(["plan", "--region", REGION, "--approved", "approved.json", "--out", "p.json"]) == 0
-    with open("p.json") as fh:
+    with open("p.json", encoding="utf-8") as fh:
         plan = json.load(fh)
     assert sg_tightener.verify(plan)[0] == "ok"
     plan["groups"] = plan["groups"][:1]
-    with open("p.json", "w") as fh:
+    with open("p.json", "w", encoding="utf-8") as fh:
         json.dump(plan, fh)
     with pytest.raises(SystemExit, match="allow-modified"):
         sg_tightener.main(["apply", "--plan", "p.json", "--yes"])
@@ -110,7 +110,7 @@ def test_a_group_only_gets_sources_that_reached_it(estate, observed):
     """Regression: approved.json held source IPs only, so the database on
     5432 was granted the office clients that only ever called the API on 443."""
     _plan(_analyse())
-    plan = json.load(open("plan.json"))
+    plan = json.load(open("plan.json", encoding="utf-8"))
     assert plan["attribution"] == "per-group"
     db = _granted(plan, estate.groups["db"])
     assert not _reaches(db, "10.20.33.11")
@@ -123,7 +123,7 @@ def test_a_group_only_gets_sources_that_reached_it(estate, observed):
 
 def test_approved_json_records_each_destination(estate, observed):
     _analyse()
-    approved = json.load(open("approved.json"))
+    approved = json.load(open("approved.json", encoding="utf-8"))
     assert approved["schema"] == sg_tightener.APPROVED_SCHEMA_V2
     flows = {(f["src"], f["dst"], f["dstport"], f["protocol"]) for f in approved["flows"]}
     assert ("10.20.33.11", "10.4.2.10", 443, "6") in flows
@@ -233,7 +233,7 @@ def test_failure_mid_apply_lists_the_failed_call_too_and_reverts_cleanly(estate,
         with pytest.raises(SystemExit, match="HALTED"):
             sg_tightener.apply_plan(plan, REGION, manifest_path="manifest.json")
 
-    manifest = json.load(open("manifest.json"))
+    manifest = json.load(open("manifest.json", encoding="utf-8"))
     assert manifest["complete"] is False
     first, second = manifest["groups"]
     assert first["revoked"] and first["authorised"]
@@ -331,7 +331,7 @@ def test_a_failure_right_after_a_change_took_effect_is_in_the_manifest_and_rever
     ec2, exc = _apply_with(fault)
     assert isinstance(exc, KeyboardInterrupt) or (isinstance(exc, SystemExit) and "HALTED" in str(exc))
     assert ec2.done in ([REVOKE], [REVOKE, AUTHORISE]) and estate.snapshot() != before
-    manifest = json.load(open("manifest.json"))
+    manifest = json.load(open("manifest.json", encoding="utf-8"))
     assert manifest["complete"] is False and len(manifest["groups"]) == 1
     assert manifest["groups"][0]["revoked"] and bool(manifest["groups"][0]["authorised"]) == (AUTHORISE in ec2.done)
     sg_tightener.revert_from_manifest("manifest.json")
@@ -354,7 +354,7 @@ def test_a_database_failure_right_after_a_revoke_is_in_the_manifest_and_revert_u
     assert isinstance(exc, SystemExit) and "HALTED" in str(exc) and "RuntimeError: server closed the connection" in str(exc)
     assert "Revert: sg_tightener.py revert --manifest manifest.json" in str(exc)
     assert ec2.done == [REVOKE] and estate.snapshot() != before
-    assert json.load(open("manifest.json"))["groups"][0]["revoked"]
+    assert json.load(open("manifest.json", encoding="utf-8"))["groups"][0]["revoked"]
     sg_tightener.revert_from_manifest("manifest.json")
     assert estate.snapshot() == before
 
@@ -369,7 +369,7 @@ def test_revert_skips_a_listed_change_that_never_took_effect(estate, observed, f
     before = estate.snapshot()
     ec2, _ = _apply_with(fault)
     assert ec2.done == done
-    listed = json.load(open("manifest.json"))["groups"][0]
+    listed = json.load(open("manifest.json", encoding="utf-8"))["groups"][0]
     assert listed["revoked"] and bool(listed["authorised"]) == (done == [REVOKE])
     sg_tightener.revert_from_manifest("manifest.json")  # no SystemExit: nothing failed
     assert estate.snapshot() == before
@@ -384,7 +384,7 @@ def test_a_group_that_only_gains_rules_is_in_the_manifest_before_the_call_too(es
 
     ec2, exc = _apply_with(_describe_fails_after([AUTHORISE], _aws_error("RequestLimitExceeded", "DescribeSecurityGroups", 503)), only_add)
     assert "HALTED" in str(exc) and ec2.done == [AUTHORISE] and estate.snapshot() != before
-    listed = json.load(open("manifest.json"))["groups"]
+    listed = json.load(open("manifest.json", encoding="utf-8"))["groups"]
     assert len(listed) == 1 and listed[0]["authorised"] and not listed[0]["revoked"]
     sg_tightener.revert_from_manifest("manifest.json")
     assert estate.snapshot() == before
@@ -424,11 +424,57 @@ def test_a_second_revert_that_finds_everything_restored_puts_the_database_right(
     import sg_db
 
     st = sg_db.Store()
-    try:  # only the group that was behind is recorded: the other was right and gets no entry in the audit trail
-        assert st.db.execute("SELECT count(*) FROM audit WHERE action = 'recorded'").fetchone()[0] == 1
+    try:  # only the group that was behind is put right: the other was right and gets no entry in the audit trail
+        assert st.db.execute("SELECT count(*) FROM audit WHERE action = 'desired-changed' AND origin = "
+                             "'sg_tightener revert'").fetchone()[0] == 1
     finally:
         st.close()
     assert estate.snapshot() == before
+
+
+def test_a_revert_that_finds_aws_restored_and_nothing_recorded_puts_the_database_right(estate, observed):
+    """A revert that restored every rule and recorded none of it (it was stopped). The next finds nothing to
+    do in AWS: it must stop the database wanting the tightened rules, and have it want the restored ones."""
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    with open("manifest.json", encoding="utf-8") as fh:
+        for grp in json.load(fh)["groups"]:
+            for call, key in ((estate.ec2.revoke_security_group_ingress, "authorised"),
+                              (estate.ec2.authorize_security_group_ingress, "revoked")):
+                if grp.get(key):
+                    call(GroupId=grp["group_id"], IpPermissions=sg_tightener._clean_permissions(grp[key]))
+    assert estate.snapshot() == before
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert pending == [] and all(desired and desired == synced for desired, synced in books.values())
+    assert estate.snapshot() == before
+
+
+def test_revert_leaves_an_outside_change_and_a_change_not_applied_yet_waiting(estate, observed):
+    """Revert goes ahead whatever is waiting. It undoes the manifest's rules, in AWS and in what the database
+    wants, and nothing else: taking the whole group as wanted would accept the outside rule unseen and drop the
+    change not applied yet."""
+    import sg_db
+
+    before = estate.snapshot()
+    sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
+    db = estate.groups["db"]
+    assert sg_db.main(["add", "--region", REGION, "--group", db, "--proto", "tcp", "--port", "5432",
+                       "--source", "10.99.0.0/24", "--reason", "new app subnet"]) == 0
+    world = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    estate.ec2.authorize_security_group_ingress(GroupId=db, IpPermissions=[world])  # someone in the console
+    sg_tightener.revert_from_manifest("manifest.json")
+    books, pending = _books(estate)
+    assert sorted((g, op, r[2], r[4]) for g, op, r, _ in pending) == [
+        (db, "add", 5432, "10.99.0.0/24"), (db, "remove", 22, "0.0.0.0/0")]
+    st = sg_db.Store()
+    try:
+        assert [r["status"] for r in st.requests()] == ["approved"]
+        assert "adopted" not in {e["action"] for e in st.log(limit=1000)}
+    finally:
+        st.close()
+    estate.ec2.revoke_security_group_ingress(GroupId=db, IpPermissions=[world])
+    assert estate.snapshot() == before  # the manifest's rules are back
 
 
 def test_revert_goes_on_to_the_other_groups_when_the_database_fails_on_one(estate, observed):
@@ -453,7 +499,7 @@ def test_revert_goes_on_to_the_other_groups_when_the_database_fails_on_one(estat
 def test_revert_restores_the_rest_when_one_rule_is_already_back_and_one_already_gone(estate, observed):
     before = estate.snapshot()
     sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
-    api = next(g for g in json.load(open("manifest.json"))["groups"] if g["group_id"] == estate.groups["api"])
+    api = next(g for g in json.load(open("manifest.json", encoding="utf-8"))["groups"] if g["group_id"] == estate.groups["api"])
     back, gone = api["revoked"][0], api["authorised"][0]
     assert sum(len(p["IpRanges"]) for p in api["revoked"]) > 1 and sum(len(p["IpRanges"]) for p in api["authorised"]) > 1
     # someone put one old rule back by hand and took one new rule away: each call in revert now meets one rule
@@ -468,7 +514,7 @@ def test_revert_restores_the_rest_when_one_rule_is_already_back_and_one_already_
                          ids=["refused", "unreachable"])
 def test_revert_still_reports_a_rule_it_could_not_put_back_when_another_was_already_there(estate, observed, why, caplog):
     sg_tightener.apply_plan(_plan(_analyse()), REGION, manifest_path="manifest.json")
-    api = next(g for g in json.load(open("manifest.json"))["groups"] if g["group_id"] == estate.groups["api"])
+    api = next(g for g in json.load(open("manifest.json", encoding="utf-8"))["groups"] if g["group_id"] == estate.groups["api"])
     first, last = api["revoked"][0], api["revoked"][-1]
     assert len(first["IpRanges"]) > 1 and last is not first
     by_hand, refused = ({**first, "IpRanges": [r]} for r in first["IpRanges"][:2])
@@ -697,7 +743,7 @@ def test_sg_extend_unknown_explicit_group_is_reported_not_fatal(estate):
                             "--groups", f"{estate.groups['api']},sg-0123456789abcdef0")
     assert rc == 0
     assert {(r[2], r[3]) for r in added[estate.groups["api"]]} == {(8443, "10.4.5.7/32")}
-    manifest = json.load(open(next(p for p in __import__("os").listdir(".") if p.startswith("sg_extend-"))))
+    manifest = json.load(open(next(p for p in __import__("os").listdir(".") if p.startswith("sg_extend-")), encoding="utf-8"))
     status = {g["group_id"]: g["status"] for g in manifest["groups"]}
     assert status["sg-0123456789abcdef0"] == "NOT_FOUND" and manifest["complete"] is True
 
@@ -722,5 +768,5 @@ def test_sg_diagnose_finds_what_the_tightening_broke(estate, observed, monkeypat
     assert rc == 0
     assert "10.30.0.5 -> 10.4.1.20 tcp/5432" in out and "CAUSED BY TIGHTENING" in out
     assert f"--groups {estate.groups['db']}" in out and "--ports 5432" in out
-    approved = json.load(open("approved.json"))
+    approved = json.load(open("approved.json", encoding="utf-8"))
     assert any(f["src"] == "10.30.0.5" and f["dstport"] == 5432 for f in approved["flows"])

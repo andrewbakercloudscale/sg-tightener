@@ -44,7 +44,7 @@ def test_findings_are_attributed_per_account_and_critical_fails_the_run(org, mon
     out = tmp_path / "report.json"
     rc = sg_ou_report.main(["--regions", REGION, "--accounts", f"{prod},{dev}",
                             "--json", str(out), "--out", str(tmp_path / "r.xlsx")])
-    report = json.loads(out.read_text())
+    report = json.loads(out.read_text(encoding="utf-8"))
     sg = {(f["account_id"], f["cidr"], f["severity"]) for f in report["findings"] if f["resource_type"] == "SG"}
     assert (prod, "0.0.0.0/0", "CRITICAL") in sg
     assert (dev, "10.0.0.0/8", "HIGH") in sg            # broad private rule: the tool's target
@@ -73,7 +73,7 @@ def test_an_account_that_cannot_be_scanned_is_reported_and_fails_the_gate(org, m
     out = tmp_path / "report.json"
     rc = sg_ou_report.main(["--regions", REGION, "--accounts", f"{prod},{dev}",
                             "--json", str(out), "--out", str(tmp_path / "r.xlsx")])
-    report = json.loads(out.read_text())
+    report = json.loads(out.read_text(encoding="utf-8"))
     status = {r["account_id"]: r["scan_status"] for r in report["summary"]}
     assert status == {prod: "ok", dev: "failed"}
     assert report["complete"] is False and report["errors"][0]["stage"] == "assume-role"
@@ -90,7 +90,7 @@ def test_ipv6_open_rule_is_critical(org, tmp_path):
     out = tmp_path / "report.json"
     rc = sg_ou_report.main(["--regions", REGION, "--accounts", prod,
                             "--json", str(out), "--out", str(tmp_path / "r.xlsx")])
-    report = json.loads(out.read_text())
+    report = json.loads(out.read_text(encoding="utf-8"))
     assert any(f["cidr"] == "::/0" and f["severity"] == "CRITICAL" for f in report["findings"])
     assert rc == 1
 
@@ -129,7 +129,7 @@ def test_reachability_note_wide_ipv6_and_default_group(org, tmp_path):
 
     out = tmp_path / "report.json"
     sg_ou_report.main(["--regions", REGION, "--accounts", prod, "--json", str(out), "--out", str(tmp_path / "r.xlsx")])
-    report = json.loads(out.read_text())
+    report = json.loads(out.read_text(encoding="utf-8"))
     by = {(f["resource_type"], f["resource_id"], f["cidr"]): f for f in report["findings"]}
     assert by[("SG", exposed, "0.0.0.0/0")]["note"].startswith("reachable from the internet: 1 of 1")
     assert by[("SG", hidden, "0.0.0.0/0")]["note"].startswith("not reachable today")
