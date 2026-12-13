@@ -1,5 +1,7 @@
 import ipaddress
 
+import pytest
+
 import sg_ipintel
 
 
@@ -109,5 +111,41 @@ def test_a_failed_feed_keeps_its_place_in_the_feed_order(tmp_path, monkeypatch):
             assert ipintel.get().label("45.33.32.156")["name"] == "Feodo Tracker botnet C2", step
             assert ipintel.get().label("192.0.2.7")["name"] == "Google Cloud (a customer's server)", step
             down.update({"Feodo Tracker botnet C2", "Google Cloud (a customer's server)"})
+    finally:
+        ipintel.set_data_dir(old)
+
+
+@pytest.mark.parametrize("name, v4, v6, kind", [
+    ("Spamhaus DROP", "https://www.spamhaus.org/drop/drop_v4.json", "https://www.spamhaus.org/drop/drop_v6.json", "threat"),
+    ("Cloudflare", "https://www.cloudflare.com/ips-v4", "https://www.cloudflare.com/ips-v6", "saas"),
+])
+def test_a_range_the_answering_feed_dropped_is_not_kept(tmp_path, monkeypatch, name, v4, v6, kind):
+    """A provider with an IPv4 and an IPv6 feed: when only the IPv6 one fails, its old IPv6 ranges are kept, but an
+    IPv4 range the IPv4 feed no longer lists must not come back from the saved copy."""
+    import sg_ipintel as ipintel
+
+    def body(cidrs):
+        return "".join((f'{{"cidr": "{c}"}}' if kind == "threat" else c) + "\n" for c in cidrs).encode()
+
+    served = {v4: body(["45.33.32.0/24", "45.33.33.0/24"]), v6: body(["2600:3c00::/32"])}
+
+    def fake(url, timeout=30):
+        if url in served:
+            return served[url]
+        raise OSError("not in this test")
+
+    old = ipintel.DATA_DIR
+    ipintel.set_data_dir(tmp_path)
+    monkeypatch.setattr(ipintel, "_get", fake)
+    try:
+        ipintel.refresh(force=True)
+        assert ipintel.get().label("45.33.33.7")["name"] == name
+        served[v4] = body(["45.33.32.0/24"])  # 45.33.33.0/24 taken off the IPv4 list
+        del served[v6]  # and the IPv6 feed is down
+        ipintel.refresh(force=True)
+        intel = ipintel.get()
+        assert intel.label("45.33.32.7")["name"] == name
+        assert intel.label("2600:3c00::7")["name"] == name, "the failed IPv6 feed keeps its old ranges"
+        assert (intel.label("45.33.33.7") or {}).get("name") != name, "a range the IPv4 feed dropped came back"
     finally:
         ipintel.set_data_dir(old)
