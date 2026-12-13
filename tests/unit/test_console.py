@@ -1007,7 +1007,7 @@ class _NoAws:
         raise AssertionError("these tests do not reach AWS")
 
 
-def _console(tmp_path, perm):
+def _console(tmp_path, *perms):
     import sg_assets
     import sg_console
     import sg_db
@@ -1018,7 +1018,7 @@ def _console(tmp_path, perm):
     st = sg_db.Store(db)
     with st:
         st.import_region(ACCOUNT, REGION, {WEB: {"name": "web", "vpc": "vpc-1", "description": "web tier",
-                                                 "rules": sg_db.rules_from_permissions([perm], sg_db.IN)}}, ALICE)  # fmt: skip
+                                                 "rules": sg_db.rules_from_permissions(list(perms), sg_db.IN)}}, ALICE)  # fmt: skip
         sg_assets.observe_assets(st, ACCOUNT, REGION, [
             {"eni": "eni-web1", "instance": "i-web1", "asg": "", "kind": "interface", "vpc_id": "vpc-1",
              "ips": ["10.1.0.10"], "groups": [WEB], "description": ""}], ALICE)  # fmt: skip
@@ -1060,6 +1060,63 @@ def test_the_apply_preview_finds_evidence_under_the_reviews_own_rule_spelling(tm
     rm = next(c for c in p["changes"] if c["op"] == "remove")
     assert rm["evidence"]["lost"] == ["10.30.0.9"] and p["summary"]["at_risk"] == 1
     assert rm["flows"] == 12, "the apply order's flow-log hits are found too"
+
+
+def _tightened(con, v):
+    res = con.tighten({"account": ACCOUNT, "region": REGION, "keys": [v["key"]]})
+    st = con.store()
+    try:
+        return sorted((c["op"], c["rule"]["from"], c["rule"]["to"], c["rule"]["source"])
+                      for c in st._request(res["id"])["changes"])  # fmt: skip
+    finally:
+        st.close()
+
+
+def test_tightening_an_icmp_type_0_rule_keeps_it_type_0(tmp_path, monkeypatch, _data_dir):
+    perm = {"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+    con = _console(tmp_path, perm)
+    v = _verdict(perm)  # the review keys it 1|0|65535, as it keys every ICMP type
+    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
+    assert _tightened(con, v) == [("add", 0, -1, "10.1.0.0/24"), ("remove", 0, -1, "10.0.0.0/8")]
+
+
+def test_an_icmp_rule_the_group_holds_both_ways_is_not_guessed(tmp_path, monkeypatch, _data_dir):
+    import sg_console
+
+    type0 = {"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+    every = {"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "172.16.0.0/12"}]}
+    con = _console(tmp_path, type0, every)
+    v = _verdict(type0)
+    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
+    with pytest.raises(sg_console.ConsoleError, match="holds both or neither"):
+        con.tighten({"account": ACCOUNT, "region": REGION, "keys": [v["key"]]})
+    st = con.store()
+    try:
+        assert st.requests() == []
+    finally:
+        st.close()
+
+
+def test_only_an_any_code_rule_of_the_same_protocol_decides_an_icmp_rule(tmp_path, monkeypatch, _data_dir):
+    every = {"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+    con = _console(tmp_path, every,
+                   {"IpProtocol": "icmp", "FromPort": 0, "ToPort": 0, "IpRanges": [{"CidrIp": "172.16.0.0/12"}]},
+                   {"IpProtocol": "icmpv6", "FromPort": 0, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]})
+    v = _verdict(every)
+    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
+    assert _tightened(con, v) == [("add", -1, -1, "10.1.0.0/24"), ("remove", -1, -1, "10.0.0.0/8")]
+
+
+@pytest.mark.parametrize("perm", [
+    {"IpProtocol": "icmpv6", "FromPort": 128, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]},
+    {"IpProtocol": "icmpv6", "FromPort": -1, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]},
+])  # fmt: skip
+def test_tighten_spells_an_icmpv6_rule_as_the_database_holds_it(tmp_path, monkeypatch, _data_dir, perm):
+    con = _console(tmp_path, perm)
+    v = _verdict(perm, source="2001:db8::/32", suggest=["2001:db8:1::/48"])
+    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
+    lo = perm["FromPort"]
+    assert _tightened(con, v) == [("add", lo, -1, "2001:db8:1::/48"), ("remove", lo, -1, "2001:db8::/32")]
 
 
 @pytest.mark.parametrize("perm", [

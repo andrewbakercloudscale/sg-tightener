@@ -3439,6 +3439,13 @@ class Console:
         return {**self.propose({"account": account, "region": region, "changes": changes, "reason": reason,
                                 "ticket": body.get("ticket") or ""}), "rules": len(chosen), "cut_addresses": cut}
 
+    def _held(self, account: str, region: str, gid: str) -> dict:
+        st = self.store()
+        try:
+            return st.rules(account, region, gid, "desired")
+        finally:
+            st.close()
+
     def propose(self, body: dict) -> dict:
         account, region = _need(body, "account"), _need(body, "region")
         changes = []
@@ -3452,9 +3459,16 @@ class Console:
                 raise ConsoleError(400, "direction is in or out, and source is required")
             if rule[1] == "-1":
                 rule = (rule[0], "-1", -1, -1, rule[4])
-            elif rule[1] in ("icmp", "icmpv6") and rule[3] == 65535:  # the review spells "any" as 0 to 65535
-                # shortcut: type 0 with any code reads as all ICMP too (the review keys both 0-65535); all ICMP is the common rule
-                rule = (rule[0], rule[1], -1 if rule[2] == 0 else rule[2], -1, rule[4])
+            elif rule[1] in ("icmp", "icmpv6") and rule[3] == 65535:  # the review spells "any code" as 0 to 65535
+                kind = rule[2]
+                if kind == 0:  # type 0 with any code and every type are both 0 to 65535: the group's own rules decide
+                    held = {q[2] for q in self._held(account, region, _need(c, "group"))
+                            if q[:2] == rule[:2] and q[2] in (0, -1) and q[3] == -1}  # fmt: skip
+                    if len(held) != 1:
+                        raise ConsoleError(400, f"an {rule[1]} rule from 0 to 65535 is either type 0 or every type, and "
+                                                "the group holds both or neither: change it by hand")
+                    kind = held.pop()
+                rule = (rule[0], rule[1], kind, -1, rule[4])
             changes.append((_need(c, "group"), c.get("op"), rule, str(r.get("description") or "")))
         if not changes:
             raise ConsoleError(400, "no change given")
