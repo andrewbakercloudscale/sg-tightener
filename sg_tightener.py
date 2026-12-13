@@ -32,10 +32,13 @@ the CloudToRepo project: https://cloudtorepo.com
 
 Usage:
   sg_tightener.py analyse  --region <r> [--days 90] [--out approved.json]
-                           [--log-group <name> | --s3-bucket <b> --s3-prefix <p>]
+                           [--log-group <name> | --s3-bucket <b> --s3-prefix <p>
+                            [--allow-unreadable <n>]]
   sg_tightener.py plan     --region <r> --approved approved.json
                            [--max-rules 60] [--tolerance 0.30]
-                           [--prefix-threshold 24] [--out plan.json]
+                           [--prefix-threshold 24] [--min-prefix 32]
+                           [--scanner <cidr> ...]
+                           [--out plan.json]
                            [--no-coverage-check]
   sg_tightener.py apply    --plan plan.json [--region <r>] [--yes]
   sg_tightener.py revert   --manifest manifest-<ts>.json [--yes]
@@ -43,7 +46,7 @@ Usage:
 
 from __future__ import annotations
 
-__version__ = "5.68.0"
+__version__ = "5.69.0"
 
 import argparse
 import bisect
@@ -201,8 +204,24 @@ RFC1918_BLOCKS = [
     # (custom networking), so treating it as public kept every pod a /32: hundreds of rules on one group
     ipaddress.ip_network("100.64.0.0/10"),
 ]
+# never on the internet: the blocks above, this network, loopback, link-local, benchmarking, multicast and reserved
+NOT_INTERNET_V4 = RFC1918_BLOCKS + [ipaddress.ip_network(c) for c in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+                                                                     "198.18.0.0/15", "224.0.0.0/3")]
+WIDE_V4 = 16  # a public IPv4 range this wide or wider is as open as 0.0.0.0/0 (0.0.0.0/1 + 128.0.0.0/1 is all of it)
+
+
+def wide_public_v4(cidr) -> bool:
+    """0.0.0.0/0, or a public IPv4 range of WIDE_V4 or wider: open to the internet, for the exposure checks."""
+    try:
+        net = ipaddress.ip_network(cidr, strict=False)
+    except (TypeError, ValueError):
+        return False
+    return net.version == 4 and net.prefixlen <= WIDE_V4 and not any(net.subnet_of(b) for b in NOT_INTERNET_V4)
+
 
 DEFAULT_PREFIX_THRESHOLD = 24
+EPHEMERAL = 32768  # ports from here up: where replies to a host's own connections land (sg_review folds them here)
+DEFAULT_MIN_PREFIX = 32  # the narrowest IPv4 replacement plan writes: /32, one address (no floor)
 # IPv6: a client is kept as its /64, the size of one subnet. Its own address changes within that /64 every
 # day or so (temporary addresses, RFC 8981), so a /128 rule would break it. An IPv6 rule wider than a /64 is
 # in scope when it is unique local (fc00::/7) or inside one of the account's own VPC IPv6 ranges: the IPv6
@@ -308,19 +327,25 @@ def _tolerance_blocks(
     xs: list[int],
     tolerance: float,
     within: ipaddress.IPv4Network | None = None,
+    min_prefix: int = DEFAULT_MIN_PREFIX,
 ) -> list[tuple[int, int, int]]:
     """Layer 1: every address widened as far as ``tolerance`` allows, merged.
 
     Returns disjoint (base, prefix length, observed count) blocks in address
-    order. With ``within``, a block that grew past it is clipped back to it.
+    order. With ``within``, a block narrower than a /``min_prefix`` is widened
+    to one (the default, 32, widens nothing), and a block that grew past
+    ``within`` is clipped back to it.
     These blocks are the finest cover sg-tightener will ever grant: their
     headroom is what ``--tolerance`` buys.
     """
     nets = set()
     for a in xs:
         n = _widest_block_for(ipaddress.IPv4Address(a), None, tolerance, xs)
-        if within is not None and not n.subnet_of(within):
-            n = within
+        if within is not None:
+            if n.prefixlen > min_prefix:  # only inside a rule: with no bound a floor could leave the RFC 1918 block
+                n = n.supernet(new_prefix=min_prefix)
+            if not n.subnet_of(within):
+                n = within
         nets.add(n)
     out = []
     for n in ipaddress.collapse_addresses(nets):
@@ -719,6 +744,10 @@ def parse_log_format(log_format: str) -> list[str]:
     return re.findall(r"\$\{([a-z0-9-]+)\}", log_format or "")
 
 
+PARQUET_READ_BY = ("can be read only by the console or sg_review, when the flow log uses Hive-compatible partitions "
+                   "and Athena is set up for its bucket and prefix (docs/flow-logs-s3.md)")
+
+
 @dataclasses.dataclass
 class FlowLogCheck:
     fields: list[str]        # ordered fields the parsers should use
@@ -748,11 +777,23 @@ def check_flow_log_config(
     warnings: list[str] = []
     errors: list[str] = []
 
+    # a flow log that writes Parquet is not read here: it is no coverage, and its format and traffic type bind nothing
+    is_parquet = lambda fl: (fl.get("LogDestinationType") != "cloud-watch-logs"
+                             and (fl.get("DestinationOptions") or {}).get("FileFormat") == "parquet")
+    parquet = [fl for fl in flow_logs if is_parquet(fl)]
+    flow_logs = [fl for fl in flow_logs if not is_parquet(fl)]
+    for fl in parquet:
+        warnings.append(f"flow log {fl.get('FlowLogId', '?')} delivers Parquet files, which are not read here: the "
+                        "traffic it logs " + PARQUET_READ_BY)
+
+    if parquet and not flow_logs:
+        warnings.append("only Parquet flow logs deliver to this destination, so no group is known to be covered by "
+                        "the text read from it: plan will leave every group alone")
     if not flow_logs:
         return FlowLogCheck(
             fields=list(DEFAULT_LOG_FORMAT_FIELDS),
-            warnings=[
-                "no flow log delivering to this destination was found in this "
+            warnings=warnings + [
+                f"no flow log delivering {'text ' if parquet else ''}to this destination was found in this "
                 "account/region, so the log format cannot be verified (the logs "
                 "may be delivered from another account). Analysis will assume "
                 "the DEFAULT format — if these logs use a custom format the "
@@ -763,6 +804,8 @@ def check_flow_log_config(
             ],
             errors=[],
             verified=False,
+            # only Parquet flow logs here: whatever text is read, none of them wrote it, so nothing is known covered
+            resources=[] if parquet else None,
         )
 
     for fl in flow_logs:
@@ -867,6 +910,8 @@ class AnalyseConfig:
     # When set, the window is this many hours and ``days`` is ignored.
     hours: int | None = None
     traffic: str | None = None  # "ACCEPT" | "REJECT" | "ALL"; default from accepted_only
+    allow_unreadable: int = 0  # S3 objects the read may go on without; their keys land in unread_objects
+    unread_objects: list[str] = dataclasses.field(default_factory=list)
 
     def window(self, now: dt.datetime | None = None) -> tuple[dt.datetime, dt.datetime]:
         end = now or dt.datetime.now(dt.timezone.utc)
@@ -1206,18 +1251,27 @@ def iter_s3_flow_log_lines(
     prefix: str | None,
     start: dt.datetime,
     end: dt.datetime,
+    allow_unreadable: int = 0,
+    unread: list[str] | None = None,
 ) -> Iterator[tuple[dict, list[str]]]:
     """Yield (object summary, lines) for every flow-log object in the window.
 
-    Objects are selected by LastModified. ``.gz`` objects are decompressed.
-    An object that cannot be read is logged and skipped; if any object in the
-    window failed, RuntimeError is raised after the last one, naming how many
-    and the first, so nobody acts on a partial view.
+    Objects are selected by LastModified. A body is decompressed when it is
+    gzip or its key ends in ``.gz``. An object that cannot be read as text (the
+    read fails, the gzip is damaged, the bytes are not UTF-8 or hold a NUL) is
+    logged and skipped; if any object in the window failed, RuntimeError is
+    raised after the last one, naming how many and the first, so nobody acts on
+    a partial view. A Parquet object raises RuntimeError at once: its flows are
+    not read here at all.
+
+    ``allow_unreadable`` is the caller's explicit say-so to go on with up to
+    that many objects unread (never a Parquet one). Their keys are then added
+    to ``unread``, for the caller to record beside whatever it writes.
     """
     prefix = (prefix or "").rstrip("/")
     total = 0
-    failed = 0
-    first = ""
+    failed: list[str] = []
+    why = ""
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
@@ -1226,21 +1280,39 @@ def iter_s3_flow_log_lines(
             total += 1
             try:
                 body = s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
-                if obj["Key"].endswith(".gz"):
+                # gzip by its first bytes, since a key need not end in .gz; one that does and is not gzip is damaged
+                if body[:2] == b"\x1f\x8b" or obj["Key"].endswith(".gz"):
                     body = gzip.decompress(body)
-                lines = body.decode("utf-8", errors="ignore").splitlines()
+                parquet = body[:4] == b"PAR1"
+                if b"\x00" in body and not parquet:  # valid UTF-8, and never in a flow log: zero-filled, or UTF-16
+                    raise ValueError("it holds NUL bytes, so it is not flow-log text")
+                lines = [] if parquet else body.decode("utf-8").splitlines()  # strict: binary is an error, not lines to skip
             except Exception as exc:  # noqa: BLE001 — broad on purpose, see docstring
-                failed += 1
-                first = first or obj["Key"]
+                if not failed:
+                    why = str(exc) or type(exc).__name__
+                failed.append(obj["Key"])
                 LOG.warning("failed to read s3://%s/%s: %s", bucket, obj["Key"], exc)
                 continue
+            if parquet:  # read as text it gave junk lines and no flows, which looked like no traffic
+                raise RuntimeError(
+                    f"s3://{bucket}/{obj['Key']} is a Parquet file, and flow logs are read here as text only. "
+                    f"A Parquet flow log {PARQUET_READ_BY}. An --s3-prefix that leaves it out leaves out the traffic it logged."
+                )
             yield obj, lines
-    if failed:
+    if len(failed) > allow_unreadable:
         raise RuntimeError(
-            f"{failed} of {total} S3 flow-log objects could not be read, the first "
-            f"s3://{bucket}/{first} — refusing to act on a partial view. Check IAM "
-            "and bucket policies, and remove or replace any corrupt object."
+            f"{len(failed)} of {total} S3 flow-log objects could not be read, the first "
+            f"s3://{bucket}/{failed[0]} ({why}): refusing to act on a partial view. Check IAM, "
+            "KMS and bucket policies, and replace any damaged object: removing a flow-log object "
+            "removes the traffic it logged from the evidence. If it is not a flow log at all, give "
+            "an --s3-prefix that leaves it out and no flow log with it."
+            + (f" (--allow-unreadable {allow_unreadable} allows fewer.)" if allow_unreadable else "")
         )
+    if failed:
+        LOG.warning("going on without %d of %d S3 flow-log objects (--allow-unreadable %d): a source seen only "
+                    "in them will look unused", len(failed), total, allow_unreadable)
+        if unread is not None:
+            unread.extend(failed)
 
 
 def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
@@ -1249,7 +1321,8 @@ def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
     s3 = _client("s3", cfg.region)
     start, end = cfg.window()
     ips: set[str] = set()
-    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end):
+    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
+                                              cfg.allow_unreadable, cfg.unread_objects):
         ips |= ips_from_flow_log_lines(lines, fields, cfg.accepted_only)
     return sorted(ips)
 
@@ -1264,7 +1337,8 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
     start, end = cfg.window()
     wanted_action = "ACCEPT" if cfg.accepted_only else "REJECT"
     flows = []
-    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end):
+    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
+                                              cfg.allow_unreadable, cfg.unread_objects):
         for r in flow_records(lines, fields):
             if r["action"] != wanted_action or r["direction"] == "egress":
                 continue
@@ -1364,6 +1438,8 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     }
     if flows is not None:
         payload["flows"] = flows
+    if cfg.unread_objects:  # read with --allow-unreadable: plan and apply say so
+        payload["unread_objects"] = sorted(cfg.unread_objects)
     with open(cfg.out_path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, indent=2)
     LOG.info("wrote %d observed IPs (%d flows) to %s", len(payload["ips"]),
@@ -1419,24 +1495,16 @@ def _rule_cover(
     ips: list[str],
     kmax: int,
     tolerance: float,
+    min_prefix: int = DEFAULT_MIN_PREFIX,
 ) -> _Cover:
     """The cover of ``ips`` (all inside ``original``) that never leaves it.
 
-    Layer-1 blocks that would grow past the original rule are clipped back to
-    it, so a replacement can only ever narrow a rule.
+    Layer-1 blocks that would grow past the original rule (by ``tolerance``
+    or by the ``min_prefix`` floor) are clipped back to it, so a replacement
+    can only ever narrow a rule.
     """
     xs = sorted({int(a) for a in _normalise_ips(ips)})
-    return _Cover(_tolerance_blocks(xs, tolerance, within=original), kmax)
-
-
-def _replacements_within(
-    original: ipaddress.IPv4Network,
-    ips: list[str],
-    max_rules: int,
-    tolerance: float,
-) -> list[ipaddress.IPv4Network]:
-    """Collapse ``ips`` (all inside ``original``) into at most ``max_rules`` CIDRs inside it."""
-    return _rule_cover(original, ips, max_rules, tolerance).blocks(max_rules)
+    return _Cover(_tolerance_blocks(xs, tolerance, within=original, min_prefix=min_prefix), kmax)
 
 
 # Security-group protocol names -> the IANA numbers flow logs record.
@@ -1583,7 +1651,11 @@ def _attribute_flows(
     interface we know goes to that interface's groups only; when the flow
     records the interface that logged it, that interface decides (exact
     where VPCs reuse addresses), and a record logged by the sending side
-    is dropped. Everything else goes to ``everywhere`` and is treated as
+    is dropped. So is a record to an interface here that carries no
+    security group (a transit gateway attachment, a NAT gateway, a Gateway
+    Load Balancer endpoint): no group's rule decided that packet
+    (``gateway_hop_records_ignored``).
+    Everything else goes to ``everywhere`` and is treated as
     before per-group evidence existed, i.e. it counts for every group whose
     rule admits it:
 
@@ -1614,14 +1686,17 @@ def _attribute_flows(
     unknown_dst: set[str] = set()
     ambiguous: set[str] = set()
     missing: set[str] = set()
-    sender_side = 0
+    sender_side = gateway_hops = 0
     for f in flows:
         eni, status = index.resolve(f.get("dst"), f.get("interface"))
         if status == "not-owner":
             sender_side += 1
             continue
         gids = index.groups(eni)
-        if status != "ok" or not gids:
+        if status == "ok" and not gids:
+            gateway_hops += 1
+            continue
+        if status != "ok":
             everywhere.append(f)
             (ambiguous if status == "ambiguous" else unknown_dst).add(f.get("dst") or "-")
             if status == "unknown" and index.owners(f.get("dst")):  # held here, so only the logging interface is missing
@@ -1640,8 +1715,19 @@ def _attribute_flows(
         "ambiguous_destinations": sorted(ambiguous),
         "sources_without_flows": extra,
         "sender_side_records_ignored": sender_side,
+        "gateway_hop_records_ignored": gateway_hops,
     }
     return by_group, everywhere, report
+
+
+def warn_unread(doc: dict, what: str) -> list[str]:
+    """The S3 flow-log objects ``doc`` (an approved.json or a plan) was built without, said out loud."""
+    unread = doc.get("unread_objects") or []
+    if unread:
+        LOG.warning("%s was built without %d S3 flow-log object(s) that could not be read (analyse "
+                    "--allow-unreadable): a source seen only in them looks unused here, and its rule may be "
+                    "narrowed away. The first: %s. See unread_objects.", what, len(unread), unread[0])
+    return unread
 
 
 def groups_outside_flow_log_coverage(
@@ -1738,6 +1824,12 @@ def privatelink_provider_groups(
     return out
 
 
+REPLIES_ONLY_REASON = ("only approved scanners and replies to this group's own connections reached it: no client "
+                       "was seen, and a port alone cannot tell a reply from a client of a service on a high port")
+NO_INTERFACE_REASON = ("on no network interface: no traffic can reach it, so the flow log says nothing about "
+                       "its rules")
+
+
 def _permission(proto, from_port, to_port, ranges: list[dict], ranges6: list[dict] | None = None) -> dict:
     """An IpPermissions entry. Rules for all protocols ("-1") have no ports,
     and the EC2 API rejects FromPort/ToPort of None, so absent ports are left
@@ -1805,6 +1897,8 @@ def build_plan(
     skip: dict[str, str] | None = None,
     own_v6: Iterable[str] = (),
     v6_prefix_threshold: int = DEFAULT_V6_PREFIX_THRESHOLD,
+    min_prefix: int = DEFAULT_MIN_PREFIX,
+    scanners: Iterable[str] = (),
 ) -> dict:
     """Plan replacements for every eligible rule, scoped to that rule.
 
@@ -1824,7 +1918,36 @@ def build_plan(
     carrying it (per rule, not per group).
 
     Groups in ``skip`` ({group id: reason}) are not planned and are listed
-    under ``skipped_groups``. A replacement already covered by a rule the
+    under ``skipped_groups``. So is a group that no interface in
+    ``interfaces`` carries (launch templates, groups scaled to zero, standby):
+    nothing could reach it, so no traffic is not evidence that its rules are
+    unused. Without ``interfaces`` that cannot be known and no group is held
+    back for it.
+
+    ``min_prefix`` is the narrowest IPv4 replacement to write: a source is
+    granted as its /``min_prefix`` block (still inside the original rule, and
+    still within the rule budget) rather than a /32 that breaks when the
+    client gets a new address. The default, 32, changes nothing. IPv6 is
+    never floored (its replacements are whole /64s already), but it shares
+    the group's budget, so a floor can leave it fewer rules on a tight one.
+
+    With a floor, a rule whose replacement is the rule itself (a floor as
+    wide as the rule, or blocks that merge back into it; IPv6 rules too) is
+    left out of the plan: revoking it and writing it again would only drop
+    its description, and a change request made from such a plan would keep
+    the removal alone.
+
+    A group whose only evidence for its eligible rules, among the flows that
+    reached its own interfaces, is replies (to ports from EPHEMERAL up: the
+    host opened those connections, and security groups admit replies
+    whatever the rules say) or sources in ``scanners`` (approved scanner
+    IPv4 ranges) is held back in ``skipped_groups`` rather than narrowed to
+    those sources as if they were clients. A port alone cannot tell a reply
+    from a client of a service that really listens on a high port, so such a
+    service is held back too, which is the safe side. approved.json flows
+    carry no srcport or tcp-flags, so the port is the only reply signal here.
+
+    A replacement already covered by a rule the
     plan leaves in place (same protocol and ports) is dropped: it adds
     nothing, and authorising a duplicate fails after the revoke has run.
 
@@ -1832,7 +1955,15 @@ def build_plan(
     unique local or inside ``own_v6`` (the account's VPC IPv6 ranges; see
     rule_is_eligible6). Their sources are kept by /64 (V6_SUBNET).
     """
-    skip = skip or {}
+    if type(min_prefix) is not int or not 1 <= min_prefix <= 32:
+        raise ValueError(f"min_prefix must be a whole IPv4 prefix length, 1 to 32, not {min_prefix!r}")
+    skip = dict(skip or {})
+    scanner_nets = [ipaddress.IPv4Network(c, strict=False) for c in scanners]
+    if interfaces is not None:
+        carried = {g.get("GroupId") for eni in interfaces for g in eni.get("Groups", [])}
+        for sg in sgs:
+            if sg["GroupId"] not in carried:
+                skip.setdefault(sg["GroupId"], NO_INTERFACE_REASON)
     skipped: list[dict] = []
     own_v6 = list(own_v6)
     by_group, everywhere, attribution = _attribute_flows(
@@ -1854,6 +1985,10 @@ def build_plan(
             addrs = _normalise_ips6([ip])
             v6_cache[ip] = addrs[0] if addrs else None
         return v6_cache[ip]
+
+    def _reply_or_scanner(f: dict) -> bool:
+        port, src = f.get("dstport"), _private(f["src"])
+        return (port is not None and port >= EPHEMERAL) or (src is not None and any(src in n for n in scanner_nets))
 
     plan_groups = []
     for sg in sgs:
@@ -1881,8 +2016,10 @@ def build_plan(
         # One unit per eligible rule: the observed private sources inside it
         # that reached this group (or cannot be tied to any interface) on a
         # protocol and port the rule admits.
-        evidence = by_group.get(sg["GroupId"], []) + everywhere
+        tied = by_group.get(sg["GroupId"], [])
+        evidence = tied + everywhere
         units = []
+        counted = []  # flows to this group's own interfaces that are evidence for one of its eligible rules
         for key, rules in revokes_per_proto_port.items():
             matching = [f for f in evidence if flow_matches_rule(f, *key)]
             for r in rules:
@@ -1891,11 +2028,18 @@ def build_plan(
                 inside = sorted({a for a in (pick(f["src"]) for f in matching)
                                  if a is not None and a in net})
                 units.append((key, net, [str(a) for a in inside]))
+                counted += [f for f in tied if pick(f["src"]) is not None and pick(f["src"]) in net
+                            and flow_matches_rule(f, *key)]
+        if counted and all(_reply_or_scanner(f) for f in counted):
+            skipped.append({"group_id": sg["GroupId"], "group_name": sg.get("GroupName"), "reason": REPLIES_ONLY_REASON})
+            LOG.warning("%s: not planned: %s", sg["GroupId"], REPLIES_ONLY_REASON)
+            continue
 
         # Share the budget so the group as a whole grants the fewest
         # addresses nobody was seen using: each rule's cover says what every
         # extra slot would save, and _split_budget picks the best split.
-        covers = [(_rule_cover6 if net.version == 6 else _rule_cover)(net, ips, budget, tolerance) if ips else None
+        covers = [(_rule_cover6(net, ips, budget, tolerance) if net.version == 6
+                   else _rule_cover(net, ips, budget, tolerance, min_prefix)) if ips else None
                   for _key, net, ips in units]
         live = [c for c in covers if c is not None]
         shares = iter(_split_budget([c.cost for c in live], [len(c.curve) - 1 for c in live], budget))
@@ -1903,6 +2047,7 @@ def build_plan(
         authorised_by_key: dict[tuple, list[ipaddress.IPv4Network]] = {}
         authorised6_by_key: dict[tuple, list[ipaddress.IPv6Network]] = {}
         removed: list[dict] = []
+        stays: set[tuple] = set()  # (key, rule) left as it is: with a floor, a rule whose replacement is itself
         for (key, net, ips), cover in zip(units, covers):
             if cover is None:
                 removed.append({
@@ -1912,12 +2057,16 @@ def build_plan(
                     "to_port": key[2],
                 })
                 continue
+            blocks = cover.blocks(next(shares))
+            if min_prefix < 32 and list(ipaddress.collapse_addresses(blocks)) == [net]:
+                stays.add((key, net))  # decided per rule, before the blocks of neighbouring rules merge
+                continue
             if net.version == 6:
                 authorised6_by_key.setdefault(key, []).extend(
-                    n for n in cover.blocks(next(shares)) if not any(n.subnet_of(k) for k in kept6.get(key, [])))
+                    n for n in blocks if not any(n.subnet_of(k) for k in kept6.get(key, [])))
                 continue
             authorised_by_key.setdefault(key, []).extend(
-                n for n in cover.blocks(next(shares))
+                n for n in blocks
                 if not any(n.subnet_of(k) for k in kept.get(key, []))
             )
 
@@ -1932,11 +2081,28 @@ def build_plan(
                 key=lambda n: (int(n.network_address), n.prefixlen),
             )
             merged6 = sorted(ipaddress.collapse_addresses(nets6), key=lambda n: (int(n.network_address), n.prefixlen))
+            if min_prefix < 32:
+                # Another rule's blocks can come to exactly a rule being revoked: that rule stays too. And nothing
+                # is written inside a rule that stays, as nothing is inside a rule plan leaves alone.
+                stays |= {(key, n) for n in {ipaddress.ip_network(r["cidr"], strict=False)
+                                             for r in revokes_per_proto_port[key]} & {*merged, *merged6}}
+                here = [n for k, n in stays if k == key]
+                merged = [n for n in merged if not any(n.subnet_of(k) for k in here if k.version == 4)]
+                merged6 = [n for n in merged6 if not any(n.subnet_of(k) for k in here if k.version == 6)]
+                if not merged and not merged6:
+                    continue
             authorise_perms.append(_permission(proto, from_p, to_p, [
                 {"CidrIp": str(c), "Description": "sg-tightener evidence-based"}
                 for c in merged
             ], [{"CidrIpv6": str(c), "Description": "sg-tightener evidence-based"} for c in merged6]))
 
+        if stays:
+            LOG.info("%s: %d rule(s) left as they are: with --min-prefix %d each one's replacement is the rule itself",
+                     sg["GroupId"], len(stays), min_prefix)
+            revokes_per_proto_port = {
+                k: [r for r in rules if (k, ipaddress.ip_network(r["cidr"], strict=False)) not in stays]
+                for k, rules in revokes_per_proto_port.items()}
+            revokes_per_proto_port = {k: rules for k, rules in revokes_per_proto_port.items() if rules}
         if removed:
             LOG.warning(
                 "%s: %d eligible rule(s) saw no traffic and will be revoked with "
@@ -1973,6 +2139,8 @@ def build_plan(
             ], [{"CidrIpv6": r["cidr"], **({"Description": r["description"]} if r.get("description") else {})}
                 for r in v6]))
 
+        if not revoke_perms:  # nothing to narrow: every eligible rule is its own replacement
+            continue
         plan_groups.append({
             "group_id": sg["GroupId"],
             "group_name": sg.get("GroupName"),
@@ -1999,6 +2167,7 @@ def build_plan(
         "tolerance": tolerance,
         "prefix_threshold": prefix_threshold,
         "v6_prefix_threshold": v6_prefix_threshold,
+        **({"min_prefix": min_prefix} if min_prefix < 32 else {}),  # absent without a floor: such plans read as before
         "groups": plan_groups,
         "skipped_groups": skipped,
         "snapshot_hash": state_hash(snapshot),
@@ -2070,9 +2239,11 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     reads the region's network interfaces. A v1 file has no destinations and
     is planned per rule, with a warning.
 
-    Two kinds of group are never planned (see ``skipped_groups``): groups the
-    analysed flow logs do not cover, and groups on NLBs behind PrivateLink
-    endpoint services, whose consumers no flow log here can show.
+    Four kinds of group are never planned (see ``skipped_groups``): groups the
+    analysed flow logs do not cover, groups on NLBs behind PrivateLink
+    endpoint services, whose consumers no flow log here can show, groups
+    on no network interface, and groups reached only by replies and
+    approved scanners (see build_plan).
 
     When approved.json does not record that coverage, planning would revoke
     rules on groups no flow log saw, so it is refused unless ``coverage_check``
@@ -2106,11 +2277,13 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
             "rule, not per group). Re-run analyse with this version for a "
             "per-group plan.", approved.get("schema", "no schema"),
         )
-        plan = build_plan(sgs, approved["ips"], region=region, skip=skip, **kw)
+        plan = build_plan(sgs, approved["ips"], interfaces=interfaces, region=region, skip=skip, **kw)
+        plan["unread_objects"] = warn_unread(approved, "approved.json")
         plan["coverage_checked"] = resources is not None
         return plan
     plan = build_plan(sgs, approved["ips"], flows=flows,
                       interfaces=interfaces, region=region, skip=skip, **kw)
+    plan["unread_objects"] = warn_unread(approved, "approved.json")
     plan["coverage_checked"] = resources is not None
     if plan["unattributed_destinations"]:
         LOG.warning(
@@ -2329,7 +2502,7 @@ def apply_plan(plan: dict, region: str, *, manifest_path: str, tool: str = "sg_t
                     manifest["groups"].append(manifest_grp)
                 _write_json(manifest_path, manifest, by)
                 ec2.authorize_security_group_ingress(GroupId=gid, IpPermissions=_clean_permissions(grp["authorise"]))
-        except Exception as exc:  # noqa: BLE001 - AWS, or what follows a call (the database): the way back is said
+        except Exception as exc:  # AWS, or what follows a call (the database): the way back is said
             raise SystemExit(
                 f"apply HALTED on {gid}: {type(exc).__name__}: {exc}\n"
                 f"Partial manifest written to {manifest_path}\n"
@@ -2400,9 +2573,10 @@ def revert_from_manifest(manifest_path: str, *, allow_modified: bool = False, to
                 LOG.warning("revert: could not re-authorise original rules on %s: %s", gid, exc)
         # A rule found already as wanted made no call, so nothing recorded it. Also after a failed step: the change
         # may have reached AWS with only its record lost, and the next sg_db apply would then take the restored rules
-        # away. The price: a change still waiting in the database for this group is dropped, as any revert drops it
+        # away. Only the manifest's own rules are put right: any other change waiting in the database stays waiting
         try:
-            ec2.record(gid)
+            ec2.record(gid, restored=_clean_permissions(grp.get("revoked") or []),
+                       taken=_clean_permissions(grp.get("authorised") or []))
         except Exception as exc:  # noqa: BLE001
             failures += 1
             LOG.warning("revert: could not record %s in the database (run revert again): %s", gid, exc)
@@ -2415,6 +2589,29 @@ def revert_from_manifest(manifest_path: str, *, allow_modified: bool = False, to
 # CLI
 # --------------------------------------------------------------------------- #
 
+def _count(text: str) -> int:
+    if not text.isdecimal():  # no sign, no fraction
+        raise argparse.ArgumentTypeError("must be a whole number, 0 or more")
+    return int(text)
+
+
+def _prefix_length(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= 32:
+        raise argparse.ArgumentTypeError("must be an IPv4 prefix length, 1 to 32")
+    return int(text)
+
+
+def _scanner_cidr(text: str) -> str:
+    try:
+        net = ipaddress.IPv4Network(text, strict=False)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be an IPv4 address or CIDR, such as 10.20.30.0/24") from None
+    if not any(net.subnet_of(b) for b in RFC1918_BLOCKS):  # only private sources are evidence; 0.0.0.0/0 would hold every group
+        raise argparse.ArgumentTypeError(
+            "must be inside a private range (" + ", ".join(map(str, RFC1918_BLOCKS)) + "): only private sources count")
+    return str(net)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sg_tightener.py", description=__doc__.splitlines()[0])
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -2426,6 +2623,9 @@ def _build_parser() -> argparse.ArgumentParser:
     a.add_argument("--log-group", help="CloudWatch Logs group containing VPC flow logs")
     a.add_argument("--s3-bucket", help="S3 bucket containing VPC flow logs")
     a.add_argument("--s3-prefix", help="S3 prefix under --s3-bucket")
+    a.add_argument("--allow-unreadable", type=_count, default=0, metavar="N",
+                   help="with --s3-bucket: go on when up to N objects cannot be read, and record their keys. A "
+                        "rule used only by traffic in them can then be removed (default 0: stop)")
     a.add_argument("--out", default="approved.json")
 
     pl = sub.add_parser("plan", help="emit a plan.json")
@@ -2434,6 +2634,12 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--max-rules", type=int, default=DEFAULT_MAX_RULES)
     pl.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
     pl.add_argument("--prefix-threshold", type=int, default=DEFAULT_PREFIX_THRESHOLD)
+    pl.add_argument("--min-prefix", type=_prefix_length, default=DEFAULT_MIN_PREFIX, metavar="N",
+                    help="narrowest IPv4 replacement to write: 24 grants a source's /24 rather than its /32, never "
+                         "past the rule replaced (default 32: no floor)")
+    pl.add_argument("--scanner", type=_scanner_cidr, action="append", default=[], metavar="CIDR",
+                    help="an approved scanner's IPv4 range (repeat for more): a group reached only by scanners and "
+                         "replies to its own connections is held back, not narrowed to them")
     pl.add_argument("--out", default="plan.json")
     pl.add_argument("--no-coverage-check", dest="coverage_check", action="store_false",
                     help="plan even when approved.json does not record its flow logs' coverage")
@@ -2469,6 +2675,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     use_profile(args.profile)
 
     if args.mode == "analyse":
+        if args.allow_unreadable and (args.log_group or not args.s3_bucket):  # a log group is read first
+            LOG.error("--allow-unreadable is for --s3-bucket: a log group has no objects to go on without")
+            return 2
         cfg = AnalyseConfig(
             region=args.region,
             days=args.days,
@@ -2476,6 +2685,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             s3_bucket=args.s3_bucket,
             s3_prefix=args.s3_prefix,
             out_path=args.out,
+            allow_unreadable=args.allow_unreadable,
         )
         run_analyse(cfg)
         return 0
@@ -2490,6 +2700,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             tolerance=args.tolerance,
             prefix_threshold=args.prefix_threshold,
             coverage_check=args.coverage_check,
+            min_prefix=args.min_prefix,
+            scanners=args.scanner,
         )
         _write_json(args.out, plan, caller_arn())
         LOG.info(
@@ -2503,6 +2715,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             plan = json.load(fh)
         check_integrity(plan, "plan", args.plan, allow_modified=args.allow_modified)
         region = resolve_apply_region(plan, args.region)
+        warn_unread(plan, "this plan")
         if not args.yes:
             _confirm(f"apply this plan in {region}")
         ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")

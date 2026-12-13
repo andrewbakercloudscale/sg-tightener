@@ -140,14 +140,31 @@ def archived(f: dict, now: str | None = None) -> dict:
     return {**f, "UpdatedAt": now or _now(), "RecordState": "ARCHIVED", "Workflow": {"Status": "RESOLVED"}}
 
 
-def plan(findings: list[dict], state: dict, scope: str, now: str | None = None) -> list[dict]:
+def plan(findings: list[dict], state: dict, scope: str, now: str | None = None, archive: bool = True) -> list[dict]:
     """What to send for one account and region (`scope`): today's findings, plus the ones sent before that are
-    gone now, archived. `state` keeps, per scope, the findings sent last time; it is updated."""
+    gone now, archived. `state` keeps, per scope, the findings sent last time; it is updated. With
+    `archive=False` (this run's scan was incomplete) nothing is archived and the earlier entries stay in state."""
     sent = state.setdefault("securityhub", {}).setdefault(scope, {})
     current = {f["Id"]: f for f in findings}
     gone = [archived(f, now) for fid, f in sent.items() if fid not in current and f.get("RecordState") == "ACTIVE"]
-    state["securityhub"][scope] = {fid: _slim(f) for fid, f in current.items()}
+    kept = {} if archive else sent
+    if not archive:
+        gone = []
+    state["securityhub"][scope] = {**kept, **{fid: _slim(f) for fid, f in current.items()}}
     return list(current.values()) + gone
+
+
+def keep_unsent(state: dict, scope: str, before: dict, unsent) -> None:
+    """After a send, for the Ids that did not arrive (refused, or never sent): put back what `scope` held for each
+    before `plan`, or nothing if it held none. So a finding that may still be ACTIVE in Security Hub is archived on
+    a later run, one that never arrived is never archived, and what did arrive keeps its new state. When nothing
+    arrived, `scope` is just as it was before."""
+    sent = state["securityhub"].setdefault(scope, {})
+    for fid in unsent:
+        if fid in before:
+            sent[fid] = before[fid]
+        else:
+            sent.pop(fid, None)
 
 
 def _slim(f: dict) -> dict:
@@ -158,18 +175,30 @@ def _slim(f: dict) -> dict:
 
 
 def send(session, region: str, findings: list[dict]) -> dict:
-    """BatchImportFindings in batches of 100: {"sent", "failed", "errors"}."""
-    out = {"sent": 0, "failed": 0, "errors": []}
+    """BatchImportFindings in batches of 100: {"sent", "failed", "errors", "unsent"} (every Id refused, or not sent
+    because a batch raised: the batches before it arrived, the ones after it were not sent. The one that raised may
+    have been applied all the same, even if AWS answered with an error (botocore retries, so an attempt that was
+    applied can be followed by one that is throttled), so the ACTIVE findings in it are not listed: forgetting one
+    that did arrive would leave it ACTIVE for good, while keeping one that did not costs only a stray archive)."""
+    out = {"sent": 0, "failed": 0, "errors": [], "unsent": []}
     if not findings:
         return out
     hub = session.client("securityhub", region_name=region)
     for i in range(0, len(findings), BATCH):
         part = findings[i: i + BATCH]
-        res = hub.batch_import_findings(Findings=part)
+        try:
+            res = hub.batch_import_findings(Findings=part)
+        except Exception as exc:  # noqa: BLE001 - keep what the batches before it sent
+            rest = findings[i:]
+            out["failed"] += len(rest)
+            out["errors"].append(f"{region}: {len(rest)} may not have arrived: {exc}")
+            out["unsent"] += [f["Id"] for j, f in enumerate(rest) if j >= len(part) or f["RecordState"] != "ACTIVE"]
+            return out
         out["sent"] += int(res.get("SuccessCount", 0))
         out["failed"] += int(res.get("FailedCount", 0))
         out["errors"] += [f"{x.get('Id', '')}: {x.get('ErrorCode', '')} {x.get('ErrorMessage', '')}".strip()
                           for x in res.get("FailedFindings") or []][:10]
+        out["unsent"] += [x.get("Id", "") for x in res.get("FailedFindings") or []]
     return out
 
 
