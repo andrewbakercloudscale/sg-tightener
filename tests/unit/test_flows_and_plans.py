@@ -568,7 +568,9 @@ class TestFlowLogCoverage:
     def _plan(monkeypatch, resources, flows=None, **kw):
         monkeypatch.setattr(sg_tightener, "_list_security_groups",
                             lambda r: [_vpc_group("sg-in", "vpc-1"), _vpc_group("sg-out", "vpc-2")])
-        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda r: [])
+        enis = [_placed_eni("eni-1", "subnet-a", "sg-in", VpcId="vpc-1"),  # a group on no interface is held back
+                _placed_eni("eni-2", "subnet-b", "sg-out", ip="10.5.2.10", VpcId="vpc-2")]
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda r: enis)
         monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda r: ([], []))
         monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda r: [])
         approved = {"flow_log_check": {"resources": resources}, "ips": ["10.1.1.1"]}
