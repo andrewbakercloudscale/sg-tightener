@@ -1103,11 +1103,16 @@ def _icmp(lo, cidr, proto="icmp", hi=-1):
     return {"IpProtocol": proto, "FromPort": lo, "ToPort": hi, **rng}
 
 
-def test_each_icmp_rule_is_decided_by_what_the_group_holds_from_its_own_source(tmp_path, monkeypatch, _data_dir):
-    type0, every = _icmp(0, "10.0.0.0/8"), _icmp(-1, "172.16.0.0/12")  # one group, both kinds, two sources
+@pytest.mark.parametrize("proto, num, a, a_fit, b, b_fit", [
+    ("icmp", "1", "10.0.0.0/8", "10.1.0.0/24", "172.16.0.0/12", "172.16.1.0/24"),
+    ("icmpv6", "58", "2001:db8:a::/48", "2001:db8:a:1::/64", "2001:db8:b::/48", "2001:db8:b:1::/64"),
+])  # fmt: skip
+def test_each_icmp_rule_is_decided_by_what_the_group_holds_from_its_own_source(tmp_path, monkeypatch, _data_dir, proto,
+                                                                              num, a, a_fit, b, b_fit):
+    type0, every = _icmp(0, a, proto), _icmp(-1, b, proto)  # one group, both kinds, two sources
     con = _console(tmp_path, type0, every)
-    vs = [_verdict(type0), _verdict(every, source="172.16.0.0/12", suggest=["172.16.1.0/24"])]
-    assert vs[0]["key"].split("|")[2:5] == vs[1]["key"].split("|")[2:5] == ["1", "0", "65535"]  # the review cannot tell
+    vs = [_verdict(type0, source=a, suggest=[a_fit]), _verdict(every, source=b, suggest=[b_fit])]
+    assert vs[0]["key"].split("|")[2:5] == vs[1]["key"].split("|")[2:5] == [num, "0", "65535"]  # the review cannot tell
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": vs})
     res = con.tighten({"account": ACCOUNT, "region": REGION})
     st = con.store()
@@ -1115,8 +1120,7 @@ def test_each_icmp_rule_is_decided_by_what_the_group_holds_from_its_own_source(t
         got = sorted((c["op"], c["rule"]["from"], c["rule"]["source"]) for c in st._request(res["id"])["changes"])
     finally:
         st.close()
-    assert got == [("add", -1, "172.16.1.0/24"), ("add", 0, "10.1.0.0/24"),
-                   ("remove", -1, "172.16.0.0/12"), ("remove", 0, "10.0.0.0/8")]
+    assert got == sorted([("add", -1, b_fit), ("add", 0, a_fit), ("remove", -1, b), ("remove", 0, a)])
 
 
 @pytest.mark.parametrize("held", [
