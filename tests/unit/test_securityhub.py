@@ -1,5 +1,6 @@
 """Security Hub export: ASFF shape, stable ids, and archiving what is no longer open."""
 
+import dataclasses
 import time
 
 import pytest
@@ -9,9 +10,8 @@ import sg_ipintel as ipintel
 import sg_review
 import sg_store
 import sg_review_demo
-import sg_securityhub as hub
-import dataclasses
 import sg_ou_report
+import sg_securityhub as hub
 
 NOW = "2026-11-21T10:00:00.000Z"
 
