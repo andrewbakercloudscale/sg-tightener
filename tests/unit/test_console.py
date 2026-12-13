@@ -1007,7 +1007,7 @@ class _NoAws:
         raise AssertionError("these tests do not reach AWS")
 
 
-def _console(tmp_path, *perms):
+def _console(tmp_path, *perms, out=()):
     import sg_assets
     import sg_console
     import sg_db
@@ -1018,7 +1018,8 @@ def _console(tmp_path, *perms):
     st = sg_db.Store(db)
     with st:
         st.import_region(ACCOUNT, REGION, {WEB: {"name": "web", "vpc": "vpc-1", "description": "web tier",
-                                                 "rules": sg_db.rules_from_permissions(list(perms), sg_db.IN)}}, ALICE)  # fmt: skip
+                                                 "rules": {**sg_db.rules_from_permissions(list(perms), sg_db.IN),
+                                                           **sg_db.rules_from_permissions(list(out), sg_db.OUT)}}}, ALICE)  # fmt: skip
         sg_assets.observe_assets(st, ACCOUNT, REGION, [
             {"eni": "eni-web1", "instance": "i-web1", "asg": "", "kind": "interface", "vpc_id": "vpc-1",
              "ips": ["10.1.0.10"], "groups": [WEB], "description": ""}], ALICE)  # fmt: skip
@@ -1080,15 +1081,38 @@ def test_tightening_an_icmp_type_0_rule_keeps_it_type_0(tmp_path, monkeypatch, _
     assert _tightened(con, v) == [("add", 0, -1, "10.1.0.0/24"), ("remove", 0, -1, "10.0.0.0/8")]
 
 
-def test_an_icmp_rule_the_group_holds_both_ways_is_not_guessed(tmp_path, monkeypatch, _data_dir):
+def _icmp(lo, cidr, proto="icmp", hi=-1):
+    rng = {"Ipv6Ranges": [{"CidrIpv6": cidr}]} if ":" in cidr else {"IpRanges": [{"CidrIp": cidr}]}
+    return {"IpProtocol": proto, "FromPort": lo, "ToPort": hi, **rng}
+
+
+def test_each_icmp_rule_is_decided_by_what_the_group_holds_from_its_own_source(tmp_path, monkeypatch, _data_dir):
+    type0, every = _icmp(0, "10.0.0.0/8"), _icmp(-1, "172.16.0.0/12")  # one group, both kinds, two sources
+    con = _console(tmp_path, type0, every)
+    vs = [_verdict(type0), _verdict(every, source="172.16.0.0/12", suggest=["172.16.1.0/24"])]
+    assert vs[0]["key"].split("|")[2:5] == vs[1]["key"].split("|")[2:5] == ["1", "0", "65535"]  # the review cannot tell
+    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": vs})
+    res = con.tighten({"account": ACCOUNT, "region": REGION})
+    st = con.store()
+    try:
+        got = sorted((c["op"], c["rule"]["from"], c["rule"]["source"]) for c in st._request(res["id"])["changes"])
+    finally:
+        st.close()
+    assert got == [("add", -1, "172.16.1.0/24"), ("add", 0, "10.1.0.0/24"),
+                   ("remove", -1, "172.16.0.0/12"), ("remove", 0, "10.0.0.0/8")]
+
+
+@pytest.mark.parametrize("held", [
+    [_icmp(0, "10.0.0.0/8"), _icmp(-1, "10.0.0.0/8")],  # both from the verdict's source
+    [_icmp(-1, "172.16.0.0/12")],  # neither: the group changed since the review saw it
+])  # fmt: skip
+def test_an_icmp_rule_its_source_does_not_decide_is_not_guessed(tmp_path, monkeypatch, _data_dir, held):
     import sg_console
 
-    type0 = {"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
-    every = {"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "172.16.0.0/12"}]}
-    con = _console(tmp_path, type0, every)
-    v = _verdict(type0)
+    con = _console(tmp_path, *held)
+    v = _verdict(_icmp(0, "10.0.0.0/8"))
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
-    with pytest.raises(sg_console.ConsoleError, match="holds both or neither"):
+    with pytest.raises(sg_console.ConsoleError, match=f"{WEB}: cannot tell whether icmp 0-65535 from 10.0.0.0/8"):
         con.tighten({"account": ACCOUNT, "region": REGION, "keys": [v["key"]]})
     st = con.store()
     try:
@@ -1097,14 +1121,31 @@ def test_an_icmp_rule_the_group_holds_both_ways_is_not_guessed(tmp_path, monkeyp
         st.close()
 
 
-def test_only_an_any_code_rule_of_the_same_protocol_decides_an_icmp_rule(tmp_path, monkeypatch, _data_dir):
-    every = {"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
-    con = _console(tmp_path, every,
-                   {"IpProtocol": "icmp", "FromPort": 0, "ToPort": 0, "IpRanges": [{"CidrIp": "172.16.0.0/12"}]},
-                   {"IpProtocol": "icmpv6", "FromPort": 0, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]})
-    v = _verdict(every)
-    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
-    assert _tightened(con, v) == [("add", -1, -1, "10.1.0.0/24"), ("remove", -1, -1, "10.0.0.0/8")]
+def test_an_icmp_rule_to_remove_is_decided_by_its_own_source(tmp_path, _data_dir):
+    con = _console(tmp_path, _icmp(0, "10.0.0.0/8"), _icmp(-1, "172.16.0.0/12"))  # as the review page proposes it
+    rule = {"direction": "in", "proto": "icmp", "from": 0, "to": 65535, "source": "10.0.0.0/8"}
+    res = con.propose({"account": ACCOUNT, "region": REGION, "reason": "no longer pinged",
+                       "changes": [{"group": WEB, "op": "remove", "rule": rule}]})
+    st = con.store()
+    try:
+        (c,) = st._request(res["id"])["changes"]
+    finally:
+        st.close()
+    assert (c["rule"]["from"], c["rule"]["to"]) == (0, -1)
+
+
+def test_an_icmp_rule_added_alone_is_decided_by_any_code_rules_of_its_direction_and_protocol(tmp_path, _data_dir):
+    con = _console(tmp_path, _icmp(-1, "10.0.0.0/8"), _icmp(0, "172.16.0.0/12", hi=0), _icmp(0, "2001:db8::/32", "icmpv6"),
+                   out=[_icmp(0, "192.168.0.0/16")])  # fmt: skip
+    rule = {"direction": "in", "proto": "icmp", "from": 0, "to": 65535, "source": "10.2.0.0/16"}
+    res = con.propose({"account": ACCOUNT, "region": REGION, "reason": "ping from the new subnet",
+                       "changes": [{"group": WEB, "op": "add", "rule": rule}]})
+    st = con.store()
+    try:
+        (c,) = st._request(res["id"])["changes"]
+    finally:
+        st.close()
+    assert (c["rule"]["from"], c["rule"]["to"]) == (-1, -1)
 
 
 @pytest.mark.parametrize("perm", [
