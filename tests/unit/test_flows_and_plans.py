@@ -1541,7 +1541,13 @@ class TestRepliesAndScanners:
         assert plan["skipped_groups"] == []
         assert [r["cidr"] for r in plan["groups"][0]["removed_without_evidence"]] == ["10.0.0.0/8"]
 
-    def test_cli_passes_scanners_and_refuses_one_that_is_not_ipv4(self, monkeypatch, tmp_path, capsys):
+    def test_a_client_outside_every_rule_does_not_count_as_one(self):
+        """Only flows a rule admits, from a source inside it, are evidence: a flow from outside the rule is not a
+        client of it, so it does not stop the group being held back."""
+        plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), [*self.REPLIES, _flow("172.16.4.4", "10.2.0.10", 22)])
+        assert plan["groups"] == [] and [s["group_id"] for s in plan["skipped_groups"]] == ["sg-db"]
+
+    def test_cli_passes_scanners_and_refuses_one_that_is_not_a_private_ipv4_range(self, monkeypatch, tmp_path, capsys):
         seen = {}
 
         def fake(approved, region, **kw):
@@ -1555,9 +1561,10 @@ class TestRepliesAndScanners:
         approved.write_text("{}", encoding="utf-8")
         base = ["plan", "--region", "eu-west-1", "--approved", str(approved), "--out", str(tmp_path / "p.json")]
         assert sg_tightener.main(base) == 0 and seen["scanners"] == []
-        assert sg_tightener.main([*base, "--scanner", "192.0.2.7/24", "--scanner", "198.51.100.9"]) == 0
-        assert seen["scanners"] == ["192.0.2.0/24", "198.51.100.9/32"]
-        for bad in ("2001:db8::/32", "nope"):
+        assert sg_tightener.main([*base, "--scanner", "10.20.30.7/24", "--scanner", "172.16.0.9"]) == 0
+        assert seen["scanners"] == ["10.20.30.0/24", "172.16.0.9/32"]
+        for bad, why in (("2001:db8::/32", "IPv4 address or CIDR"), ("nope", "IPv4 address or CIDR"),
+                         ("0.0.0.0/0", "private range"), ("192.0.2.0/24", "private range"), ("10.0.0.0/7", "private range")):
             with pytest.raises(SystemExit):
                 sg_tightener.main([*base, "--scanner", bad])
-            assert "IPv4 address or CIDR" in capsys.readouterr().err
+            assert why in capsys.readouterr().err

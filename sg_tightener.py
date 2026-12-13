@@ -1927,6 +1927,7 @@ def build_plan(
     left out of the plan: revoking it and writing it again would only drop
     its description, and a change request made from such a plan would keep
     the removal alone.
+
     A group whose only evidence for its eligible rules, among the flows that
     reached its own interfaces, is replies (to ports from EPHEMERAL up: the
     host opened those connections, and security groups admit replies
@@ -2229,10 +2230,11 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
     reads the region's network interfaces. A v1 file has no destinations and
     is planned per rule, with a warning.
 
-    Three kinds of group are never planned (see ``skipped_groups``): groups the
+    Four kinds of group are never planned (see ``skipped_groups``): groups the
     analysed flow logs do not cover, groups on NLBs behind PrivateLink
-    endpoint services, whose consumers no flow log here can show, and groups
-    on no network interface (see build_plan).
+    endpoint services, whose consumers no flow log here can show, groups
+    on no network interface, and groups reached only by replies and
+    approved scanners (see build_plan).
     """
     sgs = _list_security_groups(region)
     interfaces = _list_network_interfaces(region)
@@ -2576,11 +2578,15 @@ def _prefix_length(text: str) -> int:
     return int(text)
 
 
-def _ipv4_cidr(text: str) -> str:
+def _scanner_cidr(text: str) -> str:
     try:
-        return str(ipaddress.IPv4Network(text, strict=False))
+        net = ipaddress.IPv4Network(text, strict=False)
     except ValueError:
-        raise argparse.ArgumentTypeError("must be an IPv4 address or CIDR, such as 192.0.2.0/24") from None
+        raise argparse.ArgumentTypeError("must be an IPv4 address or CIDR, such as 10.20.30.0/24") from None
+    if not any(net.subnet_of(b) for b in RFC1918_BLOCKS):  # only private sources are evidence; 0.0.0.0/0 would hold every group
+        raise argparse.ArgumentTypeError(
+            "must be inside a private range (" + ", ".join(map(str, RFC1918_BLOCKS)) + "): only private sources count")
+    return str(net)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -2608,7 +2614,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--min-prefix", type=_prefix_length, default=DEFAULT_MIN_PREFIX, metavar="N",
                     help="narrowest IPv4 replacement to write: 24 grants a source's /24 rather than its /32, never "
                          "past the rule replaced (default 32: no floor)")
-    pl.add_argument("--scanner", type=_ipv4_cidr, action="append", default=[], metavar="CIDR",
+    pl.add_argument("--scanner", type=_scanner_cidr, action="append", default=[], metavar="CIDR",
                     help="an approved scanner's IPv4 range (repeat for more): a group reached only by scanners and "
                          "replies to its own connections is held back, not narrowed to them")
     pl.add_argument("--out", default="plan.json")
