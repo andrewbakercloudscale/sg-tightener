@@ -445,6 +445,20 @@ review `plan.json` by hand.
   `skipped_groups`, as the console leaves such groups out. That holds even
   when unattributed flows (to interfaces since deleted) might have been its
   own: nothing ties them to it.
+* **Not narrowed to replies and scanners.** Security groups are stateful, so
+  replies to connections a host opened are accepted whatever its rules say,
+  and flow logs record them as inbound traffic to ports from 32768 up. A rule
+  covering those ports (`0-65535`, all traffic) would otherwise be narrowed
+  to the servers its host called, with no warning that no client was seen.
+  When every flow to a group's own interfaces that counts for one of its
+  eligible rules is such a reply, or comes from a range passed with
+  `plan --scanner`, `plan` holds the group back (`skipped_groups`). A port
+  alone cannot tell a reply from a client of a service that really listens
+  on a port from 32768 up, so such a service is held back too: the safe
+  side. A group with no such evidence at all is unchanged
+  (`removed_without_evidence`), and one real client means the group is
+  planned as usual, its reply peers and scanners kept with it. Replies to
+  ports below 32768 (a widened local port range) still count as clients.
 * **Overlapping VPC ranges.** With `${interface-id}` in the log format (the
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a

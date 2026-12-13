@@ -252,7 +252,7 @@ def load_names(path=None) -> list[dict]:
 
 ROWS = 10000  # the most rows one Logs Insights query returns
 MIN_SPLIT = 60  # a slice that hits ROWS is halved while longer than this (the busiest VPCs read: under 4 minutes)
-EPHEMERAL = 32768  # ports from here up are folded into one: replies to the account's own connections land there
+EPHEMERAL = sg_tightener.EPHEMERAL  # 32768: ports from here up are folded into one: replies to the account's own connections land there
 PRIVATE_V4 = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
 PRIVATE_V6 = ("fc00::/7", "fe80::/10")  # unique local and link-local: never routed on the internet
 NEEDED = ("srcaddr", "dstaddr", "dstport", "protocol", "action", "interface_id")

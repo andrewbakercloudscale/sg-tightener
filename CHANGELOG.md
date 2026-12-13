@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`plan` holds back a group reached only by replies and approved scanners**: a rule covering ports from 32768 up was narrowed to the servers the group's own host called (replies, which security groups admit anyway) and to scanners, as if they were clients, with no warning that no client was seen. Such a group is now listed under `skipped_groups`. New `plan --scanner CIDR` (repeatable) names approved scanner ranges.
 - **The answer first**: the review page opens with how many findings need attention and the first three to act on; the console Overview opens with what is waiting on you, and folds the AWS sign-in card to one line when accounts are already read and nobody is signed in.
 - **Review page**: a section bar with counts that stays in view; Refused and Active show 50 rows at a time and sort by their headings (print and PDF keep every row); a bar on each rule for how much of it was used; a reason shared by several rules is written once above the table; **Summary PDF** prints the answer and every Needs attention item alone.
 - **Risk overview**: the accounts to start with are listed above the chart with why each is critical; fewer than six accounts or owners are drawn as ranked bars; the first eight bubbles are numbered on the chart and in a key under it, and the list's rows carry the same numbers; **Owner pack PDF** prints a summary page and one page for each owner.

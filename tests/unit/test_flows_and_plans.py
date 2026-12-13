@@ -1503,3 +1503,61 @@ class TestRuleReplacedByItself:
         changes = sg_db.plan_changes(build_plan([sg], [*self.DENSE, "10.7.7.7"], min_prefix=24), "111122223333")
         assert [(op, r[2], r[4]) for _g, op, r, _d in changes] == [("remove", 22, "10.0.0.0/8"), ("add", 22, "10.1.2.0/23"),
                                                                    ("add", 22, "10.7.7.0/24")]
+
+
+class TestRepliesAndScanners:
+    """A group whose only evidence is replies to its own connections (ports from EPHEMERAL up) or approved
+    scanners is held back: narrowing it to those sources would cut every real client."""
+    ENIS = [_eni("10.2.0.10", "sg-db")]
+    REPLIES = [_flow("10.3.0.9", "10.2.0.10", 49152), _flow("10.4.0.9", "10.2.0.10", 51000)]
+    SCAN = [_flow("10.9.9.9", "10.2.0.10", 5432), _flow("10.9.9.9", "10.2.0.10", 22)]
+
+    @staticmethod
+    def _plan(perm, flows, **kw):
+        return build_plan([_group("sg-db", perm)], sorted({f["src"] for f in flows}), flows=flows,
+                          interfaces=TestRepliesAndScanners.ENIS, **kw)
+
+    def test_a_group_reached_only_by_replies_is_held_back(self):
+        plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), self.REPLIES)
+        assert plan["groups"] == []
+        assert plan["skipped_groups"] == [{"group_id": "sg-db", "group_name": "sg-db",
+                                           "reason": sg_tightener.REPLIES_ONLY_REASON}]
+
+    def test_a_group_reached_only_by_a_scanner_is_held_back_only_when_the_scanner_is_named(self):
+        held = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), self.SCAN, scanners=["10.9.9.0/24"])
+        assert held["groups"] == [] and [s["group_id"] for s in held["skipped_groups"]] == ["sg-db"]
+        assert _granted(self._plan(_rule(0, "10.0.0.0/8", to_port=65535), self.SCAN), "sg-db") == {(0, "10.9.9.9/32")}
+
+    def test_one_real_client_means_the_group_is_planned_and_keeps_it(self):
+        flows = [*self.REPLIES, *self.SCAN, _flow("10.5.0.7", "10.2.0.10", 5432)]
+        plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), flows, scanners=["10.9.9.0/24"])
+        assert plan["skipped_groups"] == []
+        assert (0, "10.5.0.7/32") in _granted(plan, "sg-db")
+
+    def test_replies_no_rule_admits_leave_a_group_without_evidence_as_before(self):
+        """Replies reach every host that opens connections. Only flows that count for an eligible rule decide:
+        a database rule no client used is still removed without evidence, not held back."""
+        plan = self._plan(_rule(5432, "10.0.0.0/8"), self.REPLIES)
+        assert plan["skipped_groups"] == []
+        assert [r["cidr"] for r in plan["groups"][0]["removed_without_evidence"]] == ["10.0.0.0/8"]
+
+    def test_cli_passes_scanners_and_refuses_one_that_is_not_ipv4(self, monkeypatch, tmp_path, capsys):
+        seen = {}
+
+        def fake(approved, region, **kw):
+            seen.update(kw)
+            return {"groups": []}
+
+        monkeypatch.setattr(sg_tightener, "plan_from_approved", fake)
+        monkeypatch.setattr(sg_tightener, "caller_arn", lambda: None)
+        monkeypatch.setattr(sg_tightener, "use_profile", lambda profile: None)
+        approved = tmp_path / "a.json"
+        approved.write_text("{}", encoding="utf-8")
+        base = ["plan", "--region", "eu-west-1", "--approved", str(approved), "--out", str(tmp_path / "p.json")]
+        assert sg_tightener.main(base) == 0 and seen["scanners"] == []
+        assert sg_tightener.main([*base, "--scanner", "192.0.2.7/24", "--scanner", "198.51.100.9"]) == 0
+        assert seen["scanners"] == ["192.0.2.0/24", "198.51.100.9/32"]
+        for bad in ("2001:db8::/32", "nope"):
+            with pytest.raises(SystemExit):
+                sg_tightener.main([*base, "--scanner", bad])
+            assert "IPv4 address or CIDR" in capsys.readouterr().err
