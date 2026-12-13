@@ -1,4 +1,5 @@
 import ipaddress
+import json
 
 import pytest
 
@@ -147,5 +148,32 @@ def test_a_range_the_answering_feed_dropped_is_not_kept(tmp_path, monkeypatch, n
         assert intel.label("45.33.32.7")["name"] == name
         assert intel.label("2600:3c00::7")["name"] == name, "the failed IPv6 feed keeps its old ranges"
         assert (intel.label("45.33.33.7") or {}).get("name") != name, "a range the IPv4 feed dropped came back"
+    finally:
+        ipintel.set_data_dir(old)
+
+
+def test_a_failed_feed_keeps_only_its_own_rows_not_those_of_a_name_it_prefixes(tmp_path, monkeypatch):
+    """"Google" is a prefix of "Google Cloud (a customer's server)": a failed Google feed keeps Google's old rows,
+    not Google Cloud's, so a range the answering Google Cloud feed dropped does not come back."""
+    import sg_ipintel as ipintel
+
+    def prefixes(*cidrs):
+        return json.dumps({"prefixes": [{"ipv4Prefix": c} for c in cidrs]}).encode()
+
+    cloud, goog = "Google Cloud (a customer's server)", "Google"
+    good = {cloud: prefixes("192.0.2.0/24", "198.51.100.0/24"), goog: prefixes("203.0.113.0/24")}
+    down: set = set()
+    old = ipintel.DATA_DIR
+    ipintel.set_data_dir(tmp_path)
+    monkeypatch.setattr(ipintel, "_get", _feeds_stub(good, down))
+    try:
+        ipintel.refresh(force=True)
+        assert ipintel.get().label("198.51.100.7")["name"] == cloud
+        good[cloud] = prefixes("192.0.2.0/24")  # Google Cloud no longer lists 198.51.100.0/24
+        down.add(goog)
+        ipintel.refresh(force=True)
+        intel = ipintel.get()
+        assert intel.label("203.0.113.7")["name"] == goog, "the failed Google feed keeps its old ranges"
+        assert (intel.label("198.51.100.7") or {}).get("name") != cloud, "Google Cloud's dropped range came back"
     finally:
         ipintel.set_data_dir(old)
