@@ -31,7 +31,7 @@ own repository. Start the next session in this folder.
 | GitHub (public) | <https://github.com/andrewbakercloudscale/sg-tightener> |
 | Website page | <https://cloudtorepo.com/tightener.html>, source `websites/cloudtorepo/tightener.html`, deployed with `websites/cloudtorepo/sync.sh` |
 | Blog post | andrewbaker.ninja post 9738 (introduces the tool, embeds code); post 9778 linked the old path and was updated |
-| CI | `.github/workflows/test.yml`, Python 3.9 to 3.12 on ubuntu-22.04 |
+| CI | `.github/workflows/test.yml`, Python 3.9 to 3.13 on ubuntu-22.04 |
 | Docs | `README.md`, `docs/` (how-it-works, runbook, cli-reference, flow-logs, file-formats, permissions) |
 
 House rules that apply here: commit locally, **push only when the owner says

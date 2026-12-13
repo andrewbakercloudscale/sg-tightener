@@ -34,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
+from typing import Iterable
 
 DSN_ENV = "SG_TIGHTENER_PG_DSN"
 SCHEMA_ENV = "SG_TIGHTENER_PG_SCHEMA"
@@ -173,7 +175,9 @@ CREATE TABLE IF NOT EXISTS review_regions (
 CREATE TABLE IF NOT EXISTS review_slices (
   id BIGSERIAL PRIMARY KEY, account TEXT NOT NULL REFERENCES review_accounts ON DELETE CASCADE,
   region TEXT NOT NULL, s BIGINT NOT NULL, e BIGINT NOT NULL, data JSONB NOT NULL);
-CREATE INDEX IF NOT EXISTS review_slices_account ON review_slices (account, region, s);
+-- every per-account query is by account and end (load, save, prune), none by region or start
+DROP INDEX IF EXISTS review_slices_account;
+CREATE INDEX IF NOT EXISTS review_slices_account_end ON review_slices (account, e);
 CREATE INDEX IF NOT EXISTS review_slices_end ON review_slices (e);
 -- each slice without its flow-log rows: a load that needs no traffic reads this, not the whole slice
 ALTER TABLE review_slices ADD COLUMN IF NOT EXISTS meta JSONB;
@@ -247,7 +251,7 @@ def _ensure(conn, schema: str) -> None:
                 return
         digest = hashlib.sha256(DDL.encode()).hexdigest()
         try:
-            row = conn.execute(f'SELECT value FROM "{schema}".meta WHERE key = %s', ("ddl_version",)).fetchone()
+            row = conn.execute(f'SELECT value FROM "{schema}".meta WHERE key = %s', ("ddl_version",)).fetchone()  # noqa: S608 - schema checked against _SCHEMA_RE
             current = bool(row) and row[0] == json.dumps(digest)
         except Exception:  # noqa: BLE001 - no schema or no meta table yet
             current = False
@@ -257,20 +261,22 @@ def _ensure(conn, schema: str) -> None:
                 conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 conn.execute(f'SET LOCAL search_path TO "{schema}"')
                 conn.execute(DDL)
-                conn.execute(f'INSERT INTO "{schema}".meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE '
+                conn.execute(f'INSERT INTO "{schema}".meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE '  # noqa: S608 - schema checked against _SCHEMA_RE
                              "SET value = excluded.value", ("ddl_version", json.dumps(digest)))  # fmt: skip
         with _ready_lock:
             _ready.add(key)
 
 
 class Db:
-    """One connection with SQLite-style parameters. Autocommit; ``transaction()`` groups statements."""
+    """One connection with SQLite-style parameters. Autocommit; ``transaction()`` groups statements. A lost
+    connection is replaced only between transactions, never inside one (``held``)."""
 
     def __init__(self, schema: str, conninfo: str | None = None):
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"not a schema name: {schema!r}")
         self.schema, self.conninfo = schema, conninfo or dsn()
         self.conn = None
+        self.held = False  # inside a transaction (transaction(), or sg_db.Store's with block)
         self._open()
 
     def _open(self) -> None:
@@ -291,12 +297,16 @@ class Db:
 
     def execute(self, sql: str, params=None):
         q = sql if params is None else translate(sql, isinstance(params, dict))
+        # Asked before the statement, while the connection still says what it was doing. Inside a transaction
+        # a new connection would run this statement and the rest of the block one commit at a time, without the
+        # statements before it and without the transaction's lock: the block fails instead, and nothing is kept.
+        between = self.idle or (self.conn.closed and not self.held)
         try:
             return self.conn.execute(q, params)
         except _psycopg().OperationalError:
-            if not self.conn.closed:
+            if not (self.conn.closed and between):
                 raise
-            self._open()  # the server restarted: one more try on a new connection (never inside a transaction)
+            self._open()  # the server restarted between transactions: one more try on a new connection
             return self.conn.execute(q, params)
 
     def executemany(self, sql: str, seq) -> None:
@@ -305,10 +315,18 @@ class Db:
             with self.conn.cursor() as cur:
                 cur.executemany(translate(sql, isinstance(seq[0], dict)), seq)
 
+    @contextlib.contextmanager
     def transaction(self):
-        if self.conn.closed:
-            self._open()
-        return self.conn.transaction()
+        self.execute("SELECT 1")  # a connection lost since the last transaction is replaced here: psycopg's BEGIN has no retry
+        conn, was, self.held = self.conn, self.held, True
+        try:
+            with conn.transaction():
+                yield
+            if conn.closed:  # lost, and the block carried on past the error: psycopg ends it without a word
+                raise _psycopg().OperationalError("the database connection was lost inside a transaction: "
+                                                  "nothing in it was saved")  # fmt: skip
+        finally:
+            self.held = was
 
     def close(self) -> None:
         if self.conn is not None:
@@ -327,7 +345,7 @@ def db(schema: str | None = None) -> Db:
         _local.pid = os.getpid()
     key = (dsn(), schema)
     got = conns.get(key)
-    if got is None or got.conn.closed:
+    if got is None or (got.conn.closed and not got.held):  # held: its transaction is still ending, see Db.execute
         got = conns[key] = Db(schema, key[0])
     return got
 
@@ -414,7 +432,7 @@ def slice_spans(since: float, schema: str | None = None) -> list[tuple]:
     light copy (no rows), and (account, region, None, None, None) once for every region ever read: coverage."""
     d = db(schema)
     out = [tuple(r) for r in d.execute(
-        "SELECT account, region, s, e, COALESCE(meta->>'st', data->>'st') FROM review_slices WHERE e > ?", (since,))]
+        "SELECT account, region, s, e, COALESCE(meta->>'st', data->>'st') FROM review_slices WHERE e > ?", (int(since),))]
     out += [(a, r, None, None, None) for a, r in d.execute("SELECT DISTINCT account, region FROM review_slices")]
     return out
 
@@ -458,7 +476,7 @@ def review_load(account: str, schema: str | None = None, doc_schema: int = 1, ro
     """An account's read. Without ``rows`` each slice comes without its flow-log rows (what was read, when, and
     its state only): a fraction of the memory, for reports that need no traffic."""
     d = db(schema)
-    cutoff = time.time() - RETENTION
+    cutoff = int(time.time() - RETENTION)  # whole seconds: a float compared with e (bigint) casts e, and no index is used
     seen: dict = {}
     with d.transaction():  # one consistent picture while a read is saving
         row = d.execute("SELECT name, mode, meta FROM review_accounts WHERE account = ?", (account,)).fetchone()
@@ -474,7 +492,7 @@ def review_load(account: str, schema: str | None = None, doc_schema: int = 1, ro
         if rows and within:  # rows only for the slices wholly inside the window: the rest as they are without
             cols = f"CASE WHEN s >= ? AND e <= ? THEN data ELSE {light} END"
             args = (int(within[0]), int(within[1]), account, cutoff)
-        sql = f"SELECT id, {cols} FROM review_slices WHERE account = ? AND e >= ? ORDER BY id"
+        sql = f"SELECT id, {cols} FROM review_slices WHERE account = ? AND e >= ? ORDER BY id"  # noqa: S608 - cols is a fixed expression
         for k, data in _stream(d, sql, args) if rows else d.execute(sql, args):
             data["k"] = k
             if rows:
@@ -488,8 +506,17 @@ def review_load(account: str, schema: str | None = None, doc_schema: int = 1, ro
     for region, data in regions.items():
         _region_hash[(os.getpid(), d.schema, account, region)] = _digest(data)
     meta = row[2] or {}
-    return {**meta, "schema": doc_schema, "account": account, "name": row[0], "mode": row[1], "regions": regions,
-            "chunks": chunks, "reads": reads}  # fmt: skip
+    doc = {**meta, "schema": doc_schema, "account": account, "name": row[0], "mode": row[1], "regions": regions,
+           "chunks": chunks, "reads": reads}  # fmt: skip
+    doc["saved"] = _saved(doc)
+    return doc
+
+
+def _saved(doc: dict) -> dict:
+    """What ``doc`` holds that is in the database: the rows and regions a save of it may delete. A row it has
+    never seen is another process's, saved since this one loaded."""
+    return {"regions": list(doc["regions"]), "chunks": [c["k"] for c in doc["chunks"] if "k" in c],
+            "reads": [r["k"] for r in doc.get("reads") or [] if "k" in r]}  # fmt: skip
 
 
 def _digest(v) -> str:
@@ -498,14 +525,28 @@ def _digest(v) -> str:
 
 def review_save(doc: dict, schema: str | None = None) -> None:
     """Save a read: the account, each region that changed, the slices not saved before (each is given its row
-    id as "k"); slices and reads no longer in ``doc``, or older than 12 months, are deleted."""
+    id as "k"); slices and reads no longer in ``doc``, or older than 12 months, are deleted.
+
+    Two processes may hold the same account (a read on the command line while the console reads it). A doc that
+    was loaded deletes only what it loaded or saved itself (``doc["saved"]``) and has since dropped: what the
+    other process saved meanwhile stays. A slice the other process deleted is dropped from ``doc`` and not
+    written again, and a slice the other process has already saved (the same region, hours and kind of read:
+    ``_same_slice``) is taken as this doc's own instead of being stored twice. A doc built from nothing replaces the account's read, as it
+    always did. The account's own fields (name, mode, meta) and each region's snapshot are the last writer's.
+
+    Not covered: two processes that cut the same hours into different slices both keep theirs. Only one reader
+    per account at a time would prevent that."""
     d = db(schema)
     account, now = doc["account"], time.time()
     cutoff = now - RETENTION
     doc["chunks"][:] = [c for c in doc["chunks"] if c.get("e", now) >= cutoff]
     doc["reads"][:] = [r for r in doc.get("reads") or [] if r.get("at", now) >= cutoff]
-    meta = {k: v for k, v in doc.items() if k not in ("schema", "account", "name", "mode", "regions", "chunks", "reads")}
+    meta = {k: v for k, v in doc.items()
+            if k not in ("schema", "account", "name", "mode", "regions", "chunks", "reads", "saved")}  # fmt: skip
+    mine, hashes = doc.get("saved"), {}
     with d.transaction():
+        # First, and it must stay first: this row's lock makes a second save of the account wait for this one to
+        # commit, so each save sees the rows the other has written.
         d.execute("INSERT INTO review_accounts (account, name, mode, meta, updated_at) VALUES (?, ?, ?, ?, ?) "
                   "ON CONFLICT (account) DO UPDATE SET name = excluded.name, mode = excluded.mode, meta = excluded.meta, "
                   "updated_at = excluded.updated_at",
@@ -517,18 +558,33 @@ def review_save(doc: dict, schema: str | None = None) -> None:
                 continue
             d.execute("INSERT INTO review_regions (account, region, data) VALUES (?, ?, ?) ON CONFLICT (account, region) "
                       "DO UPDATE SET data = excluded.data", (account, region, _jsonb(data)))  # fmt: skip
-            _region_hash[key] = h
-        gone = sorted(have - set(doc["regions"]))
+            hashes[key] = h
+        gone = sorted((have if mine is None else have & set(mine["regions"])) - set(doc["regions"]))
         if gone:
             d.execute("DELETE FROM review_regions WHERE account = ? AND region = ANY(?)", (account, gone))
         _sync_rows(d, "review_slices", account, doc["chunks"],
-                   lambda c: (c.get("r") or "", int(c.get("s") or 0), int(c.get("e") or 0)), "region, s, e", meta=True)
-        _sync_rows(d, "review_reads", account, doc["reads"], lambda r: (float(r.get("at") or 0),), "at")
-        d.execute("DELETE FROM review_slices WHERE account = ? AND e < ?", (account, cutoff))
+                   lambda c: (c.get("r") or "", int(c.get("s") or 0), int(c.get("e") or 0)), "region, s, e", meta=True,
+                   mine=None if mine is None else mine["chunks"], same=_same_slice)  # fmt: skip
+        _sync_rows(d, "review_reads", account, doc["reads"], lambda r: (float(r.get("at") or 0),), "at",
+                   mine=None if mine is None else mine["reads"])  # fmt: skip
+        d.execute("DELETE FROM review_slices WHERE account = ? AND e < ?", (account, int(cutoff)))
         d.execute("DELETE FROM review_reads WHERE account = ? AND at < ?", (account, cutoff))
+    _region_hash.update(hashes)  # only once it is committed: a save that failed has written no region
+    doc["saved"] = _saved(doc)
 
 
 SLICE_ROWS = ("rows", "pub", "rst")  # a slice's flow-log rows: everything else is its meta
+
+
+def _same_slice(c: dict) -> tuple | None:
+    """What makes two slices the same read: its region, hours and state, and whether it has outbound traffic
+    (egr), is an unfinished last hour (tail), was cut at the row limit after a finer read (top) or had its
+    internet rows cut (pc). A read treats slices that differ in any of these differently, so one never stands
+    in for the other. None for a slice with a failed query: it holds part of its hours, and no two the same part."""
+    if c.get("err"):
+        return None
+    return (c.get("r") or "", int(c.get("s") or 0), int(c.get("e") or 0), c.get("st"), "egr" in c,
+            bool(c.get("tail")), bool(c.get("top")), bool(c.get("pc")))  # fmt: skip
 
 
 def backfill_slice_meta(schema: str | None = None, batch: int = 200, pause: float = 0.5, stop=None) -> int:
@@ -547,17 +603,33 @@ def backfill_slice_meta(schema: str | None = None, batch: int = 200, pause: floa
     return done
 
 
-def _sync_rows(d: Db, table: str, account: str, items: list[dict], cols, names: str, meta: bool = False) -> None:
+def _sync_rows(d: Db, table: str, account: str, items: list[dict], cols, names: str, meta: bool = False,
+               mine=None, same=None) -> None:  # fmt: skip
+    """``mine``: the row ids the doc loaded or saved (None for a doc built from nothing, which replaces them all).
+    ``same``: what makes two items the same one, where another process's row may stand for this doc's (slices)."""
     have = {r[0] for r in d.execute(f"SELECT id FROM {table} WHERE account = ?", (account,))}  # noqa: S608
+    if mine is not None:  # a row this doc had and the table has lost: another process deleted it, so it stays deleted
+        lost = set(mine) - have
+        items[:] = [it for it in items if it.get("k") not in lost]
     keep = {it["k"] for it in items if it.get("k") in have}
-    gone = sorted(have - keep)
+    gone = sorted((have if mine is None else have & set(mine)) - keep)
     if gone:
         d.execute(f"DELETE FROM {table} WHERE id = ANY(?)", (gone,))  # noqa: S608
     marks = ", ".join("?" for _ in names.split(","))
     extra = (", meta", ", ?") if meta else ("", "")
     sql = translate(f"INSERT INTO {table} (account, {names}, data{extra[0]}) VALUES (?, {marks}, ?{extra[1]}) RETURNING id", False)  # noqa: S608
+    theirs = {}  # rows another process saved since this doc loaded, by what they are: {same(row): id}
+    if mine is not None and same and have - set(mine) - keep:
+        for k, light in d.execute(f"SELECT id, COALESCE(meta, data - 'rows' - 'pub' - 'rst') FROM {table} "  # noqa: S608
+                                  "WHERE id = ANY(?)", (sorted(have - set(mine) - keep),)):  # fmt: skip
+            theirs[same(light)] = k
+        theirs.pop(None, None)  # None is never the same as another
     for it in items:
         if it.get("k") in keep:
+            continue
+        twin = theirs.pop(same(it), None) if theirs else None
+        if twin is not None:  # the other process read the same hours first: one copy, or every flow counts twice
+            it["k"] = twin
             continue
         body = {k: v for k, v in it.items() if k != "k"}
         more = (_jsonb({k: v for k, v in body.items() if k not in SLICE_ROWS}),) if meta else ()
@@ -573,7 +645,7 @@ def prune(schema: str | None = None, now: float | None = None) -> dict:
     cutoff = (now or time.time()) - RETENTION
     d = db(schema)
     with d.transaction():
-        s = d.execute("DELETE FROM review_slices WHERE e < ?", (cutoff,)).rowcount
+        s = d.execute("DELETE FROM review_slices WHERE e < ?", (int(cutoff),)).rowcount
         r = d.execute("DELETE FROM review_reads WHERE at < ?", (cutoff,)).rowcount
     return {"slices": s, "reads": r}
 
@@ -690,7 +762,7 @@ def server_status() -> dict:
 
 def metrics(d: "Db") -> dict:
     """The database's size, its tables (rows and storage), connections, cache hits and how long it has run."""
-    one = lambda q: d.execute(q).fetchone()  # noqa: E731
+    one = lambda q: d.execute(q).fetchone()
     tables = []
     for name, est, live, total, idx in d.execute(
             "SELECT c.relname, GREATEST(c.reltuples, 0)::bigint, COALESCE(s.n_live_tup, 0), pg_total_relation_size(c.oid),"
@@ -854,9 +926,9 @@ def migrate_sqlite(path: Path, schema: str) -> dict:
             d.executemany(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", rows)  # noqa: S608
             counts[table] = len(rows)
         for table, col in (("audit", "seq"), ("requests", "id")):
-            d.execute(f"SELECT setval(pg_get_serial_sequence('{table}', '{col}'), "
+            d.execute(f"SELECT setval(pg_get_serial_sequence('{table}', '{col}'), "  # noqa: S608 - table names are ours
                       f"GREATEST((SELECT COALESCE(MAX({col}), 0) FROM {table}), 1), "
-                      f"(SELECT COUNT(*) > 0 FROM {table}))")  # noqa: S608
+                      f"(SELECT COUNT(*) > 0 FROM {table}))")
     import sg_db
 
     st = sg_db.Store(schema=schema)

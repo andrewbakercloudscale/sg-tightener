@@ -23,7 +23,10 @@ TOP = 10
 
 
 def _file(account: str) -> sg_store.File:
-    return sg_store.File(sg_ipintel.DATA_DIR / "profiles" / f"{account}.json")
+    import sg_review
+
+    # the account names the row, so only an account id may: "../sso" would name the kept sign-in
+    return sg_store.File(sg_ipintel.DATA_DIR / "profiles" / f"{sg_review._check(account)}.json")
 
 
 def cached(account: str) -> dict | None:

@@ -305,12 +305,15 @@ def build_viz_data(
     rows: list[list] = []
     flow_conn: list[tuple[dict, tuple]] = []
     ambiguous: set[str] = set()
+    gone: set[str] = set()  # held by an interface here, but logged by one that is not in the region now
     for f in flows:
         eni, status = index.resolve(f["dst"], f.get("iface"))
         if status == "not-owner":
             continue  # the sender's copy of a connection the receiver also logs
         if status == "ambiguous":
             ambiguous.add(f["dst"])
+        if status == "unknown" and index.owners(f["dst"]):
+            gone.add(f["dst"])
         iface = by_eni.get(eni["NetworkInterfaceId"]) if eni else None
         key = (f["src"], f["dst"], f["port"], f["proto"], iface["eni"] if iface else None)
         flow_conn.append((f, key))
@@ -362,6 +365,11 @@ def build_viz_data(
             f"{len(ambiguous)} destination address(es) are used in more than one VPC and the flow "
             "log records no interface-id, so they are shown without an interface: "
             + ", ".join(sorted(ambiguous)[:20])]}
+    if gone:
+        flow_log_check = {**flow_log_check, "warnings": list(flow_log_check.get("warnings", [])) + [
+            f"{len(gone)} destination address(es) have flows logged by an interface that is not in this region "
+            "now (deleted, or another account's), so those are shown without an interface: "
+            + ", ".join(sorted(gone)[:20])]}
     return {
         "schema": SCHEMA,
         "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

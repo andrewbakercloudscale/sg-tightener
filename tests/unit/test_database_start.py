@@ -60,7 +60,7 @@ def test_start_server_starts_colima_first_when_dockers_engine_is_down(tmp_path, 
     sg_store.start_server(say=said.append)
     assert calls == [["/bin/docker", "info"], ["/bin/colima", "start"], ["/bin/docker", "compose"]]
     assert said[-1] == "the database is running"
-    assert (tmp_path / "postgres" / "compose.yml").read_text() == sg_store.COMPOSE_YML
+    assert (tmp_path / "postgres" / "compose.yml").read_text(encoding="utf-8") == sg_store.COMPOSE_YML
 
 
 def test_start_server_says_why_when_it_cannot(tmp_path, monkeypatch):

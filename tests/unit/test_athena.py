@@ -82,8 +82,8 @@ def test_the_query_reads_only_the_hours_asked_and_folds_replies_like_insights():
 
 
 class FakeAthena:
-    def __init__(self, rows, state="SUCCEEDED"):
-        self.rows, self.state, self.sql = rows, state, []
+    def __init__(self, rows, state="SUCCEEDED", why="boom"):
+        self.rows, self.state, self.why, self.sql = rows, state, why, []
 
     def start_query_execution(self, **kw):
         self.sql.append(kw["QueryString"])
@@ -91,7 +91,7 @@ class FakeAthena:
         return {"QueryExecutionId": "q1"}
 
     def get_query_execution(self, QueryExecutionId):
-        return {"QueryExecution": {"Status": {"State": self.state, "StateChangeReason": "boom"},
+        return {"QueryExecution": {"Status": {"State": self.state, "StateChangeReason": self.why},
                                    "Statistics": {"DataScannedInBytes": 12345}}}  # fmt: skip
 
     def get_query_results(self, QueryExecutionId, MaxResults, NextToken=None):
@@ -133,3 +133,15 @@ def test_a_read_uses_s3_from_its_flow_log_on_and_cloudwatch_before(data, monkeyp
     (chunk,) = sg_review.read_chunk(object(), "eu-west-1", since, since + 3600, qsets, ["10.0.0.0/16"])
     assert chunk["st"] == "ok" and chunk["b"] == 12345 and len(fake.sql) == 1
     assert chunk["rows"][0][:6] == ["10.1.0.9", "10.0.0.5", "eni-1", "6", 443, "ACCEPT"]
+
+
+def test_a_missing_table_is_a_failed_read_not_an_empty_one(monkeypatch):
+    why = "TABLE_NOT_FOUND: line 1:15: Table 'awsdatacatalog.flowlogs.vpc_flow_logs' does not exist"
+    got, _, status = sg_athena.run(CFG, "SELECT 1", client=FakeAthena([], "FAILED", why))
+    assert got is None and status.startswith("Failed: TABLE_NOT_FOUND")
+    got, _, status = sg_athena.run(CFG, "SELECT 1", client=FakeAthena([], "FAILED", "SCHEMA_NOT_FOUND: x does not exist"))
+    assert got is None
+    monkeypatch.setattr(sg_athena, "_client", lambda cfg: FakeAthena([], "FAILED", why))
+    assert sg_athena.test(CFG)["ok"] is False
+    got, _, status = sg_athena.run(CFG, "SELECT 1", client=FakeAthena([], "FAILED", "NoSuchKey: gone"))
+    assert got == [] and status == "Complete"
