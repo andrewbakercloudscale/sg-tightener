@@ -424,9 +424,9 @@ review `plan.json` by hand.
   from an older version (no `flows`) is planned this way throughout, with a
   warning. This errs towards keeping access; the replacement is still never
   wider than the original rule. A flow to an interface that is here but
-  carries no security group (a transit gateway attachment, a NAT gateway) is
-  not kept anywhere: no group's rule decided it, and the host it reached
-  through the gateway logs its own copy (`gateway_hop_records_ignored`).
+  carries no security group (a transit gateway attachment, a NAT gateway, a
+  Gateway Load Balancer endpoint) is not kept anywhere: no group's rule
+  decided it (`gateway_hop_records_ignored`).
 * **PrivateLink.** Interface endpoints (the consumer side) are planned like
   any other interface: their network interface carries the endpoint's group,
   and flow logs record each client reaching it. The provider side is not.

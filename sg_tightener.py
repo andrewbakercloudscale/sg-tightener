@@ -1652,8 +1652,8 @@ def _attribute_flows(
     where VPCs reuse addresses), and a record logged by the sending side
     is dropped. So is a record to an interface here that carries no
     security group (a transit gateway attachment, a NAT gateway, a Gateway
-    Load Balancer endpoint): no group's rule decided that packet, and a host
-    reached through the gateway logs its own copy (``gateway_hop_records_ignored``).
+    Load Balancer endpoint): no group's rule decided that packet
+    (``gateway_hop_records_ignored``).
     Everything else goes to ``everywhere`` and is treated as
     before per-group evidence existed, i.e. it counts for every group whose
     rule admits it:
