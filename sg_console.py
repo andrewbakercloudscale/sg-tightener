@@ -3455,8 +3455,8 @@ class Console:
             st.close()
         kinds = {q[2] for q in held if q[:2] == rule[:2] and q[2] in (0, -1) and q[3] == -1 and (not exact or q[4] == rule[4])}
         if len(kinds) != 1:
-            raise ConsoleError(400, f"{gid}: cannot tell whether {rule[1]} 0-65535{' from ' + rule[4] if exact else ''} "
-                                    f"is type 0 or every type: the group holds {'both' if kinds else 'neither'}")
+            raise ConsoleError(400, f"{gid}: cannot tell whether {rule[1]} 0-65535 from {rule[4]} is type 0 or every "
+                                    f"type: the group holds {'both' if kinds else 'neither'}{' from it' if exact else ''}")
         return kinds.pop()
 
     def propose(self, body: dict) -> dict:
@@ -3472,13 +3472,23 @@ class Console:
                 raise ConsoleError(400, "direction is in or out, and source is required")
             if rule[1] == "-1":
                 rule = (rule[0], "-1", -1, -1, rule[4])
-            elif rule[1] in ("icmp", "icmpv6") and rule[3] == 65535:  # the review spells "any code" as 0 to 65535
-                kind = rule[2] if rule[2] else self._icmp_kind(account, region, _need(c, "group"), rule,
-                                                               exact=c.get("op") == "remove")  # fmt: skip
-                rule = (rule[0], rule[1], kind, -1, rule[4])
             changes.append((_need(c, "group"), c.get("op"), rule, str(r.get("description") or "")))
         if not changes:
             raise ConsoleError(400, "no change given")
+        # the review spells ICMP "any code" as 0 to 65535: removes first, each decided by its own source, then the
+        # adds, which follow the one kind this request removes in that group, or else the group's rules decide
+        removed: dict = {}
+        for removes in (True, False):
+            for i, (gid, op, rule, desc) in enumerate(changes):
+                if (op == "remove") != removes or rule[1] not in ("icmp", "icmpv6") or rule[3] != 65535:
+                    continue
+                kind, kinds = rule[2], removed.setdefault((gid, *rule[:2]), set())
+                if not kind:
+                    kind = kinds.copy().pop() if not removes and len(kinds) == 1 else \
+                        self._icmp_kind(account, region, gid, rule, exact=removes)
+                    if removes:
+                        kinds.add(kind)
+                changes[i] = (gid, op, (rule[0], rule[1], kind, -1, rule[4]), desc)
         actor = self.actor()
         st = self.store()
         try:

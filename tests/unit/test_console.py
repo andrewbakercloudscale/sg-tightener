@@ -1151,9 +1151,23 @@ def test_an_icmp_rule_to_remove_is_decided_by_its_own_source(tmp_path, _data_dir
     assert (c["rule"]["from"], c["rule"]["to"]) == (0, -1)
 
 
+def test_the_review_pages_propose_adds_follow_the_kind_their_removes_decide(tmp_path, _data_dir):
+    con = _console(tmp_path, _icmp(0, "10.0.0.0/8"), _icmp(-1, "172.16.0.0/12"))  # both kinds, two sources
+    spell = {"direction": "in", "proto": "1", "from": 0, "to": 65535}  # as the review page sends a fitted rule
+    res = con.propose({"account": ACCOUNT, "region": REGION, "reason": "fitted by the review", "changes": [
+        {"group": WEB, "op": "remove", "rule": {**spell, "source": "172.16.0.0/12"}},
+        {"group": WEB, "op": "add", "rule": {**spell, "source": "172.16.1.0/24"}}]})  # fmt: skip
+    st = con.store()
+    try:
+        got = sorted((c["op"], c["rule"]["from"], c["rule"]["to"]) for c in st._request(res["id"])["changes"])
+    finally:
+        st.close()
+    assert got == [("add", -1, -1), ("remove", -1, -1)]
+
+
 def test_an_icmp_rule_added_alone_is_decided_by_any_code_rules_of_its_direction_and_protocol(tmp_path, _data_dir):
     con = _console(tmp_path, _icmp(-1, "10.0.0.0/8"), _icmp(0, "172.16.0.0/12", hi=0), _icmp(0, "2001:db8::/32", "icmpv6"),
-                   out=[_icmp(0, "192.168.0.0/16")])  # fmt: skip
+                   _icmp(8, "192.0.2.0/24"), out=[_icmp(0, "192.168.0.0/16")])  # fmt: skip
     rule = {"direction": "in", "proto": "icmp", "from": 0, "to": 65535, "source": "10.2.0.0/16"}
     res = con.propose({"account": ACCOUNT, "region": REGION, "reason": "ping from the new subnet",
                        "changes": [{"group": WEB, "op": "add", "rule": rule}]})
@@ -1184,7 +1198,10 @@ def test_tighten_spells_an_icmpv6_rule_as_the_database_holds_it(tmp_path, monkey
     {"IpProtocol": "icmp", "FromPort": 8, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
     {"IpProtocol": "icmp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
     {"IpProtocol": "50", "IpRanges": [{"CidrIp": "10.0.0.0/8"}]},
+    {"IpProtocol": "icmpv6", "FromPort": 128, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]},
+    {"IpProtocol": "icmpv6", "FromPort": -1, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]},
 ])  # fmt: skip
 def test_hit_key_spells_a_database_rule_as_the_review_keys_it(perm):
     (rule,) = sg_db.rules_from_permissions([perm], sg_db.IN)
-    assert f"{REGION}|{sg_db.hit_key(WEB, rule)}" == _verdict(perm)["key"]
+    src = rule[4]  # the review keys the rule by its own source
+    assert f"{REGION}|{sg_db.hit_key(WEB, rule)}" == _verdict(perm, source=src)["key"]
