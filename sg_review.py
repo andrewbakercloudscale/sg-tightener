@@ -6596,8 +6596,8 @@ def cmd_org(args) -> int:
             except (ClientError, BotoCoreError) as exc:
                 LOG.warning("%s: not sent to Security Hub: %s", a["Id"], describe_error(exc))
     summary = org_summary(rows)
-    (out_dir / "org.json").write_text(json.dumps(summary, indent=1))
-    (out_dir / "index.html").write_text(org_page(summary, args.range))
+    (out_dir / "org.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    (out_dir / "index.html").write_text(org_page(summary, args.range), encoding="utf-8")
     t = summary["attention"]
     LOG.info("wrote %s: %d account(s), %d critical, %d high, %d medium", out_dir / "index.html", summary["accounts"],
              t["critical"], t["high"], t["medium"])  # fmt: skip

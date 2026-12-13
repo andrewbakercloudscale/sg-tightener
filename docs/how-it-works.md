@@ -439,8 +439,10 @@ review `plan.json` by hand.
   on a load balancer interface is held back.
 * **Only groups the flow logs can see.** `plan` skips any group whose VPC, or
   every interface carrying it, is outside the flow logs that fed
-  `approved.json` (`skipped_groups`). An `approved.json` from before 2.1.0
-  does not record that coverage, and `plan` warns.
+  `approved.json` (`skipped_groups`). When `approved.json` does not record
+  that coverage (from before 2.1.0, or the flow logs could not be described),
+  `plan` refuses unless given `--no-coverage-check`, and the plan says which
+  (`coverage_checked`).
 * **Only groups on an interface.** A group that no network interface carries
   when `plan` runs (a launch template's, an Auto Scaling group scaled to
   zero, a standby) can receive no traffic, so none seen is not evidence that

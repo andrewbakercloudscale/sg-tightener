@@ -34,7 +34,7 @@ Written by `analyse`, extended by `sg_diagnose`, read by `plan`.
 
 | Field | Meaning |
 |---|---|
-| `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. A flow log that delivers Parquet is left out, and `[]` when only such flow logs were found: every group is held back. `null` when the flow logs could not be found (for example delivered from another account): then nothing is held back, and `plan` warns |
+| `flow_log_check.resources` | The VPCs, subnets or interfaces the analysed flow logs capture. `plan` will not touch a group outside them. A flow log that delivers Parquet is left out, and `[]` when only such flow logs were found: every group is held back. `null` when the flow logs could not be found (for example delivered from another account): then `plan` refuses, because it cannot tell which groups to hold back, unless given `--no-coverage-check`, which plans every group and records `coverage_checked: false` in the plan |
 | `unread_objects` | Only when `analyse` ran with `--allow-unreadable` and went on without some S3 objects: their keys. The evidence in them is missing from `ips` and `flows` |
 | `ips` | Every observed source address, IPv4 then IPv6 (the `src` values of `flows`, plus anything added by hand or by `sg_diagnose`) |
 | `flows` | One entry per distinct accepted ingress (source, destination address, destination port, protocol, logging interface). `dst` prefers `pkt-dstaddr`; `protocol` is the IANA number (`"6"` TCP, `"17"` UDP); `interface` is the `interface-id` that logged it, which ties the flow to one interface even where VPCs reuse addresses. Any of `dst`, `dstport`, `protocol`, `interface` is `null` when the record had none |
@@ -120,6 +120,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `sources_without_flows` | Per-group plans only: addresses in `ips` with no flow; kept per rule |
 | `ambiguous_destinations` | Per-group plans only: destinations several VPCs use, from flows with no `interface`; their sources were kept per rule |
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |
+| `coverage_checked` | `true` when groups outside the analysed flow logs' coverage were held back; `false` when `plan --no-coverage-check` planned without knowing that coverage. Absent in plans written before it was recorded |
 | `gateway_hop_records_ignored` | Per-group plans only: flows to an interface in the region that carries no security group (a transit gateway attachment, a NAT gateway, a Gateway Load Balancer endpoint). No group's rule decided them, so they are not evidence for any group |
 | `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink), on no network interface, or reached only by replies to its own connections and approved scanners (`plan --scanner`) |
 

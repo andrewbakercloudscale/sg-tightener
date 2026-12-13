@@ -191,6 +191,10 @@ Build replacement rules. Reads AWS, writes nothing to it.
 | `--min-prefix` | `32` | Narrowest IPv4 replacement to write, 1 to 32. `24` grants each source's `/24` rather than its `/32`, for clients whose addresses change (pods, autoscaled instances, VPN clients). Never past the rule replaced, and still within `--max-rules`; a rule it would give back whole is left as it is. Keep it at or narrower than `--prefix-threshold`, or use it on every later run: a wider replacement is eligible again and a plan without the floor narrows it. The default is no floor. IPv6 is never floored (it is kept by `/64` already). It shares the group's rule budget with IPv4, though, so on a tight `--max-rules` a floor can leave IPv6 fewer rules and so wider blocks; and an IPv6 rule that is its own replacement is likewise left as it is |
 | `--scanner` | none | An approved scanner's private IPv4 range, such as `10.20.30.0/24`; repeat for more. A range outside the private blocks (`0.0.0.0/0`, a public range) is refused: only private sources count as evidence. A group whose only evidence is these scanners and replies to its own connections is held back (`skipped_groups`) rather than narrowed to them. Replies are held back with or without it |
 | `--out` | `plan.json` | Output file |
+| `--no-coverage-check` | off | Plan even when `approved.json` does not record which VPCs, subnets or interfaces its flow logs cover. Without it `plan` refuses, because groups no flow log saw would have their rules revoked with no evidence. The plan records `coverage_checked: false` |
+
+Coverage is unknown when `analyse` could not describe the flow logs (no `ec2:DescribeFlowLogs`), found none
+delivering to the destination (for example, logs delivered from another account), or wrote the file before 2.1.0.
 
 IPv6 rules wider than a `/64` are planned too when they are unique local (`fc00::/7`) or inside one of
 the region's VPC IPv6 blocks: each IPv6 source is kept as its `/64`. `::/0` and other public IPv6

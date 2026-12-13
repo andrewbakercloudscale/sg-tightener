@@ -39,6 +39,7 @@ Usage:
                            [--prefix-threshold 24] [--min-prefix 32]
                            [--scanner <cidr> ...]
                            [--out plan.json]
+                           [--no-coverage-check]
   sg_tightener.py apply    --plan plan.json [--region <r>] [--yes]
   sg_tightener.py revert   --manifest manifest-<ts>.json [--yes]
 """
@@ -2231,7 +2232,7 @@ def _list_vpc_ipv6(region: str) -> list[str]:
         return []
 
 
-def plan_from_approved(approved: dict, region: str, **kw) -> dict:
+def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = True, **kw) -> dict:
     """Build a plan from a loaded approved.json against ``region``'s groups.
 
     An approved/v2 file (with ``flows``) is planned per group, which also
@@ -2243,15 +2244,28 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
     endpoint services, whose consumers no flow log here can show, groups
     on no network interface, and groups reached only by replies and
     approved scanners (see build_plan).
+
+    When approved.json does not record that coverage, planning would revoke
+    rules on groups no flow log saw, so it is refused unless ``coverage_check``
+    is False. The plan records which in ``coverage_checked``.
     """
-    sgs = _list_security_groups(region)
-    interfaces = _list_network_interfaces(region)
     resources = (approved.get("flow_log_check") or {}).get("resources")
     if resources is None:
+        if coverage_check:
+            raise SystemExit(
+                "approved.json does not record which VPCs, subnets or interfaces its flow "
+                "logs cover (the flow logs could not be described, none delivering to the "
+                "analysed destination was found, or the file predates 2.1.0 or was not "
+                "written by analyse), so plan "
+                "cannot hold back groups those logs never saw and would revoke their rules "
+                "with no evidence. Re-run analyse where ec2:DescribeFlowLogs can see the "
+                "flow logs, or pass --no-coverage-check to plan every group anyway.")
         LOG.warning(
-            "approved.json does not record which VPCs, subnets or interfaces its flow "
-            "logs cover, so plan cannot hold back groups those logs never saw. Review "
-            "removed_without_evidence closely, or re-run analyse with this version.")
+            "--no-coverage-check: approved.json does not record which VPCs, subnets or "
+            "interfaces its flow logs cover, so groups those logs never saw are planned "
+            "too. Review removed_without_evidence closely.")
+    sgs = _list_security_groups(region)
+    interfaces = _list_network_interfaces(region)
     skip = groups_outside_flow_log_coverage(sgs, interfaces, resources)
     skip.update(privatelink_provider_groups(interfaces, *_list_privatelink_services(region)))
     kw.setdefault("own_v6", _list_vpc_ipv6(region))
@@ -2266,10 +2280,12 @@ def plan_from_approved(approved: dict, region: str, **kw) -> dict:
         )
         plan = build_plan(sgs, approved["ips"], interfaces=interfaces, region=region, skip=skip, **kw)
         plan["unread_objects"] = warn_unread(approved, "approved.json")
+        plan["coverage_checked"] = resources is not None
         return plan
     plan = build_plan(sgs, approved["ips"], flows=flows,
                       interfaces=interfaces, region=region, skip=skip, **kw)
     plan["unread_objects"] = warn_unread(approved, "approved.json")
+    plan["coverage_checked"] = resources is not None
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "
@@ -2626,6 +2642,8 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="an approved scanner's IPv4 range (repeat for more): a group reached only by scanners and "
                          "replies to its own connections is held back, not narrowed to them")
     pl.add_argument("--out", default="plan.json")
+    pl.add_argument("--no-coverage-check", dest="coverage_check", action="store_false",
+                    help="plan even when approved.json does not record its flow logs' coverage")
 
     ap = sub.add_parser("apply", help="execute a plan")
     ap.add_argument("--plan", required=True)
@@ -2682,6 +2700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_rules=args.max_rules,
             tolerance=args.tolerance,
             prefix_threshold=args.prefix_threshold,
+            coverage_check=args.coverage_check,
             min_prefix=args.min_prefix,
             scanners=args.scanner,
         )
