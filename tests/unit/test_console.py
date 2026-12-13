@@ -156,6 +156,26 @@ def test_propose_then_a_different_person_approves_through_the_api(console):
     assert acts.index("request-approved") < acts.index("request-proposed"), "newest first"
 
 
+@pytest.mark.parametrize("rid", [0, "0"])  # the page sends a number; a string id is read the same way
+def test_request_zero_is_refused_by_every_endpoint_that_takes_a_request(console, rid):
+    p, t = console["port"], console["targets"]
+    change = {"group": GID, "op": "add", "rule": {"direction": "in", "proto": "tcp", "from": 8443, "to": 8443,
+                                                  "source": "10.1.0.0/24", "description": "admin"}}
+    real = _req(p, "POST", "/api/propose", {"account": ACCOUNT, "region": REGION, "reason": "admin port",
+                                            "changes": [change]})[1]["id"]  # fmt: skip
+    before = len(_req(p, "GET", "/api/audit")[1])
+    calls = [("/api/decide", {"action": "cancel"})]  # as alice, who proposed it
+    calls += [("/api/decide", {"action": "approve"}), ("/api/decide", {"action": "reject", "note": "no"}),
+              ("/api/block-apply", {}), ("/api/merge-apply", {}), ("/api/asset-apply", {})]  # fmt: skip
+    for path, body in calls:
+        status, err, _ = _req(p, "POST", path, {"id": rid, **body})
+        assert status == 409 and "no change request #0" in err["error"], (path, body, status, err)
+        t.actor = "arn:aws:sts::111122223333:assumed-role/Admin/bob"  # everything after the cancel as someone else
+    assert [(r["id"], r["status"]) for r in _req(p, "GET", "/api/requests")[1]] == [(real, "pending")]
+    assert _req(p, "GET", f"/api/drift?account={ACCOUNT}&region={REGION}")[1] == []
+    assert len(_req(p, "GET", "/api/audit")[1]) == before
+
+
 def test_bad_input_is_a_400_not_a_traceback(console):
     p = console["port"]
     assert _req(p, "POST", "/api/propose", {"account": ACCOUNT, "region": REGION, "reason": "x",
@@ -263,6 +283,8 @@ def test_an_asset_request_shows_flows_logged_by_an_interface_that_is_gone():
     page = pathlib.Path(__file__).resolve().parents[2].joinpath("assets", "sg_console.html").read_text(encoding="utf-8")
     assert "(r.changes.logged_by_missing_interface || []).length ?" in page
     assert "were logged by an interface that is gone" in page
+    assert "(r.changes.unread_objects || []).length ?" in page
+    assert "S3 flow-log object(s) that could not be read: a source seen only in them looks unused here</li>" in page
 
 
 def test_review_page_is_served_with_the_nonce_and_can_propose_its_plan(console):
@@ -638,7 +660,7 @@ def test_change_request_has_a_cancel_button_at_the_top_for_its_proposer():
     head = page[page.index("proposed by ${who(r.proposer)}"):]
     head = head[:head.index("<ul>${changes}</ul>")]
     assert 'data-dec="cancel|${r.id}"' in head and ">Cancel request</button>" in head
-    assert "Show all ${r.changes.length.toLocaleString()} changes" in page
+    assert "Show all ${r.changes.length.toLocaleString(LOC)} changes" in page
     assert 'confirmInline(b, `Press again to cancel #${id}`)' in page
 
 

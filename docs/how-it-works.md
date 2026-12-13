@@ -143,6 +143,25 @@ neighbouring pairs; on clustered traffic that granted 25 to 60% more unused
 addresses, often left rule slots empty, and took 28 seconds for 2,000
 addresses where the exact cover takes a fraction of one.
 
+**A floor on the width (optional).** `plan --min-prefix N` widens every layer-1
+block narrower than a `/N` to its `/N` before layer 2 runs: with
+`--min-prefix 24`, three clients in `10.1.2.0/24` give that `/24`, not three
+`/32`s that break when a pod or an autoscaled instance comes back with a new
+address. The floor never takes a replacement past the rule it replaces (a
+`/26` rule stays that `/26`), the blocks still share the rule budget (so a
+tight budget can merge them into something wider, as it can without a floor,
+and may then pick different blocks than a plan with no floor would), and two
+neighbouring `/24`s are written as their `/23`, the same addresses in one
+rule. A rule the floor gives back whole is left out of the plan: it stays as
+it is, description included, rather than being revoked and written again.
+A floor wider than `--prefix-threshold` (`--min-prefix 16` with the default
+`/24` cut-off) writes rules a later `plan` still finds eligible: run later
+plans with the same floor, or they narrow those rules to what was seen.
+IPv6 is never floored, but it shares the group's rule budget with IPv4, so
+on a tight budget a floor can leave IPv6 fewer rules and wider blocks.
+Without the option nothing changes. It is a `plan` option only: the
+console's suggestions and `sg_extend` do not use it.
+
 Example with the default tolerance:
 
 | Observed | Result |
@@ -243,7 +262,8 @@ permissive rules. Severity:
 | RFC 1918, `/17` to `/20` | MEDIUM | LOW |
 | RFC 1918, `/21` to `/23` | LOW | not reported |
 
-`::/0` counts as `0.0.0.0/0`. Accounts are ranked by a weighted score so that
+`::/0` counts as `0.0.0.0/0`, and so does a public IPv4 range of `/16` or wider
+(`0.0.0.0/1`, `41.0.0.0/8`). Accounts are ranked by a weighted score so that
 one CRITICAL outranks any number of LOWs. Every account gets a row with a
 `scan_status`: `ok`, `incomplete` (part of a region's scan failed) or
 `failed` (the role could not be assumed); an account that was not scanned is
@@ -403,7 +423,10 @@ review `plan.json` by hand.
   `unattributed_destinations` and `sources_without_flows`. An `approved.json`
   from an older version (no `flows`) is planned this way throughout, with a
   warning. This errs towards keeping access; the replacement is still never
-  wider than the original rule.
+  wider than the original rule. A flow to an interface that is here but
+  carries no security group (a transit gateway attachment, a NAT gateway, a
+  Gateway Load Balancer endpoint) is not kept anywhere: no group's rule
+  decided it (`gateway_hop_records_ignored`).
 * **PrivateLink.** Interface endpoints (the consumer side) are planned like
   any other interface: their network interface carries the endpoint's group,
   and flow logs record each client reaching it. The provider side is not.
@@ -418,6 +441,27 @@ review `plan.json` by hand.
   every interface carrying it, is outside the flow logs that fed
   `approved.json` (`skipped_groups`). An `approved.json` from before 2.1.0
   does not record that coverage, and `plan` warns.
+* **Only groups on an interface.** A group that no network interface carries
+  when `plan` runs (a launch template's, an Auto Scaling group scaled to
+  zero, a standby) can receive no traffic, so none seen is not evidence that
+  its rules are unused. `plan` leaves it alone and lists it under
+  `skipped_groups`, as the console leaves such groups out. That holds even
+  when unattributed flows (to interfaces since deleted) might have been its
+  own: nothing ties them to it.
+* **Not narrowed to replies and scanners.** Security groups are stateful, so
+  replies to connections a host opened are accepted whatever its rules say,
+  and flow logs record them as inbound traffic to ports from 32768 up. A rule
+  covering those ports (`0-65535`, all traffic) would otherwise be narrowed
+  to the servers its host called, with no warning that no client was seen.
+  When every flow to a group's own interfaces that counts for one of its
+  eligible rules is such a reply, or comes from a range passed with
+  `plan --scanner`, `plan` holds the group back (`skipped_groups`). A port
+  alone cannot tell a reply from a client of a service that really listens
+  on a port from 32768 up, so such a service is held back too: the safe
+  side. A group with no such evidence at all is unchanged
+  (`removed_without_evidence`), and one real client means the group is
+  planned as usual, its reply peers and scanners kept with it. Replies to
+  ports below 32768 (a widened local port range) still count as clients.
 * **Overlapping VPC ranges.** With `${interface-id}` in the log format (the
   default and recommended formats have it), each flow is tied to the
   interface that logged it, so VPCs that reuse a range are told apart, and a
@@ -445,6 +489,8 @@ held when last read or changed). `pending` is desired minus synced (adds) and sy
 (removals, first). `observe` compares a fresh read with synced: each difference is an external change,
 written to the audit trail and taken as synced, while desired stays, so `apply` would put it back.
 sg_tightener, sg_compact and sg_extend write through `TrackedEC2`, a wrapper around the EC2 client that
-checks the region before the first write and, after each authorize or revoke, reads the group back and
-records it as desired and synced. The audit table is append-only (SQLite triggers) and each row carries
-the SHA-256 of itself and the row before it. See [the database](database.md).
+checks the region before the first write and, after each authorize or revoke, reads the group back,
+records it as synced and makes that one change to desired. sg_extend and revert run whatever is waiting,
+so they first read the group and record what changed outside: anything else pending stays pending. The
+audit table is append-only (PostgreSQL triggers) and each row carries the SHA-256 of itself and the row
+before it. See [the database](database.md).

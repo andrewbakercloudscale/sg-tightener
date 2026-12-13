@@ -143,7 +143,7 @@ def test_securityhub_keeps_findings_open_in_a_region_whose_scan_failed(org, monk
     _open_rule(prod, 22, "0.0.0.0/0")
     sent = []
     monkeypatch.setattr(sg_securityhub, "send",
-                        lambda sess, region, todo: sent.extend(todo) or {"sent": len(todo), "failed": 0})
+                        lambda sess, region, todo: sent.extend(todo) or {"sent": len(todo), "failed": 0, "errors": [], "unsent": []})
     argv = ["--regions", REGION, "--accounts", prod, "--securityhub", "--securityhub-state", str(tmp_path / "s.json"),
             "--json", str(tmp_path / "r.json"), "--out", str(tmp_path / "r.xlsx")]
     sg_ou_report.main(argv)

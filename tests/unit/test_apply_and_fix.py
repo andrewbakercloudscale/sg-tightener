@@ -117,7 +117,7 @@ def test_nothing_to_apply_is_an_empty_preview(con):
 def test_the_page_previews_apply_and_only_a_second_button_applies():
     page = open(sg_console.Path(sg_console.__file__).parent / "assets" / "sg_console.html").read()
     i = page.index('$("gApply").addEventListener')
-    body = page[i:i + 6000]
+    body = page[i:i + 10000]
     assert body.index("/api/apply-preview") < body.index('"/api/apply", w')
     assert "gApplyGo" in body and "will be refused" in body and "Open Rejected traffic for this account" in body
 
@@ -253,3 +253,46 @@ def test_fix_offers_the_other_groups_it_was_refused_on_in_the_same_request():
     assert 'id="fixAlso" checked' in page and "the group${xs.length === 1 ? \"\" : \"s\"} on the other interfaces" in page
     i = page.index("function wireFix")
     assert '$("fixAlso")?.checked' in page[i:i + 1500] and "new Set(gs)" in page[i:i + 1500]
+
+
+# ---------------------------------------------------------------------------------------------- the approval limit
+def test_the_approval_limit_is_set_from_the_console_and_the_preview_names_what_apply_will_withdraw(con, monkeypatch):
+    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"rules": []})
+    where = {"account": ACCOUNT, "region": REGION}
+    res = con.propose({**where, "reason": "only the LB subnet", "changes": [
+        {"group": WEB, "op": "add", "rule": {"direction": "in", "proto": "tcp", "from": 443, "to": 443, "source": "10.1.0.0/24"}}]})
+    assert res["status"] == "approved"
+    st = con.store()
+    st.db.execute("UPDATE requests SET decided_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (res["id"],))
+    st.close()
+    # no limit (the default): an old approval is not flagged anywhere
+    assert con.state()["approval_max_age_days"] == 0 and con.settings()["approval_max_age_days"] == 0
+    assert con.apply_preview(where)["overdue"] == [] and "expires_at" not in con.requests("approved")[0]
+
+    assert con.set_approval_expiry({"days": 14}) == {"days": 14, "overdue": [res["id"]]}
+    assert con.state()["approval_max_age_days"] == 14 and con.settings()["approval_max_age_days"] == 14
+    p = con.apply_preview(where)
+    assert p["overdue"] == [res["id"]] and len(p["changes"]) == 1, "still listed, and named as what Apply withdraws"
+    assert con.requests("approved")[0]["expires_at"].startswith("2020-01-15")
+    st = con.store()
+    assert [e["detail"] for e in st.log() if e["action"] == "approval-expiry-set"] == [{"days": 14, "before": 0}]
+    st.close()
+
+    for bad in ("soon", -1):
+        with pytest.raises(sg_console.ConsoleError):
+            con.set_approval_expiry({"days": bad})
+    assert con.set_approval_expiry({"days": 0}) == {"days": 0, "overdue": []}
+    assert con.apply_preview(where)["overdue"] == []
+
+
+def test_the_page_has_the_approval_limit_and_says_what_was_withdrawn():
+    import inspect
+    import pathlib
+
+    page = (pathlib.Path(__file__).resolve().parents[2] / "assets" / "sg_console.html").read_text(encoding="utf-8")
+    assert 'id="stMaxAge"' in page and 'api("/api/approval-expiry", {days:' in page
+    assert '$("stMaxAge").value = SET.approval_max_age_days || 0' in page
+    assert "(P.overdue || []).length" in page and "r.expires_at != null" in page
+    assert page.count("${withdrawn(res)}") == 3, "each of the three Apply buttons says which requests were withdrawn"
+    assert '"/api/approval-expiry": console.set_approval_expiry' in inspect.getsource(sg_console)
+    assert "/api/approval-expiry" in sg_console.ACTION_NAMES
