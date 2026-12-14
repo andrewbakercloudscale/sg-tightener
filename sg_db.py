@@ -807,7 +807,9 @@ class Store:
     def propose(self, account: str, region: str, actor: str, reason: str, ticket: str,
                 changes: list[tuple[str, str, Rule, str]]) -> int | None:  # fmt: skip
         """A change request: (group, "add" or "remove", rule, description) each. With approvals off it is
-        approved by the proposer at once. Returns the request id, or None when it changes nothing."""
+        approved by the proposer at once. Returns the request id, or None when it changes nothing. A rule removed
+        and added in one group (a plan whose replacement for a rule is the rule itself) changes nothing, and
+        neither is kept: judged one at a time, the add of a rule still wanted went and the removal stayed."""
         if not reason.strip():
             raise Refused("a reason is required: it goes in the audit trail")
         known = self.groups(account, region)
@@ -816,7 +818,8 @@ class Store:
                 raise Refused(f"{gid} is not in the database for {account} {region}")
             if op not in ("add", "remove"):
                 raise Refused(f"unknown change {op}")
-        changes = [c for c in changes if self._would_change(account, region, c)]
+        both = {(g, r) for g, op, r, _ in changes if op == "add"} & {(g, r) for g, op, r, _ in changes if op == "remove"}
+        changes = [c for c in changes if (c[0], c[2]) not in both and self._would_change(account, region, c)]
         if not changes:
             return None
         body = json.dumps([{"group": g, "op": op, "rule": _rule_json(r, d)} for g, op, r, d in changes], sort_keys=True)
