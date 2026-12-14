@@ -807,7 +807,9 @@ class Store:
     def propose(self, account: str, region: str, actor: str, reason: str, ticket: str,
                 changes: list[tuple[str, str, Rule, str]]) -> int | None:  # fmt: skip
         """A change request: (group, "add" or "remove", rule, description) each. With approvals off it is
-        approved by the proposer at once. Returns the request id, or None when it changes nothing."""
+        approved by the proposer at once. Returns the request id, or None when it changes nothing. A rule removed
+        and added in one group (a plan whose replacement for a rule is the rule itself) changes nothing, and
+        neither is kept: judged one at a time, the add of a rule still wanted went and the removal stayed."""
         if not reason.strip():
             raise Refused("a reason is required: it goes in the audit trail")
         known = self.groups(account, region)
@@ -816,7 +818,8 @@ class Store:
                 raise Refused(f"{gid} is not in the database for {account} {region}")
             if op not in ("add", "remove"):
                 raise Refused(f"unknown change {op}")
-        changes = [c for c in changes if self._would_change(account, region, c)]
+        both = {(g, r) for g, op, r, _ in changes if op == "add"} & {(g, r) for g, op, r, _ in changes if op == "remove"}
+        changes = [c for c in changes if (c[0], c[2]) not in both and self._would_change(account, region, c)]
         if not changes:
             return None
         body = json.dumps([{"group": g, "op": op, "rule": _rule_json(r, d)} for g, op, r, d in changes], sort_keys=True)
@@ -1025,17 +1028,15 @@ def _split(changes) -> dict:
 
 
 def plan_changes(plan: dict, account: str) -> list[tuple[str, str, Rule, str]]:
-    """An sg_tightener or sg_compact plan as change-request changes: its revokes, then its authorisations. A rule
-    a group's plan both revokes and authorises (its replacement is the rule itself) is left out: together they
-    change nothing, and propose, which drops an add of a rule still wanted, would keep the removal alone."""
+    """An sg_tightener or sg_compact plan as change-request changes: its revokes, then its authorisations."""
     if plan.get("schema") != "sg-tightener.plan/v1":
         raise Refused(f"not an sg-tightener plan (schema {plan.get('schema')!r})")
     out = []
     for g in plan.get("groups") or []:
-        removes = rules_from_permissions(g.get("revoke") or [], IN, account)
-        adds = rules_from_permissions(g.get("authorise") or [], IN, account)
-        out += [(g["group_id"], "remove", r, d) for r, d in removes.items() if r not in adds]
-        out += [(g["group_id"], "add", r, d) for r, d in adds.items() if r not in removes]
+        for r, d in rules_from_permissions(g.get("revoke") or [], IN, account).items():
+            out.append((g["group_id"], "remove", r, d))
+        for r, d in rules_from_permissions(g.get("authorise") or [], IN, account).items():
+            out.append((g["group_id"], "add", r, d))
     return out
 
 
