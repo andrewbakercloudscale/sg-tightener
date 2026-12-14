@@ -13,6 +13,7 @@ import sg_db
 import sg_ipintel as ipintel
 import sg_remediate as rem
 import sg_review
+import sg_tightener
 import sg_review_demo as demo
 
 ACCOUNT = "123456789012"
@@ -470,26 +471,32 @@ def _new(row: dict) -> list:
 def test_an_all_traffic_rule_used_only_on_tcp_is_narrowed_to_those_ports():
     r = rem.plan_rule({**ALL_TRAFFIC, "ports_used": [("6", 1433), ("6", 5432)]})
     assert r["action"] == "tighten"
-    assert _new(r) == [("1", -1, -1, "10.1.2.0/24"), ("1", -1, -1, "10.1.3.0/24"),  # all ICMP: ping, Path MTU discovery
-                       ("6", 1433, 1433, "10.1.2.0/24"), ("6", 1433, 1433, "10.1.3.0/24"),
+    assert _new(r) == [("6", 1433, 1433, "10.1.2.0/24"), ("6", 1433, 1433, "10.1.3.0/24"),  # no ICMP: none was seen
                        ("6", 5432, 5432, "10.1.2.0/24"), ("6", 5432, 5432, "10.1.3.0/24")]
-    assert (r["port_count"], r["new_ports"]) == (65536, 3), "all traffic counts as every port, not as one"
+    assert (r["port_count"], r["new_ports"]) == (65536, 2), "all traffic counts as every port, not as one"
     used = rem.plan_rule({**ALL_TRAFFIC, "status": "used", "suggest": [], "ports_used": [("6", 1433), ("6", 1434)]})
-    assert used["action"] == "ports" and _new(used) == [("1", -1, -1, "10.0.0.0/8"), ("6", 1433, 1434, "10.0.0.0/8")], \
+    assert used["action"] == "ports" and _new(used) == [("6", 1433, 1434, "10.0.0.0/8")], \
         "sources in use: ports alone"
 
 
 def test_an_all_traffic_rule_used_on_tcp_and_udp_gets_a_rule_per_protocol():
     r = rem.plan_rule({**ALL_TRAFFIC, "suggest": ["10.1.2.0/24"], "ports_used": [("17", 53), ("6", 53)]})
-    assert _new(r) == [("1", -1, -1, "10.1.2.0/24"), ("17", 53, 53, "10.1.2.0/24"), ("6", 53, 53, "10.1.2.0/24")]
+    assert _new(r) == [("17", 53, 53, "10.1.2.0/24"), ("6", 53, 53, "10.1.2.0/24")]
 
 
 
-def test_an_ipv6_all_traffic_rule_keeps_icmpv6_not_icmp():
-    """IPv6 path MTU discovery is ICMPv6: an IPv4 ICMP rule from an IPv6 range would match nothing."""
-    v6 = {**ALL_TRAFFIC, "source": "fd00::/8", "suggest": ["fd00:1::/64"], "ports_used": [("6", 443)]}
-    assert _new(rem.plan_rule(v6)) == [("58", -1, -1, "fd00:1::/64"), ("6", 443, 443, "fd00:1::/64")]
-    assert rem._tup("in", "58", -1, -1, "fd00:1::/64") == ("in", "icmpv6", -1, -1, "fd00:1::/64")
+@pytest.mark.parametrize("icmp,v4,v6", [((), [], []), ((("1", 3, 4),), [("1", 3, 4)], [("58", 2, 0)]),
+                                         ((("1", -1, -1),), [("1", -1, -1)], [("58", -1, -1)])])
+def test_an_all_traffic_rule_gets_narrowed_icmp_and_an_ipv6_one_icmpv6(monkeypatch, icmp, v4, v6):
+    """No ICMP by default. Opted in (NARROWED_ICMP), IPv6 path MTU discovery is ICMPv6 Packet Too Big (type 2): an
+    IPv4 ICMP rule from an IPv6 range would match nothing, and ICMPv6 type 3 code 4 is not fragmentation needed."""
+    monkeypatch.setattr(sg_tightener, "NARROWED_ICMP", icmp)
+    four = rem.plan_rule({**ALL_TRAFFIC, "suggest": ["10.1.2.0/24"], "ports_used": [("6", 443)]})
+    assert _new(four) == sorted([(*k, "10.1.2.0/24") for k in v4] + [("6", 443, 443, "10.1.2.0/24")])
+    six = {**ALL_TRAFFIC, "source": "fd00::/8", "suggest": ["fd00:1::/64"], "ports_used": [("6", 443)]}
+    assert _new(rem.plan_rule(six)) == sorted([(*k, "fd00:1::/64") for k in v6] + [("6", 443, 443, "fd00:1::/64")])
+    assert four["new_ports"] == rem.plan_rule(six)["new_ports"] == 1, "ICMP adds no ports: TCP 443 alone"
+    assert rem._tup("in", "58", 2, 0, "fd00:1::/64") == ("in", "icmpv6", 2, 0, "fd00:1::/64")
 
 def test_an_all_traffic_rule_that_carried_icmp_stays_all_traffic_narrowed_by_source():
     r = rem.plan_rule({**ALL_TRAFFIC, "ports_used": [("1", 0), ("6", 1433)]})
@@ -503,7 +510,7 @@ def test_a_port_seen_from_ephemeral_up_keeps_the_whole_high_range():
     """Ports from EPHEMERAL up, where sg_review folds them, are mostly replies, but a flow log cannot tell them
     from a service listening there (Windows dynamic RPC): the protocol keeps EPHEMERAL to 65535, one range."""
     r = rem.plan_rule({**ALL_TRAFFIC, "ports_used": [("6", 1433), ("6", sg_review.EPHEMERAL)]})
-    assert {(p, a, b) for p, a, b, _s in _new(r)} == {("6", 1433, 1433), ("6", 32768, 65535), ("1", -1, -1)}
+    assert {(p, a, b) for p, a, b, _s in _new(r)} == {("6", 1433, 1433), ("6", 32768, 65535)}
     only = rem.plan_rule({**ALL_TRAFFIC, "ports_used": [("6", sg_review.EPHEMERAL), ("17", sg_review.EPHEMERAL)]})
     assert {n["proto"] for n in only["new"]} == {"-1"}, "replies alone: no port to narrow to, all traffic by source"
 
@@ -512,10 +519,10 @@ def test_ports_that_would_take_a_group_past_its_rules_are_left_as_they_are():
     x = {**ALL_TRAFFIC, "ports_used": [("6", 1433), ("6", 5432)]}
     groups = {"eu-west-1": {"sg-db": {"in": {("in", "-1", -1, -1, "10.0.0.0/8"): ""}}}}
     rs = [rem.plan_rule(x)]
-    assert rem._within_limit("eu-west-1", "sg-db", rs, [x], groups, 6) == rs, "2 sources x (2 ports + ICMP) fit in six"
-    (got,) = rem._within_limit("eu-west-1", "sg-db", rs, [x], groups, 5)
+    assert rem._within_limit("eu-west-1", "sg-db", rs, [x], groups, 4) == rs, "2 sources x 2 ports fit in four"
+    (got,) = rem._within_limit("eu-west-1", "sg-db", rs, [x], groups, 3)
     assert _new(got) == [("-1", 0, 65535, "10.1.2.0/24"), ("-1", 0, 65535, "10.1.3.0/24")]
-    assert got["note"].endswith("Ports left as they are: narrowing them too would give the group 6 rules, more than 5.")
+    assert got["note"].endswith("Ports left as they are: narrowing them too would give the group 4 rules, more than 3.")
 
 
 def test_only_the_rules_whose_ports_multiply_them_go_back_to_source_only():
@@ -541,9 +548,8 @@ def test_ports_stay_narrowed_when_source_only_would_need_as_many_rules():
 
 
 def test_rules_go_back_to_source_only_one_at_a_time_until_the_group_fits():
-    """The group already holds the TCP rules a's ports write: with ports on both it is 12 rules (each with ICMP
-    from its two sources), by source only on both 8, and with a's ports and b by source only 8 too, which fits
-    in 8. Only b gives its ports up."""
+    """The group already holds the TCP rules a's ports write: with ports on both it is 8 rules, by source only on
+    both 8, and with a's ports and b by source only 6, which fits in 7. Only b gives its ports up."""
     a = {**ALL_TRAFFIC, "ports_used": [("6", 1433), ("6", 5432)]}
     b = {**ALL_TRAFFIC, "source": "172.16.0.0/12", "allowed": 2**20, "suggest": ["172.16.2.0/24", "172.16.3.0/24"],
          "ports_used": [("6", 22), ("6", 443)]}
@@ -551,15 +557,15 @@ def test_rules_go_back_to_source_only_one_at_a_time_until_the_group_fits():
     groups = {"eu-west-1": {"sg-db": {"in": {("in", "-1", -1, -1, "10.0.0.0/8"): "",
                                              ("in", "-1", -1, -1, "172.16.0.0/12"): "", **held}}}}
     rs = [rem.plan_rule(a), rem.plan_rule(b)]
-    got = rem._within_limit("eu-west-1", "sg-db", rs, [a, b], groups, 8)
-    assert got[0] is rs[0] and {n["proto"] for n in got[0]["new"]} == {"6", "1"}, "a keeps its ports"
-    assert {n["proto"] for n in got[1]["new"]} == {"-1"} and "12 rules, more than 8" in got[1]["note"]
-    assert len(rem.after({"region": "eu-west-1", "id": "sg-db", "rules": got}, groups)) == 8
+    got = rem._within_limit("eu-west-1", "sg-db", rs, [a, b], groups, 7)
+    assert got[0] is rs[0] and {n["proto"] for n in got[0]["new"]} == {"6"}, "a keeps its ports"
+    assert {n["proto"] for n in got[1]["new"]} == {"-1"} and "8 rules, more than 7" in got[1]["note"]
+    assert len(rem.after({"region": "eu-west-1", "id": "sg-db", "rules": got}, groups)) == 6
 
 
 def test_the_rule_whose_ports_cost_most_goes_first_and_as_many_go_as_it_takes():
-    """With ICMP from each source, a's two ports from two sources are 6 rules (2 by source only), b's three are
-    8 (2): 14 in all. At 8, b alone goes, not a first; at 4 both go, one at a time."""
+    """a's two ports from two sources are 4 rules (2 by source only), b's three are 6 (2): 10 in all. At 8, b
+    alone goes, not a first (a alone would fit too); at 4 both go, one at a time."""
     a = {**ALL_TRAFFIC, "ports_used": [("6", 1433), ("6", 5432)]}
     b = {**ALL_TRAFFIC, "source": "172.16.0.0/12", "allowed": 2**20, "suggest": ["172.16.2.0/24", "172.16.3.0/24"],
          "ports_used": [("6", 22), ("6", 443), ("6", 8443)]}
@@ -571,9 +577,9 @@ def test_the_rule_whose_ports_cost_most_goes_first_and_as_many_go_as_it_takes():
     assert [{n["proto"] for n in r["new"]} for r in four] == [{"-1"}, {"-1"}]
     c = {**a, "source": "192.168.0.0/16", "allowed": 2**16, "suggest": ["192.168.2.0/24", "192.168.3.0/24"]}
     groups["eu-west-1"]["sg-db"]["in"][("in", "-1", -1, -1, "192.168.0.0/16")] = ""
-    rs.append(rem.plan_rule(c))  # 20 rules; at 10, b then a go, and c, which need not, keeps its ports
-    ten = rem._within_limit("eu-west-1", "sg-db", rs, [a, b, c], groups, 10)
-    assert [{n["proto"] for n in r["new"]} for r in ten] == [{"-1"}, {"-1"}, {"6", "1"}]
+    rs.append(rem.plan_rule(c))  # 14 rules; at 8, b then a go, and c, which need not, keeps its ports
+    eight = rem._within_limit("eu-west-1", "sg-db", rs, [a, b, c], groups, 8)
+    assert [{n["proto"] for n in r["new"]} for r in eight] == [{"-1"}, {"-1"}, {"6"}]
 
 
 def test_rules_writing_the_same_ports_go_back_to_source_only_together():

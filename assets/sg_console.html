@@ -3392,7 +3392,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     if (r.action === "remove") out.push(`Nothing used this rule in ${span}, so it goes.`);
     else if (r.action === "tighten") out.push(`${seen} in ${span}; the rule is narrowed to ${r.new.length && new Set(r.new.map((x) => x.source)).size} range${new Set(r.new.map((x) => x.source)).size === 1 ? "" : "s"} covering them (${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"} instead of ${fmtN(r.addresses)}).`);
     else if (r.action === "ports") {
-      const icmp = r.new.filter((x) => (x.proto === "1" || x.proto === "58") && x.from === -1);  // kept, not seen
+      const icmp = r.new.filter((x) => x.proto === "1" || x.proto === "58");  // kept, not seen (NARROWED_ICMP)
       out.push(`${seen}, but only on ${r.new.filter((x) => !icmp.includes(x)).map((x) => portTxt(x.proto, x.from, x.to)).join(", ")} of ${r.ports}: the unused ports go${icmp.length ? ", and ICMP is kept" : ""}.`);
     }
     else if (r.action === "keep") out.push(`Used, and nothing narrower would still let in what was seen (${seen}).`);

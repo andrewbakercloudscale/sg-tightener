@@ -37,15 +37,19 @@ class RemediateError(Exception):
 def port_ranges(rule: dict, used: list) -> list | None:
     """The [protocol, from, to] a rule needs, from the (protocol, port) seen through it: None to leave its protocol
     and ports as they are. The same as plan's (sg_tightener.narrow_ports): a TCP or UDP rule narrowed inside its
-    range, an all-traffic rule to the TCP and UDP ports seen plus all ICMP when nothing else was seen through it
-    (ICMP or any other protocol keeps it all traffic), a port from EPHEMERAL up (where sg_review folds them)
-    kept as EPHEMERAL to the top of the rule, and None for one port already, nothing seen, too many gaps to be
-    worth it, or a list sg_review cut short."""
+    range, an all-traffic rule to the TCP and UDP ports seen (no ICMP: NARROWED_ICMP) when nothing else was seen
+    through it (ICMP or any other protocol keeps it all traffic), a port from EPHEMERAL up kept as EPHEMERAL to the
+    top of the rule, and None for one port already, nothing seen, too many gaps to be worth it, or a list sg_review
+    cut short."""
     if len(used) >= sg_review.PORTS_USED_KEPT:
         return None  # sg_review keeps no more than this many: ports past its cut would lose their access
     got = sg_tightener.narrow_ports(rule["proto"], rule["from"], rule["to"], used)
-    v6 = ":" in str(rule.get("source", ""))  # IPv6 sources need ICMPv6 (path MTU discovery), not ICMP
-    return [["58" if v6 and p == "1" else p, a, b] for p, a, b in got] if got else None
+    if not got:
+        return None
+    if ":" not in str(rule.get("source", "")):
+        return [[p, a, b] for p, a, b in got]
+    # an IPv6 source needs ICMPv6: Packet Too Big (type 2) is fragmentation needed's (ICMP type 3 code 4) counterpart
+    return [["58", *((2, 0) if (a, b) == (3, 4) else (a, b))] if p == "1" else [p, a, b] for p, a, b in got]
 
 
 def _cidr_size(cidr: str) -> int:
@@ -95,7 +99,7 @@ def plan_rule(r: dict, ports: bool = True) -> dict:
         new = None
     allowed = int(r.get("allowed") or 0)
     new_addr = 0 if new == [] else int(r.get("suggest_size") or allowed) if action == "tighten" else allowed
-    new_ports = 0 if new == [] else sum(b - a + 1 for _p, a, b in ranges) if ranges else span
+    new_ports = 0 if new == [] else sum(b - a + 1 for p, a, b in ranges if p in ("6", "17")) if ranges else span  # ICMP: no ports
     internal = _internal(r["source"], allowed)
     if new is None:
         new_internal = internal
