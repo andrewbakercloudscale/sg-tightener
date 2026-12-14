@@ -416,3 +416,20 @@ def test_one_person_in_another_role_or_account_cannot_approve_their_own_request(
     with store:
         store.decide(rid, same[0].replace("Alice", "bob"), True)
     assert store._request(rid)["status"] == "approved"
+
+
+def test_a_plan_that_revokes_and_authorises_one_rule_proposes_no_change_to_it(store):
+    """plan without a floor can give a rule back as its own replacement: revoked and authorised. propose drops an
+    add of a rule still wanted, so the request kept the removal alone and, applied, took the rule away (#93)."""
+    https = {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443}
+    plan = {"schema": "sg-tightener.plan/v1", "groups": [{
+        "group_id": "sg-1", "revoke": [{**https, "IpRanges": [{"CidrIp": "10.0.0.0/16"}]}],
+        "authorise": [{**https, "IpRanges": [{"CidrIp": "10.0.0.0/16", "Description": "sg-tightener evidence-based"},
+                                             {"CidrIp": "10.9.0.0/24", "Description": "sg-tightener evidence-based"}]}]}]}
+    changes = sg_db.plan_changes(plan, ACCT)
+    assert [(op, r) for _g, op, r, _d in changes] == [("add", (IN, "tcp", 443, 443, "10.9.0.0/24"))]
+    with store:
+        rid = store.propose(ACCT, REGION, "alice", "from a plan", "", changes)
+    (req,) = store.requests(rid=rid)
+    assert [(c["op"], c["rule"]["source"]) for c in req["changes"]] == [("add", "10.9.0.0/24")]
+    assert HTTPS_VPC in store.rules(ACCT, REGION, "sg-1", "desired")

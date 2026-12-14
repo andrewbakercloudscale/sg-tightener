@@ -1025,15 +1025,17 @@ def _split(changes) -> dict:
 
 
 def plan_changes(plan: dict, account: str) -> list[tuple[str, str, Rule, str]]:
-    """An sg_tightener or sg_compact plan as change-request changes: its revokes, then its authorisations."""
+    """An sg_tightener or sg_compact plan as change-request changes: its revokes, then its authorisations. A rule
+    a group's plan both revokes and authorises (its replacement is the rule itself) is left out: together they
+    change nothing, and propose, which drops an add of a rule still wanted, would keep the removal alone."""
     if plan.get("schema") != "sg-tightener.plan/v1":
         raise Refused(f"not an sg-tightener plan (schema {plan.get('schema')!r})")
     out = []
     for g in plan.get("groups") or []:
-        for r, d in rules_from_permissions(g.get("revoke") or [], IN, account).items():
-            out.append((g["group_id"], "remove", r, d))
-        for r, d in rules_from_permissions(g.get("authorise") or [], IN, account).items():
-            out.append((g["group_id"], "add", r, d))
+        removes = rules_from_permissions(g.get("revoke") or [], IN, account)
+        adds = rules_from_permissions(g.get("authorise") or [], IN, account)
+        out += [(g["group_id"], "remove", r, d) for r, d in removes.items() if r not in adds]
+        out += [(g["group_id"], "add", r, d) for r, d in adds.items() if r not in removes]
     return out
 
 
