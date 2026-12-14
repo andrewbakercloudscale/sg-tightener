@@ -1534,6 +1534,11 @@ def flow_matches_rule(flow: dict, protocol, from_port, to_port) -> bool:
 
 
 MAX_PORT_RANGES = 8  # more ranges than this after narrowing a rule's ports: too many gaps, its ports are left
+# ICMP an all-traffic rule narrowed to its TCP and UDP ports gets, when no ICMP was seen through it: none. Path MTU
+# discovery's "fragmentation needed" rarely reaches a TCP service (Transit Gateway clamps MSS), and an all-traffic
+# rule would have admitted and logged any ICMP. Set it to (("1", 3, 4),) to keep type 3 code 4 (ICMPv6 Packet Too
+# Big for an IPv6 source in Remediate); (("1", -1, -1),) keeps all ICMP as before.
+NARROWED_ICMP: tuple = ()
 
 
 def narrow_ports(protocol, from_port, to_port, seen: Iterable) -> list[tuple[str, int, int]] | None:
@@ -1541,14 +1546,17 @@ def narrow_ports(protocol, from_port, to_port, seen: Iterable) -> list[tuple[str
     leave its protocol and ports as they are. Both planners use it: ``build_plan`` and the console's Remediate.
 
     TCP and UDP ports are merged into ranges, and the protocol comes back as its IANA number ("6", "17"). A
-    protocol seen on a port from EPHEMERAL up keeps EPHEMERAL to the top of the rule as one range: mostly
-    replies, which a stateful group admits anyway, but a flow log cannot tell them from a service listening
-    there (Windows dynamic RPC), so that service keeps working. A TCP or UDP rule keeps its protocol and is
-    narrowed inside its own range. An all-traffic rule ("-1") becomes ranges for each protocol seen, plus all
-    ICMP ("1", -1, -1: ping, traceroute and Path MTU discovery), but only when everything seen through it is
-    TCP or UDP with a port: ICMP or any other protocol, or a record with no protocol or port, leaves it all
-    traffic (narrowed by source only). None too for any other protocol, a rule of one port, no port seen
-    below EPHEMERAL, more than MAX_PORT_RANGES ranges, or no saving.
+    protocol seen on a port from EPHEMERAL up keeps EPHEMERAL to the top of the rule as one range: a service
+    may listen there (Windows dynamic RPC). Replies land there too, and a stateful group admits them without
+    a rule, but the port alone cannot tell them apart: a client's own port is as high as the one a reply
+    lands on, and the server-side ranges that would mark a reply (Windows dynamic RPC, 49152-65535) are the
+    same as a Windows client's, and a record from a peer the host called may still open a new connection
+    (an ALB to ECS dynamic host ports, active FTP). So every high port seen is kept. A TCP or UDP rule keeps
+    its protocol and is narrowed inside its own range. An all-traffic rule ("-1") becomes ranges for each protocol seen, plus
+    NARROWED_ICMP (none by default), but only when everything seen through it is TCP or UDP with a port:
+    ICMP or any other protocol, or a record with no protocol or port, leaves it all traffic (narrowed by
+    source only). None too for any other protocol, a rule of one port, no port seen below EPHEMERAL, more
+    than MAX_PORT_RANGES ranges, or no saving.
     """
     proto = _PROTOCOL_NUMBERS.get(str(protocol).lower(), str(protocol).lower())
     if proto == "-1":
@@ -1583,7 +1591,10 @@ def narrow_ports(protocol, from_port, to_port, seen: Iterable) -> list[tuple[str
         return None
     if proto != "-1" and sum(b - a + 1 for _p, a, b in out) >= hi - lo + 1:
         return None  # every port of the rule: nothing to take away
-    return out + [("1", -1, -1)] if proto == "-1" else out
+    return out + list(NARROWED_ICMP) if proto == "-1" else out
+
+
+_narrow_ports = narrow_ports  # build_plan's narrow_ports argument hides the function
 
 
 class InterfaceIndex:
@@ -1964,6 +1975,7 @@ def build_plan(
     skip: dict[str, str] | None = None,
     own_v6: Iterable[str] = (),
     v6_prefix_threshold: int = DEFAULT_V6_PREFIX_THRESHOLD,
+    narrow_ports: bool = True,
     min_prefix: int = DEFAULT_MIN_PREFIX,
     scanners: Iterable[str] = (),
 ) -> dict:
@@ -2024,7 +2036,7 @@ def build_plan(
     Ports are narrowed as well as sources (narrow_ports, which the console's
     Remediate uses too): an IPv4 TCP or UDP rule's replacements get only the
     ports seen through it, and an all-traffic rule's get the TCP and UDP
-    ports seen, one rule per protocol and range, plus all ICMP; a port seen
+    ports seen, one rule per protocol and range (and NARROWED_ICMP, none by default); a port seen
     from EPHEMERAL up keeps EPHEMERAL to the top as one range. An all-traffic rule through which ICMP or any other protocol was
     seen, or a record with no protocol or port (an approved/v1 file, an
     address added by hand), stays all traffic, narrowed by source only, as
@@ -2038,6 +2050,10 @@ def build_plan(
     IPv6 rules are planned the same way when they are wider than a /64 and
     unique local or inside ``own_v6`` (the account's VPC IPv6 ranges; see
     rule_is_eligible6). Their sources are kept by /64 (V6_SUBNET).
+
+    ``narrow_ports`` False narrows sources only: each replacement keeps its
+    rule's protocol and ports, as plan did before it narrowed ports (#96;
+    plan --no-narrow-ports).
     """
     if type(min_prefix) is not int or not 1 <= min_prefix <= 32:
         raise ValueError(f"min_prefix must be a whole IPv4 prefix length, 1 to 32, not {min_prefix!r}")
@@ -2118,11 +2134,11 @@ def build_plan(
                 inside = sorted({a for a in (pick(f["src"]) for f in matching)
                                  if a is not None and a in net})
                 units.append((key, net, [str(a) for a in inside]))
-                if net.version == 4:  # the ports seen through this rule; an approved scanner's probes are no client's
+                if net.version == 4 and narrow_ports:  # the ports seen through it; an approved scanner's are no client's
                     seen = [(f.get("protocol"), f.get("dstport")) for f in matching
                             if _private(f["src"]) is not None and _private(f["src"]) in net
                             and not any(_private(f["src"]) in n for n in scanner_nets)]
-                    narrowed = narrow_ports(*key, seen) if seen else None
+                    narrowed = _narrow_ports(*key, seen) if seen else None
                     if narrowed:
                         ports_wanted[(key, net)] = [({"6": "tcp", "17": "udp", "1": "icmp"}[p], a, b) for p, a, b in narrowed]
                 counted += [f for f in tied if pick(f["src"]) is not None and pick(f["src"]) in net
@@ -2758,6 +2774,8 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="an approved scanner's IPv4 range (repeat for more): a group reached only by scanners and "
                          "replies to its own connections is held back, not narrowed to them")
     pl.add_argument("--out", default="plan.json")
+    pl.add_argument("--no-narrow-ports", dest="narrow_ports", action="store_false",
+                    help="narrow sources only: each replacement keeps its rule's protocol and ports")
     pl.add_argument("--no-coverage-check", dest="coverage_check", action="store_false",
                     help="plan even when approved.json does not record its flow logs' coverage")
 
@@ -2819,6 +2837,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             coverage_check=args.coverage_check,
             min_prefix=args.min_prefix,
             scanners=args.scanner,
+            narrow_ports=args.narrow_ports,
         )
         _write_json(args.out, plan, caller_arn())
         LOG.info(

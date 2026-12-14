@@ -192,6 +192,7 @@ Build replacement rules. Reads AWS, writes nothing to it.
 | `--scanner` | none | An approved scanner's private IPv4 range, such as `10.20.30.0/24`; repeat for more. A range outside the private blocks (`0.0.0.0/0`, a public range) is refused: only private sources count as evidence. A group whose only evidence is these scanners and replies to its own connections is held back (`skipped_groups`) rather than narrowed to them. Replies are held back with or without it |
 | `--out` | `plan.json` | Output file |
 | `--no-coverage-check` | off | Plan even when `approved.json` does not record which VPCs, subnets or interfaces its flow logs cover. Without it `plan` refuses, because groups no flow log saw would have their rules revoked with no evidence. The plan records `coverage_checked: false` |
+| `--no-narrow-ports` | off | Narrow sources only: each replacement keeps the protocol and ports of the rule it replaces, as `plan` did before it narrowed ports |
 
 Coverage is unknown when `analyse` could not describe the flow logs (no `ec2:DescribeFlowLogs`), found none
 delivering to the destination (for example, logs delivered from another account), or wrote the file before 2.1.0.
