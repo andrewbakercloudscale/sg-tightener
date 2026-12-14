@@ -1540,11 +1540,13 @@ def narrow_ports(protocol, from_port, to_port, seen: Iterable) -> list[tuple[str
     """The (protocol, from, to) a rule needs, from the (protocol, destination port) seen through it, or None to
     leave its protocol and ports as they are. Both planners use it: ``build_plan`` and the console's Remediate.
 
-    TCP and UDP ports are merged into ranges, and the protocol comes back as its IANA number ("6", "17"). Ports
-    from EPHEMERAL up are left out: replies to connections the host opened, which a stateful security group
-    admits whatever its rules say. A TCP or UDP rule keeps its protocol and is narrowed inside its own range.
-    An all-traffic rule ("-1") becomes ranges for each protocol seen, but only when everything seen through it
-    is TCP or UDP with a port: ICMP or any other protocol, or a record with no protocol or port, leaves it all
+    TCP and UDP ports are merged into ranges, and the protocol comes back as its IANA number ("6", "17"). A
+    protocol seen on a port from EPHEMERAL up keeps EPHEMERAL to the top of the rule as one range: mostly
+    replies, which a stateful group admits anyway, but a flow log cannot tell them from a service listening
+    there (Windows dynamic RPC), so that service keeps working. A TCP or UDP rule keeps its protocol and is
+    narrowed inside its own range. An all-traffic rule ("-1") becomes ranges for each protocol seen, plus all
+    ICMP ("1", -1, -1: ping, traceroute and Path MTU discovery), but only when everything seen through it is
+    TCP or UDP with a port: ICMP or any other protocol, or a record with no protocol or port, leaves it all
     traffic (narrowed by source only). None too for any other protocol, a rule of one port, no port seen
     below EPHEMERAL, more than MAX_PORT_RANGES ranges, or no saving.
     """
@@ -1556,6 +1558,7 @@ def narrow_ports(protocol, from_port, to_port, seen: Iterable) -> list[tuple[str
     else:
         return None
     ports: dict[str, set] = {}
+    high: set = set()  # protocols seen from EPHEMERAL up
     for p, port in seen:
         p = None if p is None else _PROTOCOL_NUMBERS.get(str(p).lower(), str(p).lower())
         if proto != "-1" and p is not None and p != proto:
@@ -1564,18 +1567,23 @@ def narrow_ports(protocol, from_port, to_port, seen: Iterable) -> list[tuple[str
             return None  # ICMP or another protocol through an all-traffic rule, or nothing recorded to narrow to
         if lo <= int(port) <= hi and int(port) < EPHEMERAL:
             ports.setdefault(p, set()).add(int(port))
+        elif EPHEMERAL <= int(port) <= hi:
+            high.add(p)
+    if not ports:
+        return None  # nothing below EPHEMERAL: replies alone say nothing about what the rule is for
     out: list[tuple[str, int, int]] = []
-    for p in sorted(ports, key=int):
-        for port in sorted(ports[p]):
-            if out and out[-1][0] == p and port == out[-1][2] + 1:
-                out[-1] = (p, out[-1][1], port)
+    for p in sorted(set(ports) | high, key=int):
+        spans = [(port, port) for port in sorted(ports.get(p, ()))] + ([(EPHEMERAL, hi)] if p in high else [])
+        for a, b in spans:
+            if out and out[-1][0] == p and a == out[-1][2] + 1:
+                out[-1] = (p, out[-1][1], b)
             else:
-                out.append((p, port, port))
-    if not out or len(out) > MAX_PORT_RANGES:
+                out.append((p, a, b))
+    if len(out) > MAX_PORT_RANGES:
         return None
     if proto != "-1" and sum(b - a + 1 for _p, a, b in out) >= hi - lo + 1:
         return None  # every port of the rule: nothing to take away
-    return out
+    return out + [("1", -1, -1)] if proto == "-1" else out
 
 
 class InterfaceIndex:
@@ -2016,8 +2024,8 @@ def build_plan(
     Ports are narrowed as well as sources (narrow_ports, which the console's
     Remediate uses too): an IPv4 TCP or UDP rule's replacements get only the
     ports seen through it, and an all-traffic rule's get the TCP and UDP
-    ports seen, one rule per protocol and range, replies (EPHEMERAL up) left
-    out. An all-traffic rule through which ICMP or any other protocol was
+    ports seen, one rule per protocol and range, plus all ICMP; a port seen
+    from EPHEMERAL up keeps EPHEMERAL to the top as one range. An all-traffic rule through which ICMP or any other protocol was
     seen, or a record with no protocol or port (an approved/v1 file, an
     address added by hand), stays all traffic, narrowed by source only, as
     does a rule with more than MAX_PORT_RANGES ranges of ports seen. Every
@@ -2116,7 +2124,7 @@ def build_plan(
                             and not any(_private(f["src"]) in n for n in scanner_nets)]
                     narrowed = narrow_ports(*key, seen) if seen else None
                     if narrowed:
-                        ports_wanted[(key, net)] = [({"6": "tcp", "17": "udp"}[p], a, b) for p, a, b in narrowed]
+                        ports_wanted[(key, net)] = [({"6": "tcp", "17": "udp", "1": "icmp"}[p], a, b) for p, a, b in narrowed]
                 counted += [f for f in tied if pick(f["src"]) is not None and pick(f["src"]) in net
                             and flow_matches_rule(f, *key)]
         if counted and all(_reply_or_scanner(f) for f in counted):

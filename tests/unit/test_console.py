@@ -511,8 +511,12 @@ def test_proposing_the_plan_removes_each_old_rule_and_adds_its_new_ones(tmp_path
 def test_a_port_range_narrows_to_the_ports_seen():
     assert sg_console._port_ranges({"proto": "6", "from": 8000, "to": 8100}, [("6", 8080), ("6", 8081), ("6", 8443), ("17", 8090)]) == [["6", 8080, 8081]]
     assert sg_console._port_ranges({"proto": "6", "from": 0, "to": 65535}, [("6", 443), ("6", 30000)]) == [["6", 443, 443], ["6", 30000, 30000]]
-    # replies, folded into EPHEMERAL, need no inbound rule (groups are stateful): only the real port is kept
-    assert sg_console._port_ranges({"proto": "6", "from": 0, "to": 65535}, [("6", 443), ("6", 32768)]) == [["6", 443, 443]]
+    # a port from EPHEMERAL up (where replies fold) may be a service listening there: the whole high range is kept
+    assert sg_console._port_ranges({"proto": "6", "from": 0, "to": 65535}, [("6", 443), ("6", 32768)]) == [["6", 443, 443], ["6", 32768, 65535]]
+    assert sg_console._port_ranges({"proto": "6", "from": 0, "to": 40000}, [("6", 443), ("6", 32768)]) == [["6", 443, 443], ["6", 32768, 40000]]
+    gaps = [("6", p) for p in range(1001, 1016, 2)]  # 8 ranges; the high range is a ninth, more than MAX_PORT_RANGES
+    assert len(sg_console._port_ranges({"proto": "6", "from": 0, "to": 65535}, gaps)) == 8
+    assert sg_console._port_ranges({"proto": "6", "from": 0, "to": 65535}, gaps + [("6", 32768)]) is None
     assert sg_console._port_ranges({"proto": "6", "from": 443, "to": 443}, [("6", 443)]) is None
     assert sg_console._port_ranges({"proto": "6", "from": 1, "to": 100}, []) is None
     # sg_review keeps PORTS_USED_KEPT pairs: a list that long may have lost ports past its cut, so it is not narrowed

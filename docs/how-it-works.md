@@ -90,33 +90,33 @@ It also records a SHA-256 hash of every group's current rules
 
 A TCP or UDP rule's replacements get only the ports seen through it, merged
 into ranges, inside the rule's own range. An all-traffic rule (protocol `-1`)
-becomes one rule per protocol and range for the TCP and UDP ports seen. For
-example, an all-traffic rule from `10.0.0.0/8` that only ever carried TCP
-1433 and 1434 from `10.1.2.0/24` is replaced by TCP 1433-1434 from
-`10.1.2.0/24`, where before it became all traffic from `10.1.2.0/24`.
+becomes one rule per protocol and range for the TCP and UDP ports seen, plus
+all ICMP. For example, an all-traffic rule from `10.0.0.0/8` that only ever
+carried TCP 1433 and 1434 from `10.1.2.0/24` is replaced by TCP 1433-1434 and
+all ICMP from `10.1.2.0/24`, where before it became all traffic from
+`10.1.2.0/24`.
 
-* Replies (ports from 32768 up) are left out: a stateful security group admits
-  them whatever its rules say. A flow log cannot tell a reply from a client of
-  a service that really listens there, so such a port is cut too whenever a
-  lower port was seen through the rule (Windows dynamic RPC, 49152 up, is the
-  common case: its endpoint mapper on 135 is kept, the dynamic ports are not).
-  `sg_viz.py overlay` marks those connections as ones the plan would stop.
-  Only high ports seen leaves the rule's ports as they are.
+* A port from 32768 up keeps the whole range from 32768 to the top of the
+  rule, for that protocol, as one range. Most such ports are replies, which a
+  stateful security group admits whatever its rules say, but a flow log cannot
+  tell a reply from a client of a service that really listens there (Windows
+  dynamic RPC, 49152 up), so the range is kept rather than cut. Only high
+  ports seen leaves the rule's ports as they are.
 * An all-traffic rule stays all traffic, narrowed by source only, when ICMP or
   any other protocol was seen through it, or when a record has no protocol or
   port (an `approved/v1` file, or an address added to `ips` by hand).
-* A rule keeps its ports when the ports seen need more than 8 ranges, or
-  would cover the whole rule.
+* A rule keeps its ports when the ports seen need more than 8 ranges (the
+  high range counts as one), or would cover the whole rule.
 * Every replacement of a rule gets every port seen through that rule, from any
   of its sources, except the probes of approved scanners (`plan --scanner`):
   a scanner keeps its source, on the clients' ports. When that comes to more
   rules than the group's budget, and narrowing by source only would need
   fewer, the whole group is narrowed by source only and the plan says why
   under `ports_kept`.
-* An all-traffic rule cut to TCP and UDP no longer admits ICMP. Path MTU
-  discovery needs ICMP "fragmentation needed" to reach the host; if none was
-  seen in the window, it is cut with the rest. Add an ICMP rule if the
-  host's paths need it.
+* An all-traffic rule cut to TCP and UDP keeps all ICMP from the same
+  sources, so ping, traceroute and Path MTU discovery ("fragmentation
+  needed") keep working whether or not ICMP was seen in the window. A TCP or
+  UDP rule gets no ICMP: it never admitted any.
 * IPv6 replacements keep their protocol and ports.
 
 The console's **Remediate**, and `sg_db.py asset-plan` (which uses `plan`),

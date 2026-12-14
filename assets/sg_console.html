@@ -2872,11 +2872,11 @@ section.nodata .card:not(.empty-state) { display: none; }
     $("pGroup").innerHTML = groupsCache.map((g) => `<option value="${esc(g.id)}">${esc(g.name)} (${esc(g.id)})</option>`).join("");
     drawGroups();
   }
-  const PN = {"6": "tcp", "17": "udp", "1": "icmp", "-1": "all"};
+  const PN = {"6": "tcp", "17": "udp", "1": "icmp", "58": "icmpv6", "-1": "all"};
   const openGroups = new Set();
   let planCache = {read: false, rules: [], groups: {}};
   const fmtN = (n) => n >= 1e15 ? n.toExponential(1) : n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Number(n).toLocaleString(LOC);
-  const portTxt = (proto, from, to) => proto === "-1" || proto === "all" ? "all traffic" : `${PN[proto] || proto} ${from === to ? from : from === 0 && to === 65535 ? "all ports" : `${from}-${to}`}`;
+  const portTxt = (proto, from, to) => proto === "-1" || proto === "all" ? "all traffic" : from === -1 ? `all ${PN[proto] || proto}` : `${PN[proto] || proto} ${from === to ? from : from === 0 && to === 65535 ? "all ports" : `${from}-${to}`}`;
   const planFor = (gid) => planCache.rules.filter((r) => r.group === gid);
   const planKey = (gid, r) => `${gid}|${r.from}|${r.to}|${r.source}`;
   const ACT = {tighten: ["Narrow the sources", "var(--accent)"], ports: ["Narrow the ports", "var(--accent)"], remove: ["Remove: nothing used it", "var(--bad)"],
@@ -3391,7 +3391,10 @@ section.nodata .card:not(.empty-state) { display: none; }
     const out = [];
     if (r.action === "remove") out.push(`Nothing used this rule in ${span}, so it goes.`);
     else if (r.action === "tighten") out.push(`${seen} in ${span}; the rule is narrowed to ${r.new.length && new Set(r.new.map((x) => x.source)).size} range${new Set(r.new.map((x) => x.source)).size === 1 ? "" : "s"} covering them (${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"} instead of ${fmtN(r.addresses)}).`);
-    else if (r.action === "ports") out.push(`${seen}, but only on ${r.new.map((x) => portTxt(x.proto, x.from, x.to)).join(", ")} of ${r.ports}: the unused ports go.`);
+    else if (r.action === "ports") {
+      const icmp = r.new.filter((x) => (x.proto === "1" || x.proto === "58") && x.from === -1);  // kept, not seen
+      out.push(`${seen}, but only on ${r.new.filter((x) => !icmp.includes(x)).map((x) => portTxt(x.proto, x.from, x.to)).join(", ")} of ${r.ports}: the unused ports go${icmp.length ? ", and ICMP is kept" : ""}.`);
+    }
     else if (r.action === "keep") out.push(`Used, and nothing narrower would still let in what was seen (${seen}).`);
     if (r.addresses - (r.internal || 0) > 0 && r.action !== "keep" && r.action !== "open" && r.action !== "wait")
       out.push(`It let in ${fmtN(r.addresses - (r.internal || 0))} internet address${r.addresses - (r.internal || 0) === 1 ? "" : "es"}; after: ${fmtN(r.new_addresses - (r.new_internal || 0))}.`);

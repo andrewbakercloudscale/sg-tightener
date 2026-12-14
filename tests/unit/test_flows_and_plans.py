@@ -1688,13 +1688,15 @@ class TestPortsNarrowed:
 
     def test_an_all_traffic_rule_used_only_on_tcp_gets_those_ports(self):
         plan = self._plan(self.ALL, [_flow("10.1.2.3", "10.2.0.10", 1433), _flow("10.1.2.3", "10.2.0.10", 5432)])
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 5432, 5432, "10.1.2.3/32")}
+        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 5432, 5432, "10.1.2.3/32"),
+                                          ("icmp", -1, -1, "10.1.2.3/32")}, "and all ICMP: ping, Path MTU discovery"
         assert plan["groups"][0]["revoke"] == [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]
         assert "ports_kept" not in plan["groups"][0]
 
     def test_an_all_traffic_rule_used_on_tcp_and_udp_gets_a_rule_per_protocol(self):
         plan = self._plan(self.ALL, [_flow("10.1.2.3", "10.2.0.10", 53), _flow("10.1.2.3", "10.2.0.10", 53, "17")])
-        assert self._authorised(plan) == {("tcp", 53, 53, "10.1.2.3/32"), ("udp", 53, 53, "10.1.2.3/32")}
+        assert self._authorised(plan) == {("tcp", 53, 53, "10.1.2.3/32"), ("udp", 53, 53, "10.1.2.3/32"),
+                                          ("icmp", -1, -1, "10.1.2.3/32")}
 
     def test_an_all_traffic_rule_that_carried_icmp_stays_all_traffic_narrowed_by_source(self):
         plan = self._plan(self.ALL, [_flow("10.1.2.3", "10.2.0.10", 1433), _flow("10.1.2.3", "10.2.0.10", 0, "1")])
@@ -1702,11 +1704,19 @@ class TestPortsNarrowed:
         hand = self._plan(self.ALL, [_flow("10.1.2.3", "10.2.0.10", 1433)], ips=["10.1.2.3", "10.1.2.9"])
         assert {k[0] for k in self._authorised(hand)} == {"-1"}, "an address added by hand: no port known, nothing cut"
 
-    def test_replies_through_an_all_traffic_rule_are_not_made_ports(self):
-        """10.1.2.9 is a server the host called: its replies land on a port from EPHEMERAL up. Its source is
-        kept, as before, but the port is not: a stateful group admits replies whatever its rules say."""
+    def test_a_port_seen_from_ephemeral_up_keeps_the_whole_high_range(self):
+        """10.1.2.9 sent to port 50000: a reply to the host, or a service listening there (Windows dynamic RPC),
+        which a flow log cannot tell apart. Every replacement keeps TCP from EPHEMERAL up, one range, so either
+        still works; the low ports not seen are cut."""
         plan = self._plan(self.ALL, [_flow("10.1.2.3", "10.2.0.10", 1433), _flow("10.1.2.9", "10.2.0.10", 50000)])
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 1433, 1433, "10.1.2.9/32")}
+        assert self._authorised(plan) == {(p, a, b, s) for s in ("10.1.2.3/32", "10.1.2.9/32") for p, a, b in (
+            ("tcp", 1433, 1433), ("tcp", 32768, 65535), ("icmp", -1, -1))}
+        tcp = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), [_flow("10.1.2.3", "10.2.0.10", 1433),
+                                                                  _flow("10.1.2.3", "10.2.0.10", 50000)])
+        assert self._authorised(tcp) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 32768, 65535, "10.1.2.3/32")}, \
+            "a TCP rule gets no ICMP"
+        only = self._plan(self.ALL, [_flow("10.1.2.9", "10.2.0.10", 50000)])
+        assert only["groups"] == [] and only["skipped_groups"], "high ports alone: no client seen, the group is held back"
 
     def test_a_tcp_port_range_is_narrowed_inside_itself(self):
         plan = self._plan(_rule(1000, "10.0.0.0/8", to_port=2000), [_flow("10.1.2.3", "10.2.0.10", 1433),
@@ -1717,17 +1727,18 @@ class TestPortsNarrowed:
 
     def test_ports_that_would_take_the_group_past_its_budget_are_left_as_they_are(self):
         flows = [_flow(s, "10.2.0.10", p) for s in ("10.1.2.3", "10.200.0.9") for p in (1433, 5432)]
-        fits = self._plan(self.ALL, flows, max_rules=4)
-        assert len(self._authorised(fits)) == 4 and "ports_kept" not in fits["groups"][0]
+        fits = self._plan(self.ALL, flows, max_rules=6)  # 2 sources x (2 ports + ICMP)
+        assert len(self._authorised(fits)) == 6 and "ports_kept" not in fits["groups"][0]
         (g,) = self._plan(self.ALL, flows, max_rules=2)["groups"]
         assert {(p["IpProtocol"], r["CidrIp"]) for p in g["authorise"] for r in p["IpRanges"]} == {
             ("-1", "10.1.2.3/32"), ("-1", "10.200.0.9/32")}
-        assert g["ports_kept"] == "narrowing ports too needs 4 rules, more than the group's budget of 2: narrowed by source only"
+        assert g["ports_kept"] == "narrowing ports too needs 6 rules, more than the group's budget of 2: narrowed by source only"
 
     def test_an_ipv6_rule_keeps_its_protocol(self):
         perm = {**self.ALL, "Ipv6Ranges": [{"CidrIpv6": "fd00::/8"}]}
         plan = self._plan(perm, [_flow("10.1.2.3", "10.2.0.10", 1433), _flow("fd00:1::5", "10.2.0.10", 1433)])
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("-1", None, None, "fd00:1::/64")}
+        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("icmp", -1, -1, "10.1.2.3/32"),
+                                          ("-1", None, None, "fd00:1::/64")}
 
     def test_a_replacement_a_kept_rule_already_holds_on_its_new_port_is_not_authorised_again(self):
         """10.1.2.3/32 on TCP 1433 is a narrow rule plan leaves alone. Written again, the authorise would fail
@@ -1735,14 +1746,15 @@ class TestPortsNarrowed:
         sg = _group("sg-db", self.ALL, _rule(1433, "10.1.2.3/32"))
         plan = build_plan([sg], ["10.1.2.3", "10.1.2.9"], flows=[_flow("10.1.2.3", "10.2.0.10", 1433),
                           _flow("10.1.2.9", "10.2.0.10", 1433)], interfaces=self.ENIS, tolerance=0.0)
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.9/32")}
+        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.9/32"), ("icmp", -1, -1, "10.1.2.3/32"),
+                                          ("icmp", -1, -1, "10.1.2.9/32")}
 
     def test_with_a_floor_a_rule_whose_sources_fill_it_is_still_narrowed_by_port(self):
         """With --min-prefix 23 the source block is the rule's own /23: by source alone the rule would be its own
         replacement and stay. Its ports narrow, so it is replaced."""
         plan = self._plan({"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.1.2.0/23"}]},
                           [_flow("10.1.2.3", "10.2.0.10", 1433)], min_prefix=23)
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.0/23")}
+        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.0/23"), ("icmp", -1, -1, "10.1.2.0/23")}
         assert plan["groups"][0]["revoke"] == [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.1.2.0/23"}]}]
 
     @pytest.mark.parametrize("max_rules", [2, 3])
@@ -1761,25 +1773,26 @@ class TestPortsNarrowed:
         assert ("in", "-1", -1, -1, "10.0.0.0/8") in removed
 
     def test_a_rule_kept_as_another_rules_narrowed_ports_is_not_listed_as_removed(self):
-        """The scanner's probes are all 10.1.0.0/16 sent, so no client used TCP 1433 from it, but the all-traffic
+        """The scanner's probes are all 10.1.0.0/16 sent, so no client used TCP 1433 from it, but the TCP 0-65535
         rule's client did: its replacement is exactly that rule, which stays and is no rule removed."""
         flows = [_flow("10.1.0.5", "10.2.0.10", 22), _flow("10.1.255.5", "10.2.0.10", 22), _flow("10.2.0.5", "10.2.0.10", 1433)]
-        (g,) = build_plan([_group("sg-db", self.ALL, _rule(1433, "10.1.0.0/16"))], sorted({f["src"] for f in flows}),
+        wide = _rule(0, "10.0.0.0/8", to_port=65535)
+        (g,) = build_plan([_group("sg-db", wide, _rule(1433, "10.1.0.0/16"))], sorted({f["src"] for f in flows}),
                           flows=flows, interfaces=self.ENIS, tolerance=0.3, max_rules=2, scanners=["10.1.0.0/16"])["groups"]
-        assert g["revoke"] == [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]
+        assert g["revoke"] == [wide]
         assert g["removed_without_evidence"] == []
 
     def test_a_rule_that_stays_counts_against_the_budget_ports_are_fitted_to(self):
-        """Budget 2. The TCP 22 /23 is its own replacement under --min-prefix 23 and stays: one rule. With ports
-        the all-traffic rule needs two more, three in all; by source only one more, two. Left uncounted, the rule
-        that stays would let the ports through at three."""
+        """Budget 3. The TCP 22 /23 is its own replacement under --min-prefix 23 and stays: one rule. With ports
+        the all-traffic rule needs three more (two ports and ICMP), four in all; by source only one more, two.
+        Left uncounted, the rule that stays would let the ports through at three."""
         sg = _group("sg-db", {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "10.4.0.0/14"}]}, _rule(22, "10.1.2.0/23"))
         flows = [_flow("10.1.2.3", "10.2.0.10", 22), _flow("10.1.3.3", "10.2.0.10", 22),
                  _flow("10.5.0.1", "10.2.0.10", 1433), _flow("10.5.0.1", "10.2.0.10", 5432)]
         (g,) = build_plan([sg], sorted({f["src"] for f in flows}), flows=flows, interfaces=self.ENIS, tolerance=0.0,
-                          max_rules=2, min_prefix=23)["groups"]
+                          max_rules=3, min_prefix=23)["groups"]
         assert self._authorised({"groups": [g]}) == {("-1", None, None, "10.5.0.0/23")}
-        assert g["ports_kept"].startswith("narrowing ports too needs 3 rules, more than the group's budget of 2")
+        assert g["ports_kept"].startswith("narrowing ports too needs 4 rules, more than the group's budget of 3")
 
     def test_ports_are_narrowed_when_source_only_needs_no_fewer_rules(self):
         """Budget 1 (one untouched rule of 2), two TCP ranges each used on one port: by source only it is two
@@ -1795,11 +1808,13 @@ class TestPortsNarrowed:
         two = [self.ALL, {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "172.16.0.0/12"}]}]
         plan = build_plan([_group("sg-db", *two)], ["10.1.2.3", "172.16.5.5"], interfaces=self.ENIS, tolerance=0.0,
                           flows=[_flow("10.1.2.3", "10.2.0.10", 1433), _flow("172.16.5.5", "10.2.0.10", 22)])
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 22, 22, "172.16.5.5/32")}
+        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 22, 22, "172.16.5.5/32"),
+                                          ("icmp", -1, -1, "10.1.2.3/32"), ("icmp", -1, -1, "172.16.5.5/32")}
 
     def test_an_approved_scanners_probes_are_no_clients_ports(self):
         flows = [_flow("10.1.2.3", "10.2.0.10", 1433), _flow("10.9.9.9", "10.2.0.10", 22), _flow("10.9.9.9", "10.2.0.10", 3389)]
         plan = self._plan(self.ALL, flows, scanners=["10.9.9.0/24"])
-        assert self._authorised(plan) == {("tcp", 1433, 1433, "10.1.2.3/32"), ("tcp", 1433, 1433, "10.9.9.9/32")}
+        assert self._authorised(plan) == {(p, a, b, s) for s in ("10.1.2.3/32", "10.9.9.9/32")
+                                          for p, a, b in (("tcp", 1433, 1433), ("icmp", -1, -1))}
         unnamed = self._plan(self.ALL, flows)
         assert ("tcp", 3389, 3389, "10.1.2.3/32") in self._authorised(unnamed), "not named a scanner: its ports count"
