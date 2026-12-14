@@ -469,10 +469,13 @@ review `plan.json` by hand.
   `unattributed_destinations` and `sources_without_flows`. An `approved.json`
   from an older version (no `flows`) is planned this way throughout, with a
   warning. This errs towards keeping access; the replacement is still never
-  wider than the original rule. A flow to an interface that is here but
-  carries no security group (a transit gateway attachment, a NAT gateway, a
-  Gateway Load Balancer endpoint) is not kept anywhere: no group's rule
-  decided it (`gateway_hop_records_ignored`).
+  wider than the original rule. A flow to a gateway's interface that is here
+  and carries no security group (a transit gateway attachment, a NAT
+  gateway, a Gateway Load Balancer or its endpoint, by `InterfaceType`) is
+  not kept anywhere: no group's rule decided it
+  (`gateway_hop_records_ignored`). A flow to any other interface here with
+  no group (a Network Load Balancer without groups, say) is kept per rule
+  and listed under `unattributed_destinations`, as before.
 * **PrivateLink.** Interface endpoints (the consumer side) are planned like
   any other interface: their network interface carries the endpoint's group,
   and flow logs record each client reaching it. The provider side is not.

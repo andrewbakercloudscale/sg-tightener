@@ -392,7 +392,7 @@ class TestPerGroupPlan:
         live = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-new"}], interfaces=enis)
         assert live["logged_by_missing_interface"] == [] and "sg-old" not in {g["group_id"] for g in live["groups"] if g["authorise"]}
         bare = build_plan(sgs, ["10.1.1.1"], flows=[{**flow, "interface": "eni-bare"}],
-                          interfaces=[_x_eni("eni-bare", "vpc-a", "10.4.1.20")])
+                          interfaces=[{**_x_eni("eni-bare", "vpc-a", "10.4.1.20"), "InterfaceType": "transit_gateway"}])
         assert bare["unattributed_destinations"] == bare["logged_by_missing_interface"] == [], \
             "an interface with no groups is there: its flow is no evidence, not logged by a missing one"
         assert bare["gateway_hop_records_ignored"] == 1
@@ -418,18 +418,39 @@ class TestPerGroupPlan:
         assert plan["unattributed_destinations"] == ["10.4.1.20"] and plan["sender_side_records_ignored"] == 0
         assert _granted(plan, "sg-db") == _granted(plan, "sg-other") == {(5432, "10.1.1.1/32")}
 
-    def test_a_record_to_a_groupless_gateway_interface_is_no_evidence_for_any_group(self):
+    @pytest.mark.parametrize("kind", ["transit_gateway", "nat_gateway", "natGateway", "gateway_load_balancer",
+                                      "gateway_load_balancer_endpoint"])  # written out: not read from the code under test
+    def test_a_record_to_a_groupless_gateway_interface_is_no_evidence_for_any_group(self, kind):
         """A host calling out through a transit gateway: the record logged by the attachment's interface has that
         interface's own address as its destination, and the interface carries no group. No group's rule decided
-        it, so it must not be kept on every group. A record to an interface that is gone still is."""
+        it, so it must not be kept on every group. A record to an interface that is gone still is. The same for
+        each gateway's InterfaceType, NAT in both the API's spelling and the SDK model's."""
         sgs = [_group("sg-app", _rule(443, "10.0.0.0/8")), _group("sg-other", _rule(443, "10.0.0.0/8"))]
         enis = [_x_eni("eni-app", "vpc-a", "10.1.0.10", "sg-app"), _x_eni("eni-other", "vpc-a", "10.1.0.20", "sg-other"),
-                _x_eni("eni-tgw", "vpc-a", "10.1.0.5")]
+                {**_x_eni("eni-tgw", "vpc-a", "10.1.0.5"), "InterfaceType": kind}]
         flows = [_iflow("10.1.0.30", "10.1.0.5", 443, "eni-tgw"), _iflow("10.1.0.40", "10.1.0.9", 443, "eni-gone")]
         plan = build_plan(sgs, ["10.1.0.30", "10.1.0.40"], flows=flows, interfaces=enis)
         for gid in ("sg-app", "sg-other"):
             assert _granted(plan, gid) == {(443, "10.1.0.40/32")}, "the gone interface's source kept, the gateway's not"
         assert plan["gateway_hop_records_ignored"] == 1 and plan["unattributed_destinations"] == ["10.1.0.9"]
+        enis[2]["Groups"] = [{"GroupId": "sg-app"}]  # never so in AWS, but a group on it would decide its records
+        held = build_plan(sgs, ["10.1.0.30"], flows=flows[:1], interfaces=enis)
+        assert _granted(held, "sg-app") == {(443, "10.1.0.30/32")} and held["gateway_hop_records_ignored"] == 0
+
+    @pytest.mark.parametrize("kind", [None, "interface", "network_load_balancer", "nat-gateway", "Transit_Gateway"])
+    def test_a_record_to_any_other_groupless_interface_is_kept_on_every_admitting_group(self, kind):
+        """Only a gateway's interface is a hop no group decided. Any other interface with no group (an NLB without
+        groups, an interface whose groups were not read, a type this version does not know or spells otherwise)
+        is unattributed, as before gateway hops were dropped: its source is kept wherever a rule admits it."""
+        sgs = [_group("sg-app", _rule(443, "10.0.0.0/8")), _group("sg-other", _rule(443, "10.0.0.0/8"))]
+        bare = _x_eni("eni-bare", "vpc-a", "10.1.0.5")
+        enis = [_x_eni("eni-app", "vpc-a", "10.1.0.10", "sg-app"), _x_eni("eni-other", "vpc-a", "10.1.0.20", "sg-other"),
+                {**bare, "InterfaceType": kind} if kind else bare]
+        plan = build_plan(sgs, ["10.1.0.30"], flows=[_iflow("10.1.0.30", "10.1.0.5", 443, "eni-bare")], interfaces=enis)
+        for gid in ("sg-app", "sg-other"):
+            assert _granted(plan, gid) == {(443, "10.1.0.30/32")}
+        assert plan["gateway_hop_records_ignored"] == 0 and plan["unattributed_destinations"] == ["10.1.0.5"]
+        assert plan["logged_by_missing_interface"] == [], "the interface is here: it logged the record"
 
     def test_missing_destination_counts_as_unknown(self):
         sgs = [_group("sg-db", _rule(5432, "10.0.0.0/8"))]
@@ -1609,6 +1630,23 @@ class TestRepliesAndScanners:
         client of it, so it does not stop the group being held back."""
         plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), [*self.REPLIES, _flow("172.16.4.4", "10.2.0.10", 22)])
         assert plan["groups"] == [] and [s["group_id"] for s in plan["skipped_groups"]] == ["sg-db"]
+
+    @pytest.mark.parametrize("bad, why", [("0.0.0.0/0", "private range"), ("198.51.100.0/24", "private range"),
+                                          ("10.0.0.0/7", "private range"), ("2001:db8::/32", "IPv4 address or CIDR"),
+                                          ("nope", "IPv4 address or CIDR")])
+    def test_build_plan_refuses_a_scanner_range_the_cli_would_refuse(self, bad, why):
+        """Called as an API, build_plan took any IPv4 range: a public one held back nothing, as no public source is
+        evidence, and 0.0.0.0/0 held back every group with a client. It checks them as plan --scanner does."""
+        with pytest.raises(ValueError, match=re.escape(f"scanners: {bad!r} must be ") + ".*" + why):
+            self._plan(_rule(0, "10.0.0.0/8", to_port=65535), self.SCAN, scanners=["10.9.9.0/24", bad])
+        assert self._plan(_rule(0, "10.0.0.0/8", to_port=65535), self.SCAN, scanners=["10.9.9.7/24"])["groups"] == []
+
+    def test_a_scanner_in_shared_address_space_is_a_scanner_through_the_api_as_through_the_cli(self):
+        """100.64.0.0/10 (RFC 6598) counts as private here, as EKS pods use it, so --scanner accepts it too."""
+        scan = [_flow("100.64.9.9", "10.2.0.10", 5432)]
+        perm = {"IpProtocol": "tcp", "FromPort": 0, "ToPort": 65535, "IpRanges": [{"CidrIp": "100.64.0.0/10"}]}
+        assert self._plan(perm, scan, scanners=["100.64.9.0/24"])["groups"] == []
+        assert sg_tightener._scanner_cidr("100.64.9.0/24") == "100.64.9.0/24"
 
     def test_cli_passes_scanners_and_refuses_one_that_is_not_a_private_ipv4_range(self, monkeypatch, tmp_path, capsys):
         seen = {}

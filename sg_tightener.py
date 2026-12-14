@@ -1685,6 +1685,15 @@ def describe_groups(ec2, group_ids: Iterable[str]) -> dict[str, dict]:
     return found
 
 
+# DescribeNetworkInterfaces' InterfaceType of a gateway's own interfaces, which carry no security group: a flow record
+# to one is a hop through the gateway that no group's rule decided. NAT is in both spellings: the API returns
+# nat_gateway, the SDKs' service model (botocore's too) says natGateway. Any other type, or none, is not a gateway:
+# its record is kept per rule, the safe side. That includes a Network Load Balancer without groups, a hop too (its
+# targets log their own copies), left out on purpose: kept wider rather than guessed narrower, until decided.
+GATEWAY_INTERFACE_TYPES = frozenset({"transit_gateway", "nat_gateway", "natGateway", "gateway_load_balancer",
+                                     "gateway_load_balancer_endpoint"})
+
+
 def _attribute_flows(
     approved_ips: list[str],
     flows: list[dict] | None,
@@ -1696,10 +1705,13 @@ def _attribute_flows(
     interface we know goes to that interface's groups only; when the flow
     records the interface that logged it, that interface decides (exact
     where VPCs reuse addresses), and a record logged by the sending side
-    is dropped. So is a record to an interface here that carries no
-    security group (a transit gateway attachment, a NAT gateway, a Gateway
-    Load Balancer endpoint): no group's rule decided that packet
-    (``gateway_hop_records_ignored``).
+    is dropped. So is a record to a gateway's interface here, which carries
+    no security group (a transit gateway attachment, a NAT gateway, a
+    Gateway Load Balancer or its endpoint, by InterfaceType:
+    GATEWAY_INTERFACE_TYPES): no group's rule decided that packet
+    (``gateway_hop_records_ignored``). A record to any other interface here
+    with no group (a load balancer without groups, an interface whose
+    groups were not read) is unattributed, as below.
     Everything else goes to ``everywhere`` and is treated as
     before per-group evidence existed, i.e. it counts for every group whose
     rule admits it:
@@ -1715,6 +1727,8 @@ def _attribute_flows(
       receiver, so it is kept too;
     * a flow with no interface id whose address interfaces in several VPCs
       use (``ambiguous_destinations``);
+    * a flow to an interface here that carries no security group and is
+      not a gateway's (listed in ``unattributed_destinations``);
     * an address in ``ips`` that no flow mentions (added by hand or by
       sg_diagnose).
 
@@ -1738,10 +1752,10 @@ def _attribute_flows(
             sender_side += 1
             continue
         gids = index.groups(eni)
-        if status == "ok" and not gids:
+        if status == "ok" and not gids and (eni or {}).get("InterfaceType") in GATEWAY_INTERFACE_TYPES:
             gateway_hops += 1
             continue
-        if status != "ok":
+        if status != "ok" or not gids:
             everywhere.append(f)
             (ambiguous if status == "ambiguous" else unknown_dst).add(f.get("dst") or "-")
             if status == "unknown" and index.owners(f.get("dst")):  # held here, so only the logging interface is missing
@@ -1988,8 +2002,9 @@ def build_plan(
     reached its own interfaces, is replies (to ports from EPHEMERAL up: the
     host opened those connections, and security groups admit replies
     whatever the rules say) or sources in ``scanners`` (approved scanner
-    IPv4 ranges) is held back in ``skipped_groups`` rather than narrowed to
-    those sources as if they were clients. A port alone cannot tell a reply
+    IPv4 ranges, each inside an RFC 1918 block as ``plan --scanner`` asks:
+    anything else raises ValueError) is held back in ``skipped_groups``
+    rather than narrowed to those sources as if they were clients. A port alone cannot tell a reply
     from a client of a service that really listens on a high port, so such a
     service is held back too, which is the safe side. approved.json flows
     carry no srcport or tcp-flags, so the port is the only reply signal here.
@@ -2019,7 +2034,12 @@ def build_plan(
     if type(min_prefix) is not int or not 1 <= min_prefix <= 32:
         raise ValueError(f"min_prefix must be a whole IPv4 prefix length, 1 to 32, not {min_prefix!r}")
     skip = dict(skip or {})
-    scanner_nets = [ipaddress.IPv4Network(c, strict=False) for c in scanners]
+    scanner_nets = []
+    for c in scanners:  # checked as plan --scanner checks them: a range outside RFC 1918 would hold back nothing
+        try:
+            scanner_nets.append(ipaddress.IPv4Network(_scanner_cidr(c)))
+        except argparse.ArgumentTypeError as exc:
+            raise ValueError(f"scanners: {c!r} {exc}") from None
     if interfaces is not None:
         carried = {g.get("GroupId") for eni in interfaces for g in eni.get("Groups", [])}
         for sg in sgs:
@@ -2376,8 +2396,9 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "
-            "%s, or were logged by one that is not there now (deleted, or "
-            "another account's); sources that "
+            "%s, were logged by one that is not there now (deleted, or "
+            "another account's), or reached one with no security group that "
+            "is not a gateway's; sources that "
             "reached only them are kept on every group whose "
             "rule admits them (per rule). See unattributed_destinations in the plan.",
             len(plan["unattributed_destinations"]), region,
