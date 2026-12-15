@@ -35,6 +35,12 @@ The platform needs no person to hold write access. It does not take away the acc
 
 The portal database is the hand-off between the sync job, the worker and the API. The jobs and the API write rows the others read, and none of them calls another, so the portal keeps answering when an upstream API is down, and shows how old its data is.
 
+## What it looks like built
+
+This recording shows a portal built to this pattern, running on made-up data: the accounts, groups, addresses and people are invented. One person proposes a tightening in a non-production account, a second person approves it, the writer applies it, and the first person rolls it back.
+
+https://github.com/user-attachments/assets/e69c8422-f62c-4e4d-b8d0-615fa11351ac
+
 ## What you keep from sg-tightener, and what you replace
 
 | Part of sg-tightener | In the platform | Why |
