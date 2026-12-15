@@ -316,7 +316,13 @@ def test_on_macos_a_copy_in_a_protected_folder_is_bundled_so_the_background_copy
     (src / "assets").mkdir(parents=True)
     (src / "assets" / "sg_console.html").write_text("page")
     (src / "sg_console.py").write_text("# app")
-    monkeypatch.setattr(sg_console, "RUNTIME", ("six",))
+    site = tmp_path / "site"  # a package of the test's own, so the copy does not depend on what pip happened to install
+    (site / "sgt_probe-1.0.dist-info").mkdir(parents=True)
+    (site / "sgt_probe-1.0.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: sgt-probe\nVersion: 1.0\n")
+    (site / "sgt_probe-1.0.dist-info" / "RECORD").write_text("sgt_probe.py,,\nsgt_probe-1.0.dist-info/METADATA,,\n")
+    (site / "sgt_probe.py").write_text("# probe")
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setattr(sg_console, "RUNTIME", ("sgt-probe",))
 
     class R:
         returncode, stdout, stderr = 0, "", ""
@@ -328,7 +334,7 @@ def test_on_macos_a_copy_in_a_protected_folder_is_bundled_so_the_background_copy
     p = plistlib.loads(svc.path.read_bytes())
     app = tmp_path / ".sg-tightener" / "app"
     assert p["ProgramArguments"][1] == str(app / "sg_console.py") and (app / "assets" / "sg_console.html").exists()
-    assert p["EnvironmentVariables"]["PYTHONPATH"] == str(app / "lib") and (app / "lib" / "six.py").exists()
+    assert p["EnvironmentVariables"]["PYTHONPATH"] == str(app / "lib") and (app / "lib" / "sgt_probe.py").exists()
     assert "/venv/" not in p["ProgramArguments"][0]
     assert not sg_console.Service([], system="Darwin", home=tmp_path, src=tmp_path / "code").needs_copy()
 
