@@ -250,7 +250,7 @@ def load_names(path=None) -> list[dict]:
 
 # ------------------------------------------------------------------------------------- flow-log reads
 
-ROWS = 10000  # the most rows one Logs Insights query returns
+ROWS = 100_000  # the most rows one Logs Insights query returns (10,000 a page of results: run_query reads every page)
 INSIGHTS_MAX_GROUPS = 50  # the most log groups one Logs Insights query reads
 MIN_SPLIT = 60  # a slice that hits ROWS is halved while longer than this (the busiest VPCs read: under 4 minutes)
 EPHEMERAL = sg_tightener.EPHEMERAL  # 32768: ports from here up are folded into one: replies to the account's own connections land there
@@ -477,10 +477,18 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
     log group existed, or older than its retention, holds nothing: no rows, not an error."""
     if len(groups) > INSIGHTS_MAX_GROUPS:  # Logs Insights would read only some of them: callers batch (slice_sets)
         raise ValueError(f"one Logs Insights query reads at most {INSIGHTS_MAX_GROUPS} log groups, not {len(groups)}")
-    try:
+    if not _insights_pages(logs):  # nothing asked, so nothing billed: the slice fails, with why, and is read again
+        import botocore
+
+        old = tuple(int(x) for x in re.findall(r"\d+", botocore.__version__)[:3]) < (1, 42, 96)
+        fix = ("pip install -r requirements.txt (botocore 1.42.96 or later)" if old
+               else "remove the older Logs model under ~/.aws/models or AWS_DATA_PATH")  # fmt: skip
+        return None, 0, (f"botocore {botocore.__version__}'s Logs model has no GetQueryResults nextToken, so a query "
+                         f"would stop at 10,000 rows and none was run: {fix}")
+    try:  # identifiers take names, and the ARNs of a linked account's log groups read from a monitoring account
         qid = with_backoff(
             lambda: logs.start_query(
-                logGroupNames=groups, startTime=int(start), endTime=int(end) - 1, queryString=query, limit=ROWS
+                logGroupIdentifiers=groups, startTime=int(start), endTime=int(end) - 1, queryString=query, limit=ROWS
             )  # fmt: skip
         )["queryId"]
     except ClientError as exc:
@@ -501,7 +509,16 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
         status = res.get("status")
         scanned = int(float((res.get("statistics") or {}).get("bytesScanned") or 0))
         if status == "Complete":
-            return [{c["field"]: c.get("value") for c in row} for row in res.get("results") or []], scanned, status
+            rows = [{c["field"]: c.get("value") for c in row} for row in res.get("results") or []]
+            # past the first 10,000 rows: each page kept as rows only, not twice; never past ROWS (a token that
+            # does not move on cannot spin), and a read stopped between pages is not kept as complete
+            while res.get("nextToken") and len(rows) < ROWS:
+                if cancelled():
+                    return None, scanned, "Cancelled"
+                token = res["nextToken"]
+                res = with_backoff(lambda: logs.get_query_results(queryId=qid, nextToken=token))
+                rows += [{c["field"]: c.get("value") for c in row} for row in res.get("results") or []]
+            return rows, scanned, status
         if status in ("Failed", "Cancelled", "Timeout", "Unknown"):
             return None, scanned, status
         time.sleep(pause)
@@ -514,10 +531,20 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
     return None, 0, "Cancelled" if cancelled() else "Timeout"
 
 
+def _insights_pages(logs) -> bool:
+    """Whether the client reads a query's results past the first page of 10,000 rows. botocore before 1.42.96
+    drops GetQueryResults' nextToken, so a full slice would come back as 10,000 rows, under ROWS, and be kept
+    as complete. A stand-in client without a service model pages."""
+    try:
+        return "nextToken" in logs.meta.service_model.operation_model("GetQueryResults").output_shape.members
+    except AttributeError:
+        return True
+
+
 def _still_running(logs, qid: str, group: str) -> bool:
     """Whether a Logs Insights query is still running, from the log group's running queries (a list without any
     results). False when that cannot be told: its results are then asked for, as before."""
-    if getattr(logs, "_sg_no_describe", False):
+    if getattr(logs, "_sg_no_describe", False) or group.startswith("arn:"):  # DescribeQueries takes a name only
         return False
     try:
         got = logs.describe_queries(logGroupName=group, status="Running", maxResults=100)
@@ -1451,13 +1478,15 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                 return []
             errors.append(f"detail query {status}")
             break  # the slice is failed whatever the other queries give: they are not asked, so not billed
-        if len(rs) >= (ROWS if not q.get("s3") else _athena_cap()):
+        full = len(rs) >= (ROWS if not q.get("s3") else _athena_cap())  # the query hit its row limit
+        if full:
             if e - s <= MIN_SPLIT and hint is not None:  # a minute still overflows: splitting cannot fit this region
                 hint.setdefault("_whole", set()).add(region)
             if e - s > MIN_SPLIT and not whole and region not in (hint or {}).get("_whole", ()):
                 if hint is not None:
                     hint[region] = min(hint.get(region) or e - s, e - s)
                 mid = s + _floor((e - s) // 2, HOUR) if e - s >= 2 * HOUR else (s + e) // 2
+                rs = rows = pub = egr = rst = None  # not kept while the halves are read: each level would hold them
                 if tick:
                     tick(nbytes, 0)
                 parts = [
@@ -1484,7 +1513,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                             _int(r.get("resets")), "in"])  # fmt: skip
         kept, refused = public_rows(got)
         rows += kept
-        pub_cut = pub_cut or len(rs) >= ROWS
+        pub_cut = pub_cut or full
         pub += refused
         eq = (egress_query(q["format"], vpcs, strict=bool(q.get("strict"))) if not q.get("s3") else "s3") if egress else None
         if eq:
@@ -1513,7 +1542,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
     if has_rst:
         out["rst"] = rst  # connection resets were counted in this slice (its format has tcp-flags)
     if top:
-        out["top"] = 1  # the busiest 10,000 rows of a slice no split can fit: not read again finer
+        out["top"] = 1  # the busiest ROWS rows of a slice no split can fit: not read again finer
     if egress:
         out["egr"] = egr
     return [out]
@@ -4536,7 +4565,7 @@ def _rule_row6(g, rule, entry, rows, deleted, own6, seen6, lab, logged, cut_regi
     return row
 
 
-CUT_NOTE = "Some hours read were cut at the 10,000 row limit: sources only in the missing rows are not kept. If one is refused it shows on Rejected traffic; reading those hours again in shorter slices fills them in"
+CUT_NOTE = "Some hours read were cut at the row limit: sources only in the missing rows are not kept. If one is refused it shows on Rejected traffic; reading those hours again in shorter slices fills them in"
 
 
 def _mark_cut(row, g, cut_regions) -> None:
@@ -4741,6 +4770,12 @@ def failed_why(doc: dict) -> list[str]:
     return why[:3] + ([f"and {len(why) - 3} more"] if len(why) > 3 else [])
 
 
+def logs_groups(qsets: list, partition: str, region: str, account: str) -> list:
+    """``qsets`` with each log group named by its ARN, as a monitoring account reads a linked account's groups."""
+    arn = f"arn:{partition}:logs:{region}:{account}:log-group:"
+    return [{**q, "groups": [arn + g for g in q["groups"]]} if q.get("groups") else q for q in qsets]
+
+
 def coarse_cut(c: dict) -> bool:
     """A slice that hit the row limit while it could still have been split (read before slices went below an
     hour): read again, split finer, and replaced."""
@@ -4762,6 +4797,10 @@ def _whole(entry: dict) -> bool:
     """A region so busy that even a minute of its flow log overflows the row limit: it is read in whole slices
     (the busiest rows of each), since splitting only multiplies the queries and the bytes billed (a minute-long
     query scans about 4 times the bytes per hour of an hour-long one)."""
+    if entry.get("rows", 10000) < ROWS:  # learned under a lower row limit (10,000 before paging): too short now, learned again
+        entry.pop("slice", None)
+        entry.pop("whole", None)
+    entry["rows"] = ROWS
     if entry.get("slice") and entry["slice"] <= MIN_SPLIT:  # learned before this was known
         entry.pop("slice")
         entry["whole"] = 1
@@ -4801,11 +4840,13 @@ def plan_tail(doc: dict, regions: Sequence[str], now: float) -> list[tuple]:
 
 
 def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancelled=lambda: False, progress=None,
-             keep_rows: bool = True) -> dict:
+             keep_rows: bool = True, logs_sess=None) -> dict:
     """Read the slices into ``doc`` (saved every dozen slices and at the end). A task with a sixth element
     True is a tail slice: its chunks are marked so the hourly read replaces them. ``keep_rows=False`` drops each
     slice's flow-log rows from ``doc`` once saved (save never writes a saved slice again): a read process then
-    holds a dozen slices' rows, not a week of a busy account's (8 of those filled 29 GB of memory and swap)."""
+    holds a dozen slices' rows, not a week of a busy account's (8 of those filled 29 GB of memory and swap).
+    ``logs_sess``: a session in a CloudWatch monitoring account the account is linked to, which runs the queries
+    and reads the account's log groups by ARN (``logs_groups``); the account's own ``sess`` otherwise."""
     lock = threading.Lock()
     clients: dict = {}
     state = {"done": 0, "bytes": 0, "secs": 0, "queries": 0}
@@ -4826,8 +4867,10 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
             return
         with lock:
             logs = clients.get(region) or clients.setdefault(
-                region, sess.client("logs", region_name=region, config=BOTO_CONFIG)
+                region, (logs_sess or sess).client("logs", region_name=region, config=BOTO_CONFIG)
             )
+        if logs_sess:
+            qsets = logs_groups(qsets, logs.meta.partition, region, doc["account"])
         try:
             got = read_chunk(logs, region, s, e, qsets, vpcs, cancelled, bool(doc.get("egress")), tick, hint)
         except (ClientError, BotoCoreError) as exc:  # one slice out of reach must not stop the account's read
@@ -5000,6 +5043,16 @@ def _session(profile: str | None):
     return boto3.Session(profile_name=profile) if profile else boto3.Session()
 
 
+def _logs_session(args):
+    """The session of ``--logs-profile`` (a CloudWatch monitoring account), or None to query in each account. Made
+    once a run, at its start, so a profile that does not exist stops the command before any prompt or read."""
+    if not getattr(args, "logs_profile", None):
+        return None
+    if getattr(args, "_logs_sess", None) is None:
+        args._logs_sess = _session(args.logs_profile)
+    return args._logs_sess
+
+
 def _pick_account(given: str | None) -> str:
     if given:
         if not _ACCT_RE.fullmatch(given):
@@ -5025,6 +5078,7 @@ def cmd_read(args) -> int:
         raise SystemExit(f"--days must be one of {', '.join(map(str, READ_DAYS))}")
     regions = [r.strip() for r in args.regions.split(",") if r.strip()]
     sess = _session(args.profile)
+    logs_sess = _logs_session(args)
     ident = with_backoff(lambda: sess.client("sts", config=BOTO_CONFIG).get_caller_identity())
     account = ident["Account"]
     name = args.name or ""
@@ -5060,7 +5114,7 @@ def cmd_read(args) -> int:
     stop = threading.Event()
     previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
     try:
-        state = run_read(sess, doc, tasks, args.days, now, stop.is_set)
+        state = run_read(sess, doc, tasks, args.days, now, stop.is_set, logs_sess=logs_sess)
     finally:
         signal.signal(signal.SIGINT, previous)
     failed = sum(1 for c in doc["chunks"] if c["st"] == "failed")
@@ -5332,7 +5386,7 @@ def watch_once(sess, args, now: float | None = None) -> dict:
             out["skipped"] = f"the read would cost {_cost(cost)}, over --max-cost US${args.max_cost:.2f}"
             LOG.warning("not read: %s", out["skipped"])
         else:
-            st = run_read(sess, doc, tasks, 1, now)
+            st = run_read(sess, doc, tasks, 1, now, logs_sess=_logs_session(args))
             out["read"], out["bytes"] = st["done"], st["bytes"]
     failed = [c for c in doc["chunks"] if c["st"] == "failed" and c["e"] > now - DAY - SIX]  # the hours watch reads
     if failed:
@@ -5411,6 +5465,7 @@ def cmd_watch(args) -> int:
     if not args.offline:
         sg_ipintel.refresh()
     sess = _session(args.profile)
+    _logs_session(args)  # a --logs-profile that does not exist stops here, and the loop shares one session
     across = getattr(args, "ou_id", None) or getattr(args, "org", False)
     accounts = _org_watch_accounts(sess, args) if across else []
     if across:
@@ -6563,6 +6618,7 @@ def cmd_org(args) -> int:
         raise SystemExit(f"--days must be one of {', '.join(map(str, READ_DAYS))}")
     regions = [r.strip() for r in args.regions.split(",") if r.strip()]
     sess = _session(args.profile)
+    logs_sess = _logs_session(args)
     accounts = org_accounts(sess, args.ou_id)
     if args.accounts:
         keep = {a.strip() for a in args.accounts.split(",")}
@@ -6597,7 +6653,7 @@ def cmd_org(args) -> int:
         for a, s, doc, tasks, _ in plans:
             if tasks and not stop.is_set():
                 LOG.info("reading %s (%s)", a["Id"], a.get("Name", ""))
-                run_read(s, doc, tasks, args.days, now, stop.is_set)
+                run_read(s, doc, tasks, args.days, now, stop.is_set, logs_sess=logs_sess)
     finally:
         signal.signal(signal.SIGINT, previous)
     if not args.offline:
@@ -6643,6 +6699,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--days", type=int, default=1, help="read back this far: 1, 7, 30, 90, 180 or 365 (default 1)")
     r.add_argument("--profile", help="AWS profile (default: the usual credential chain)")
     r.add_argument("--name", help="a name for the account in the report (default: its alias)")
+    r.add_argument("--logs-profile", help="AWS profile in a CloudWatch monitoring account the account is linked to (cross-account observability): Logs Insights queries run there and read the log groups by ARN")
     r.add_argument("--egress", action="store_true", help="also read outbound connections, so the report can fit "
                    "outbound rules and flag connections to Tor, scanners or threat-list IP addresses (about half as much again per read; "
                    "stays on for this account)")
@@ -6707,11 +6764,13 @@ def _build_parser() -> argparse.ArgumentParser:
     w.add_argument("--accounts", help="only these comma-separated account ids (with --ou-id or --org)")
     w.add_argument("--role-name", default="OrganizationAccountAccessRole", help="role to assume in each account")
     w.add_argument("--external-id", default="", help="external id for the role, if it needs one")
+    w.add_argument("--logs-profile", help="AWS profile in a CloudWatch monitoring account the accounts are linked to (cross-account observability): Logs Insights queries run there and read the log groups by ARN")
     w.add_argument("--no-tail", dest="tail", action="store_false", help="read only to the last full hour (alerts "
                    "up to 75 minutes late, about half the cost)")
     w.set_defaults(fn=cmd_watch)
     g.add_argument("--role-name", default="OrganizationAccountAccessRole", help="role to assume in each account")
     g.add_argument("--external-id", default="", help="external id for the role, if it needs one")
+    g.add_argument("--logs-profile", help="AWS profile in a CloudWatch monitoring account the accounts are linked to (cross-account observability): Logs Insights queries run there and read the log groups by ARN")
     g.add_argument("--ou-id", help="read the accounts in this OU and the OUs under it (default: the whole organisation)")
     g.add_argument("--accounts", help="only these comma-separated account ids")
     g.add_argument("--days", type=int, default=1, help="read back this far: 1, 7, 30, 90, 180 or 365 (default 1)")
@@ -7028,7 +7087,7 @@ def group_detail(doc: dict, region: str, gid: str, rules: list, start: float, en
         hints.append(f"{len(other['srcs']):,} other source(s) reached these interfaces through another of their security "
                      "groups: they are not affected by this change.")
     if cut:
-        hints.append("Some hours hit the 10,000-row limit: a source only in the missing rows is not listed. Reading the "
+        hints.append("Some hours hit the row limit: a source only in the missing rows is not listed. Reading the "
                      "account again fills those hours in.")
     if events:
         hints.append(f"{len(events)} change(s) were made to this group in the window (below): the timeline shows whether traffic moved with them.")
