@@ -1,15 +1,27 @@
 """Logs Insights reads: every page of results up to 100,000 rows, and log groups in another account by ARN."""
 
+import argparse
 import json
+import tracemalloc
 from types import SimpleNamespace
 
 import boto3
 import pytest
 from botocore.awsrequest import AWSResponse
+from botocore.exceptions import ProfileNotFound
 
 import sg_review
 
 START = 1_790_000_000 // 3600 * 3600
+
+
+@pytest.fixture(autouse=True)
+def _no_aws_env(monkeypatch, tmp_path):
+    """The real botocore clients here must not pick up a profile, endpoint variant or config from the machine."""
+    for k in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_USE_DUALSTACK_ENDPOINT", "AWS_USE_FIPS_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
 ROW = [{"field": "src", "value": "10.0.0.5"}, {"field": "dst", "value": "10.0.1.1"},
        {"field": "eni", "value": "eni-1"}, {"field": "proto", "value": "6"}, {"field": "dport", "value": "443"},
        {"field": "action", "value": "ACCEPT"}, {"field": "flows", "value": "3"}]  # fmt: skip
@@ -111,7 +123,7 @@ def test_a_read_stopped_between_pages_is_not_kept_as_complete():
 
 
 class _StuckToken(_PagedLogs):
-    def get_query_results(self, queryId, nextToken=None):  # noqa: N803
+    def get_query_results(self, queryId, nextToken=None):
         assert len(self.pages) < 20, "the page loop does not stop on a token that never moves on"
         res = super().get_query_results(queryId, None)
         res["nextToken"] = "same"
@@ -227,3 +239,42 @@ def test_an_athena_slice_is_missing_refused_sources_only_at_athenas_own_cap(rows
     qsets = [{"format": None, "s3": "111122223333", "since": 0}]
     out = sg_review.read_chunk(None, "eu-west-1", START, START + 60, qsets, [])
     assert len(out) == 1 and out[0]["pc"] is cut
+
+
+def test_rows_of_a_full_slice_are_not_held_while_its_halves_are_read(monkeypatch):
+    """A busy day split down to fit read 100,000 rows at every level, and each level held its rows until its
+    halves were read: several times the memory of one slice (about 90 MB of rows each)."""
+    def query(logs, groups, q, s, e, **_):
+        n = 20_000 if e - s > 1800 else 2  # "full" below, at a fifth of the real size
+        return [{"src": f"10.0.{i // 256 % 256}.{i % 256}", "flows": str(i)} for i in range(n)], 0, "Complete"
+
+    monkeypatch.setattr(sg_review, "ROWS", 20_000)
+    monkeypatch.setattr(sg_review, "run_query", query)
+    tracemalloc.start()
+    try:
+        query(None, [], "", 0, 3600)
+        one = tracemalloc.get_traced_memory()[1]  # one full answer
+        tracemalloc.reset_peak()
+        sg_review.read_chunk(None, "eu-west-1", START, START + 4 * 3600, [{"format": None, "groups": ["g"]}], [])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1.8 * one, f"peak {peak / one:.1f} times one full answer: rows kept down the split"
+
+
+def test_the_monitoring_session_is_made_once_and_a_wrong_profile_stops_the_read_at_once(monkeypatch):
+    args = argparse.Namespace(logs_profile=None)
+    assert sg_review._logs_session(args) is None
+    made = []
+    monkeypatch.setattr(sg_review, "_session", lambda p: made.append(p) or object())
+    args = argparse.Namespace(logs_profile="monitoring")
+    assert sg_review._logs_session(args) is sg_review._logs_session(args) and made == ["monitoring"]
+    monkeypatch.undo()
+
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    args = argparse.Namespace(regions="eu-west-1", days=1, profile=None, logs_profile="no-such-profile", name=None,
+                              egress=False, yes=True)  # fmt: skip
+    with pytest.raises(ProfileNotFound):  # before the account is asked for (NoCredentialsError) or anything read
+        sg_review.cmd_read(args)

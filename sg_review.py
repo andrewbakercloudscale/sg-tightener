@@ -480,7 +480,9 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
     if not _insights_pages(logs):  # nothing asked, so nothing billed: the slice fails, with why, and is read again
         import botocore
 
-        return None, 0, f"botocore {botocore.__version__} reads only 10,000 rows a query: pip install -U 'boto3>=1.42.96'"
+        return None, 0, (f"botocore {botocore.__version__}'s Logs model has no nextToken, so only 10,000 rows a query "
+                         "are read: pip install -r requirements.txt (botocore 1.42.96 or later), and remove any older "
+                         "logs model under ~/.aws/models or AWS_DATA_PATH")
     try:  # identifiers take names, and the ARNs of a linked account's log groups read from a monitoring account
         qid = with_backoff(
             lambda: logs.start_query(
@@ -1482,6 +1484,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                 if hint is not None:
                     hint[region] = min(hint.get(region) or e - s, e - s)
                 mid = s + _floor((e - s) // 2, HOUR) if e - s >= 2 * HOUR else (s + e) // 2
+                rs = None  # not kept while the halves are read: each level split would hold its ROWS rows
                 if tick:
                     tick(nbytes, 0)
                 parts = [
