@@ -17,8 +17,9 @@ START = 1_790_000_000 // 3600 * 3600
 
 @pytest.fixture(autouse=True)
 def _no_aws_env(monkeypatch, tmp_path):
-    """The real botocore clients here must not pick up a profile, endpoint variant or config from the machine."""
-    for k in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_USE_DUALSTACK_ENDPOINT", "AWS_USE_FIPS_ENDPOINT"):
+    """The real botocore clients here pick up no profile, endpoint variant or config file from the machine (an old
+    Logs model under ~/.aws/models still counts: it would stop the reads too)."""
+    for k in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_USE_DUALSTACK_ENDPOINT", "AWS_USE_FIPS_ENDPOINT", "AWS_DATA_PATH"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
@@ -104,14 +105,19 @@ class _OldSdk(_PagedLogs):
         output_shape=SimpleNamespace(members={"results": 0, "statistics": 0, "status": 0, "encryptionKey": 0}))))
 
 
-def test_an_sdk_that_cannot_page_fails_the_slice_and_asks_nothing():
-    """Its first 10,000 rows of a full slice are under the limit, so they would be kept as the whole slice."""
+@pytest.mark.parametrize("version, fix", [("1.42.95", "pip install -r requirements.txt"), ("1.44.12", "~/.aws/models")])
+def test_an_sdk_that_cannot_page_fails_the_slice_and_asks_nothing(version, fix, monkeypatch):
+    """Its first 10,000 rows of a full slice are under the limit, so they would be kept as the whole slice. An
+    older botocore is upgraded; a current one has an older Logs model on its search path."""
+    import botocore
+
+    monkeypatch.setattr(botocore, "__version__", version)
     logs = _OldSdk(lambda span: 100_000)
     rows, scanned, status = sg_review.run_query(logs, ["g"], sg_review.detail_query(None, []), START, START + 3600)
-    assert rows is None and "botocore" in status and "1.42.96" in status
+    assert rows is None and "nextToken" in status and fix in status
     assert logs.starts == [], "a query was started (and billed) that could not be read whole"
     out = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": None, "groups": ["g"]}], [])
-    assert [c["st"] for c in out] == ["failed"] and "1.42.96" in out[0]["err"]
+    assert [c["st"] for c in out] == ["failed"] and fix in out[0]["err"]
 
 
 def test_a_read_stopped_between_pages_is_not_kept_as_complete():
@@ -266,14 +272,12 @@ def test_the_monitoring_session_is_made_once_and_a_wrong_profile_stops_the_read_
     args = argparse.Namespace(logs_profile=None)
     assert sg_review._logs_session(args) is None
     made = []
-    monkeypatch.setattr(sg_review, "_session", lambda p: made.append(p) or object())
-    args = argparse.Namespace(logs_profile="monitoring")
-    assert sg_review._logs_session(args) is sg_review._logs_session(args) and made == ["monitoring"]
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(sg_review, "_session", lambda p: made.append(p) or object())
+        args = argparse.Namespace(logs_profile="monitoring")
+        assert sg_review._logs_session(args) is sg_review._logs_session(args) and made == ["monitoring"]
 
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(sg_review, "with_backoff", lambda *a, **k: pytest.fail("AWS asked before --logs-profile was checked"))
     args = argparse.Namespace(regions="eu-west-1", days=1, profile=None, logs_profile="no-such-profile", name=None,
                               egress=False, yes=True)  # fmt: skip
     with pytest.raises(ProfileNotFound):  # before the account is asked for (NoCredentialsError) or anything read

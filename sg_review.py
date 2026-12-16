@@ -480,9 +480,11 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
     if not _insights_pages(logs):  # nothing asked, so nothing billed: the slice fails, with why, and is read again
         import botocore
 
-        return None, 0, (f"botocore {botocore.__version__}'s Logs model has no nextToken, so only 10,000 rows a query "
-                         "are read: pip install -r requirements.txt (botocore 1.42.96 or later), and remove any older "
-                         "logs model under ~/.aws/models or AWS_DATA_PATH")
+        old = tuple(int(x) for x in re.findall(r"\d+", botocore.__version__)[:3]) < (1, 42, 96)
+        fix = ("pip install -r requirements.txt (botocore 1.42.96 or later)" if old
+               else "remove the older Logs model under ~/.aws/models or AWS_DATA_PATH")  # fmt: skip
+        return None, 0, (f"botocore {botocore.__version__}'s Logs model has no GetQueryResults nextToken, so a query "
+                         f"would stop at 10,000 rows and none was run: {fix}")
     try:  # identifiers take names, and the ARNs of a linked account's log groups read from a monitoring account
         qid = with_backoff(
             lambda: logs.start_query(
@@ -1484,7 +1486,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                 if hint is not None:
                     hint[region] = min(hint.get(region) or e - s, e - s)
                 mid = s + _floor((e - s) // 2, HOUR) if e - s >= 2 * HOUR else (s + e) // 2
-                rs = None  # not kept while the halves are read: each level split would hold its ROWS rows
+                rs = rows = pub = egr = rst = None  # not kept while the halves are read: each level would hold them
                 if tick:
                     tick(nbytes, 0)
                 parts = [
