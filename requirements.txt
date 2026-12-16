@@ -1,5 +1,5 @@
-boto3>=1.34
-botocore>=1.34
+boto3>=1.42.96
+botocore>=1.42.96  # GetQueryResults nextToken: Logs Insights results past 10,000 rows (sg_review._insights_pages)
 pandas>=2.0
 openpyxl>=3.1
 pyyaml>=6.0

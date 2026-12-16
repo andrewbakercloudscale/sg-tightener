@@ -1,6 +1,11 @@
 """Logs Insights reads: every page of results up to 100,000 rows, and log groups in another account by ARN."""
 
+import json
+from types import SimpleNamespace
+
+import boto3
 import pytest
+from botocore.awsrequest import AWSResponse
 
 import sg_review
 
@@ -46,14 +51,77 @@ class _PagedLogs:
         return res
 
 
-def test_every_page_of_results_is_read():
-    logs = _PagedLogs(lambda span: 25_000)
+class _Body:
+    def __init__(self, data):
+        self.data = data
+
+    def stream(self, **_):
+        yield self.data
+
+
+def _sdk_client(sim, region="eu-west-1"):
+    """A real botocore Logs client whose requests ``sim`` answers, offline: the installed SDK's own parsing of
+    each answer (nextToken above all: botocore before 1.42.96 drops it) is part of what is tested."""
+    ops = {"StartQuery": "start_query", "GetQueryResults": "get_query_results", "DescribeQueries": "describe_queries"}
+
+    def answer(request, **_):
+        target = request.headers["X-Amz-Target"]
+        op = (target.decode() if isinstance(target, bytes) else target).split(".")[-1]
+        out = getattr(sim, ops[op])(**json.loads(request.body or b"{}"))
+        return AWSResponse(request.url, 200, {"Content-Type": "application/x-amz-json-1.1"}, _Body(json.dumps(out).encode()))
+
+    client = boto3.Session(aws_access_key_id="x", aws_secret_access_key="y").client("logs", region_name=region)
+    client.meta.events.register("before-send", answer)
+    return client
+
+
+def test_every_page_of_results_is_read_through_the_sdk():
+    sim = _PagedLogs(lambda span: 25_000)
     q = sg_review.detail_query(None, [])
-    rows, scanned, status = sg_review.run_query(logs, ["g"], q, START, START + 3600)
+    rows, scanned, status = sg_review.run_query(_sdk_client(sim), ["g"], q, START, START + 3600)
     assert status == "Complete" and scanned == 1000
     assert len(rows) == 25_000, "the rows after the first page of 10,000 were dropped"
     assert [r["flows"] for r in rows] == [str(i) for i in range(25_000)], "pages out of order or repeated"
-    assert logs.pages == [None, "10000", "20000"]
+    assert sim.pages == [None, "10000", "20000"]
+
+
+class _OldSdk(_PagedLogs):
+    """A client from botocore before 1.42.96: GetQueryResults has no nextToken in its model."""
+
+    meta = SimpleNamespace(service_model=SimpleNamespace(operation_model=lambda op: SimpleNamespace(
+        output_shape=SimpleNamespace(members={"results": 0, "statistics": 0, "status": 0, "encryptionKey": 0}))))
+
+
+def test_an_sdk_that_cannot_page_fails_the_slice_and_asks_nothing():
+    """Its first 10,000 rows of a full slice are under the limit, so they would be kept as the whole slice."""
+    logs = _OldSdk(lambda span: 100_000)
+    rows, scanned, status = sg_review.run_query(logs, ["g"], sg_review.detail_query(None, []), START, START + 3600)
+    assert rows is None and "botocore" in status and "1.42.96" in status
+    assert logs.starts == [], "a query was started (and billed) that could not be read whole"
+    out = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": None, "groups": ["g"]}], [])
+    assert [c["st"] for c in out] == ["failed"] and "1.42.96" in out[0]["err"]
+
+
+def test_a_read_stopped_between_pages_is_not_kept_as_complete():
+    logs = _PagedLogs(lambda span: 25_000)
+    rows, _, status = sg_review.run_query(logs, ["g"], sg_review.detail_query(None, []), START, START + 3600,
+                                          cancelled=lambda: len(logs.pages) >= 1)  # fmt: skip
+    assert rows is None and status == "Cancelled"
+    assert logs.pages == [None], "pages were read after the read was stopped"
+
+
+class _StuckToken(_PagedLogs):
+    def get_query_results(self, queryId, nextToken=None):  # noqa: N803
+        assert len(self.pages) < 20, "the page loop does not stop on a token that never moves on"
+        res = super().get_query_results(queryId, None)
+        res["nextToken"] = "same"
+        return res
+
+
+def test_a_token_that_never_moves_on_stops_at_the_row_limit():
+    logs = _StuckToken(lambda span: 10_000)
+    rows, _, status = sg_review.run_query(logs, ["g"], sg_review.detail_query(None, []), START, START + 3600)
+    assert status == "Complete" and len(rows) == 100_000 and len(logs.pages) == 10
 
 
 def test_a_query_asks_for_up_to_100000_rows():
@@ -105,17 +173,20 @@ class _Sess:
         return self.logs
 
 
-def test_a_read_through_a_monitoring_account_queries_there_by_arn():
-    own, monitoring = _Sess(_PagedLogs()), _Sess(_PagedLogs())
+@pytest.mark.parametrize("region, partition", [("cn-north-1", "aws-cn"), ("us-iso-east-1", "aws-iso")])
+def test_a_read_through_a_monitoring_account_queries_there_by_arn(region, partition):
+    sim = _PagedLogs()
+    own, monitoring = _Sess(_PagedLogs()), _Sess(_sdk_client(sim, region))
     doc = sg_review.new_doc("111122223333", "")
     qsets = [{"format": None, "groups": ["vpc-flow", "/aws/vpc/b"]}]
-    tasks = [("cn-north-1", START, START + 3600, qsets, [])]
+    tasks = [(region, START, START + 3600, qsets, [])]
     sg_review.run_read(own, doc, tasks, 1, START + 7200, logs_sess=monitoring)
-    assert own.asked == [] and monitoring.asked == [("logs", "cn-north-1")]
-    assert monitoring.logs.starts[0]["logGroupIdentifiers"] == [
-        "arn:aws-cn:logs:cn-north-1:111122223333:log-group:vpc-flow",
-        "arn:aws-cn:logs:cn-north-1:111122223333:log-group:/aws/vpc/b",
+    assert own.asked == [] and monitoring.asked == [("logs", region)]
+    assert sim.starts[0]["logGroupIdentifiers"] == [
+        f"arn:{partition}:logs:{region}:111122223333:log-group:vpc-flow",
+        f"arn:{partition}:logs:{region}:111122223333:log-group:/aws/vpc/b",
     ]
+    assert [c["st"] for c in doc["chunks"]] == ["ok"]
     assert qsets[0]["groups"] == ["vpc-flow", "/aws/vpc/b"], "the saved query sets keep the names"
 
 
@@ -145,3 +216,14 @@ def test_a_slice_length_learned_under_10000_rows_is_learned_again():
     assert not sg_review._whole(entry) and entry.get("slice") == 1800, entry
     assert [(s["startTime"], s["endTime"] + 1 - s["startTime"]) for s in own.logs.starts] == [
         (START, 3600), (START + 1800, 1800), (START, 1800)], "read in the old 5-minute pieces, or not split at all"
+
+
+@pytest.mark.parametrize("rows, cut", [(10_000, False), (50_000, True)])
+def test_an_athena_slice_is_missing_refused_sources_only_at_athenas_own_cap(rows, cut, monkeypatch):
+    """Athena returns up to 50,000 rows a slice (sg_athena.ROW_CAP), not Logs Insights' limit."""
+    got = [{"src": "10.0.0.5", "dst": "10.0.1.1", "eni": "eni-1", "proto": "6", "dport": "443", "action": "ACCEPT",
+            "flows": "3"}] * rows  # fmt: skip
+    monkeypatch.setattr(sg_review, "_athena", lambda *a, **k: (got, 0, "Complete"))
+    qsets = [{"format": None, "s3": "111122223333", "since": 0}]
+    out = sg_review.read_chunk(None, "eu-west-1", START, START + 60, qsets, [])
+    assert len(out) == 1 and out[0]["pc"] is cut

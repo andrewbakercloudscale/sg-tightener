@@ -477,6 +477,10 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
     log group existed, or older than its retention, holds nothing: no rows, not an error."""
     if len(groups) > INSIGHTS_MAX_GROUPS:  # Logs Insights would read only some of them: callers batch (slice_sets)
         raise ValueError(f"one Logs Insights query reads at most {INSIGHTS_MAX_GROUPS} log groups, not {len(groups)}")
+    if not _insights_pages(logs):  # nothing asked, so nothing billed: the slice fails, with why, and is read again
+        import botocore
+
+        return None, 0, f"botocore {botocore.__version__} reads only 10,000 rows a query: pip install -U 'boto3>=1.42.96'"
     try:  # identifiers take names, and the ARNs of a linked account's log groups read from a monitoring account
         qid = with_backoff(
             lambda: logs.start_query(
@@ -502,7 +506,11 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
         scanned = int(float((res.get("statistics") or {}).get("bytesScanned") or 0))
         if status == "Complete":
             rows = [{c["field"]: c.get("value") for c in row} for row in res.get("results") or []]
-            while res.get("nextToken"):  # past the first 10,000 rows: each page kept as rows only, not twice
+            # past the first 10,000 rows: each page kept as rows only, not twice; never past ROWS (a token that
+            # does not move on cannot spin), and a read stopped between pages is not kept as complete
+            while res.get("nextToken") and len(rows) < ROWS:
+                if cancelled():
+                    return None, scanned, "Cancelled"
                 token = res["nextToken"]
                 res = with_backoff(lambda: logs.get_query_results(queryId=qid, nextToken=token))
                 rows += [{c["field"]: c.get("value") for c in row} for row in res.get("results") or []]
@@ -517,6 +525,16 @@ def run_query(logs, groups: list[str], query: str, start: int, end: int, wait: f
     except (ClientError, BotoCoreError) as exc:
         log.debug("could not stop query %s: %s", qid, exc)
     return None, 0, "Cancelled" if cancelled() else "Timeout"
+
+
+def _insights_pages(logs) -> bool:
+    """Whether the client reads a query's results past the first page of 10,000 rows. botocore before 1.42.96
+    drops GetQueryResults' nextToken, so a full slice would come back as 10,000 rows, under ROWS, and be kept
+    as complete. A stand-in client without a service model pages."""
+    try:
+        return "nextToken" in logs.meta.service_model.operation_model("GetQueryResults").output_shape.members
+    except AttributeError:
+        return True
 
 
 def _still_running(logs, qid: str, group: str) -> bool:
@@ -4747,9 +4765,9 @@ def failed_why(doc: dict) -> list[str]:
     return why[:3] + ([f"and {len(why) - 3} more"] if len(why) > 3 else [])
 
 
-def logs_groups(qsets: list, region: str, account: str) -> list:
+def logs_groups(qsets: list, partition: str, region: str, account: str) -> list:
     """``qsets`` with each log group named by its ARN, as a monitoring account reads a linked account's groups."""
-    arn = f"arn:{sg_securityhub.partition_of(region)}:logs:{region}:{account}:log-group:"
+    arn = f"arn:{partition}:logs:{region}:{account}:log-group:"
     return [{**q, "groups": [arn + g for g in q["groups"]]} if q.get("groups") else q for q in qsets]
 
 
@@ -4847,7 +4865,7 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
                 region, (logs_sess or sess).client("logs", region_name=region, config=BOTO_CONFIG)
             )
         if logs_sess:
-            qsets = logs_groups(qsets, region, doc["account"])
+            qsets = logs_groups(qsets, logs.meta.partition, region, doc["account"])
         try:
             got = read_chunk(logs, region, s, e, qsets, vpcs, cancelled, bool(doc.get("egress")), tick, hint)
         except (ClientError, BotoCoreError) as exc:  # one slice out of reach must not stop the account's read
@@ -5021,9 +5039,13 @@ def _session(profile: str | None):
 
 
 def _logs_session(args):
-    """The session of ``--logs-profile`` (a CloudWatch monitoring account), or None to query in each account."""
-    profile = getattr(args, "logs_profile", None)
-    return _session(profile) if profile else None
+    """The session of ``--logs-profile`` (a CloudWatch monitoring account), or None to query in each account. Made
+    once a run, at its start, so a profile that does not exist stops the command before any prompt or read."""
+    if not getattr(args, "logs_profile", None):
+        return None
+    if getattr(args, "_logs_sess", None) is None:
+        args._logs_sess = _session(args.logs_profile)
+    return args._logs_sess
 
 
 def _pick_account(given: str | None) -> str:
@@ -5051,6 +5073,7 @@ def cmd_read(args) -> int:
         raise SystemExit(f"--days must be one of {', '.join(map(str, READ_DAYS))}")
     regions = [r.strip() for r in args.regions.split(",") if r.strip()]
     sess = _session(args.profile)
+    logs_sess = _logs_session(args)
     ident = with_backoff(lambda: sess.client("sts", config=BOTO_CONFIG).get_caller_identity())
     account = ident["Account"]
     name = args.name or ""
@@ -5086,7 +5109,7 @@ def cmd_read(args) -> int:
     stop = threading.Event()
     previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
     try:
-        state = run_read(sess, doc, tasks, args.days, now, stop.is_set, logs_sess=_logs_session(args))
+        state = run_read(sess, doc, tasks, args.days, now, stop.is_set, logs_sess=logs_sess)
     finally:
         signal.signal(signal.SIGINT, previous)
     failed = sum(1 for c in doc["chunks"] if c["st"] == "failed")
@@ -5437,6 +5460,7 @@ def cmd_watch(args) -> int:
     if not args.offline:
         sg_ipintel.refresh()
     sess = _session(args.profile)
+    _logs_session(args)  # a --logs-profile that does not exist stops here, and the loop shares one session
     across = getattr(args, "ou_id", None) or getattr(args, "org", False)
     accounts = _org_watch_accounts(sess, args) if across else []
     if across:
@@ -6589,6 +6613,7 @@ def cmd_org(args) -> int:
         raise SystemExit(f"--days must be one of {', '.join(map(str, READ_DAYS))}")
     regions = [r.strip() for r in args.regions.split(",") if r.strip()]
     sess = _session(args.profile)
+    logs_sess = _logs_session(args)
     accounts = org_accounts(sess, args.ou_id)
     if args.accounts:
         keep = {a.strip() for a in args.accounts.split(",")}
@@ -6619,7 +6644,6 @@ def cmd_org(args) -> int:
         return 1
     stop = threading.Event()
     previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
-    logs_sess = _logs_session(args)
     try:
         for a, s, doc, tasks, _ in plans:
             if tasks and not stop.is_set():

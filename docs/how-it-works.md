@@ -371,13 +371,12 @@ resolved; interfaces with their addresses, delegated prefixes and groups;
 VPCs; network ACLs; VPN static routes; flow logs) and 90 days of inbound rule
 changes from CloudTrail. Flow logs in CloudWatch Logs are then read in UTC
 slices: hourly for the last day, six-hourly for the last week, daily beyond.
-Each slice runs two Logs Insights queries, one for accepted inbound
-connections and refused private ones (by source, target, interface, protocol
-and port), one for refused internet sources, one row each so scanners cannot
-fill the answer. A slice that returns 100,000 rows (the most one Logs Insights
-query gives, read 10,000 a page) is split in half down to an
-hour, as `analyse` does; one still full at an hour is marked `cut`, and the
-rules in its region are reported as Incomplete. Ports from 32768 up are folded
+Each slice runs one Logs Insights query for every connection (by source,
+target, interface, protocol, port and action), and the refused internet
+sources are split out of its rows, one row each. A slice that returns 100,000
+rows (the most one Logs Insights query gives, read 10,000 a page) is split in
+half down to a minute; one still full at a minute is marked `cut`, and the
+rules it narrows say so. Ports from 32768 up are folded
 into one, since they are mostly replies to the account's own connections.
 
 **Three timelines.** *Refused*: distinct sources turned away per period, with
