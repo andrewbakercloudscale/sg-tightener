@@ -65,6 +65,15 @@ The organization commands (`sg_ou_report`, `sg_transfer_audit`, `sg_review org`,
 administrator access; for routine scans create a narrower read-only role with
 the member-account permissions above and pass its name.
 
+### Reading through a monitoring account
+
+With `--logs-profile` on `sg_review read`, `watch` or `org`, the Logs Insights queries run in a CloudWatch monitoring account that the accounts read are linked to through CloudWatch cross-account observability (OAM), with log groups shared, and read each account's flow-log groups by ARN. One role in the monitoring account then reads every linked account's flow logs.
+
+- In the monitoring account (the `--logs-profile` credentials): `logs:StartQuery`, `logs:GetQueryResults`, `logs:StopQuery` and `logs:DescribeLogGroups`, all in [`iam-policy-read.json`](../iam-policy-read.json). `logs:DescribeQueries` is not used on this route: it names a log group by name only, so a running query is polled for its results instead.
+- In each account read (`--profile`, or the role `org` and `watch` assume): everything `sg_review read` needs except the `logs:` actions. Which VPCs have flow logs, their log groups and their format still come from `ec2:DescribeFlowLogs` there.
+- The source accounts must share log groups with the monitoring account's sink. sg-tightener does not check the link first: a slice whose log groups the monitoring account cannot see fails with AWS's error, is recorded as failed, and is read again next time.
+- AWS documents a limit of 100 Logs Insights queries running at once in an account, dashboards included. Queries through a monitoring account count against the monitoring account's 100, not the source accounts'.
+
 ## Network access
 
 `sg_extend --include-public` downloads
