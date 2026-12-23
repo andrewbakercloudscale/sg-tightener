@@ -27,7 +27,9 @@ and which safety checks stand between a plan and your production network.
 `analyse` reads VPC flow logs for the last `--days` (default 90) from either a
 CloudWatch Logs group (via Logs Insights) or an S3 bucket, keeps records whose
 action is `ACCEPT`, and writes every distinct source IPv4 address to
-`approved.json`.
+`approved.json`. A log group that keeps fewer days than `--days`, or was
+created since, cannot answer for the rest: `analyse` warns and records the
+days the group can hold. Read that before trusting `removed_without_evidence`.
 
 Before reading a single record it runs a **flow-log preflight**:
 `ec2:DescribeFlowLogs` finds the flow logs that deliver to your log group or
@@ -503,7 +505,11 @@ review `plan.json` by hand.
   its rules are unused. `plan` leaves it alone and lists it under
   `skipped_groups`, as the console leaves such groups out. That holds even
   when unattributed flows (to interfaces since deleted) might have been its
-  own: nothing ties them to it.
+  own: nothing ties them to it. A group whose interfaces are all attached to
+  nothing (status `available`) and saw no traffic is left alone for the same
+  reason. One attached interface, or traffic logged before they were detached,
+  is enough to plan it. A stopped instance's interface is still attached
+  (`in-use`), so its group is planned.
 * **Not narrowed to replies and scanners.** Security groups are stateful, so
   replies to connections a host opened are accepted whatever its rules say,
   and flow logs record them as inbound traffic to ports from 32768 up. A rule

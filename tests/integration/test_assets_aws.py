@@ -9,6 +9,8 @@ import os
 
 import boto3
 import pytest
+from moto.core import DEFAULT_ACCOUNT_ID as ACCOUNT_ID
+from moto.ec2.models import ec2_backends
 
 import sg_assets
 import sg_db
@@ -220,6 +222,16 @@ def test_whoever_approves_an_asset_request_sees_which_flows_a_deleted_interface_
     assert sg_db.main(["asset-propose", "--plan", "older.json", "--reason", "isolate api-a"]) == 0
     (old,) = [r for r in _db().requests("approved") if r["changes"]["eni"] == other]
     assert old["changes"]["logged_by_missing_interface"] == [] and old["changes"]["unread_objects"] == []
+
+
+def test_an_asset_attached_to_nothing_keeps_the_rules_it_has(estate):
+    """No traffic can reach it, so the plan of its own group must not empty it of rules."""
+    eni = estate.enis["10.4.2.10"]
+    ec2_backends[ACCOUNT_ID][REGION].get_network_interface(eni).status = "available"
+    approved = {"flows": [], "ips": [], "flow_log_check": {"resources": [estate.vpc_id]}}
+    plan = sg_assets.plan_asset(estate.ec2, ACCOUNT_ID, REGION, approved, eni=eni)[0]
+    assert plan["narrowed"] == {"removed": [], "added": []}
+    assert len(plan["ingress"]) == 3
 
 
 def test_an_asset_keeps_flows_to_a_prefix_delegated_to_it(estate):

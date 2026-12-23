@@ -15,6 +15,8 @@ import random
 import re
 from typing import Iterable, Sequence
 
+from botocore.exceptions import ClientError
+
 from sg_tightener import DEFAULT_LOG_FORMAT_FIELDS, RECOMMENDED_LOG_FORMAT, parse_log_format
 
 RECOMMENDED_FIELDS = parse_log_format(RECOMMENDED_LOG_FORMAT)
@@ -159,15 +161,34 @@ class FakeLogs:
     ``limit N`` — and, like the real service, stops at the limit without
     saying so. Records are formatted with ``fields`` and timestamped with
     their ``start``.
+
+    With ``created`` (epoch seconds) or ``retention_days`` the log group holds
+    nothing older, and a query that ends before what it holds is refused, as
+    the real service does.
     """
 
-    def __init__(self, records: list[dict], fields: Sequence[str]):
-        self.events = [(r["start"], format_line(r, fields)) for r in records]
+    def __init__(self, records: list[dict], fields: Sequence[str], created: float = 0,
+                 retention_days: int | None = None):
+        self.created, self.retention_days = created, retention_days
+        now = dt.datetime.now(UTC).timestamp()
+        self.since = max(created, now - retention_days * 86400) if retention_days else created
+        self.events = [(r["start"], format_line(r, fields)) for r in records if r["start"] >= self.since]
         self.fields = list(fields)
         self.queries: list[tuple[str, int, int]] = []
         self._results: dict[str, list] = {}
 
+    def describe_log_groups(self, logGroupNamePrefix):  # noqa: N803 — boto names
+        """The group asked for and, as a prefix finds, a longer-named one with settings of its own."""
+        group = {"logGroupName": logGroupNamePrefix, "creationTime": int(self.created * 1000)}
+        if self.retention_days:  # AWS leaves the key out of a group that keeps its records for good
+            group["retentionInDays"] = self.retention_days
+        return {"logGroups": [group, {"logGroupName": logGroupNamePrefix + "-2", "creationTime": 0, "retentionInDays": 1}]}
+
     def start_query(self, logGroupName, startTime, endTime, queryString):  # noqa: N803 — boto names
+        if endTime < self.since:
+            raise ClientError({"Error": {"Code": "MalformedQueryException", "Message": (
+                "Query's end date and time is either before the log groups creation time or exceeds the log groups "
+                "log retention settings")}}, "StartQuery")
         self.queries.append((queryString, startTime, endTime))
         qid = f"q{len(self.queries)}"
         self._results[qid] = self._run(queryString, startTime, endTime)

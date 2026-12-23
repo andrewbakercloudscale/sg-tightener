@@ -80,9 +80,10 @@ a planned tightening, a post-change check, and a live incident.
      revoked with nothing in their place. Confirm each one is really unused.
    - **`skipped_groups`**: groups left alone on purpose, each with a reason
      (outside the flow logs' coverage, an NLB behind a PrivateLink endpoint
-     service, or on no network interface). Tighten those by other means, for
-     example from the consumers' own flow logs; a group on no interface can
-     be planned once something uses it and its traffic has been logged.
+     service, or on no network interface or only on ones attached to
+     nothing that saw no traffic). Tighten those by other means, for example
+     from the consumers' own flow logs; a group on no interface, or only on
+     unattached ones, can be planned once something uses it and its traffic has been logged.
    - Is `port_merge_flagged` true? Then several port ranges share sources and
      could be merged by hand.
    - Delete groups you are not ready to change from the `groups` array.

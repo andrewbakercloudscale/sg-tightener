@@ -167,7 +167,7 @@ Read accepted flows and write the observed source addresses.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--region` | required | AWS region |
-| `--days` | `90` | How far back to read |
+| `--days` | `90` | How far back to read. A log group that keeps fewer days, or was created since, gives fewer: `approved.json` then records the days it can hold, with a warning. An S3 bucket's lifecycle rules are not checked |
 | `--log-group` | | CloudWatch Logs group with VPC flow logs |
 | `--s3-bucket` | | S3 bucket with VPC flow logs, as text (gzip or not). An object in the window that is not text fails the read once every object has been tried. A Parquet object fails it at once: only the console and `sg_review` read those, when the flow log uses Hive-compatible partitions and Athena is set up for its bucket and prefix ([flow-logs-s3.md](flow-logs-s3.md)). A flow log that delivers Parquet does not count as coverage, so `plan` leaves alone the groups no text flow log covers |
 | `--s3-prefix` | | Prefix inside the bucket, e.g. `AWSLogs/123456789012/vpcflowlogs`. Every object whose key starts with it and that was written in the window is read, so it must match flow-log text only |
