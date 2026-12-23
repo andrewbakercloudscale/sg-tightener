@@ -165,10 +165,13 @@ class FakeLogs:
     With ``created`` (epoch seconds) or ``retention_days`` the log group holds
     nothing older, and a query that ends before what it holds is refused, as
     the real service does.
+
+    ``quiet`` interfaces are up without traffic: their streams get NODATA records only, up to now.
     """
 
     def __init__(self, records: list[dict], fields: Sequence[str], created: float = 0,
-                 retention_days: int | None = None):
+                 retention_days: int | None = None, quiet: Sequence[str] = ()):
+        self.quiet, self.stream_pages = quiet, 0
         self.created, self.retention_days = created, retention_days
         now = dt.datetime.now(UTC).timestamp()
         self.since = max(created, now - retention_days * 86400) if retention_days else created
@@ -183,6 +186,24 @@ class FakeLogs:
         if self.retention_days:  # AWS leaves the key out of a group that keeps its records for good
             group["retentionInDays"] = self.retention_days
         return {"logGroups": [group, {"logGroupName": logGroupNamePrefix + "-2", "creationTime": 0, "retentionInDays": 1}]}
+
+    def get_paginator(self, op):
+        assert op == "describe_log_streams"
+        return self
+
+    def paginate(self, logGroupName, orderBy, descending):  # noqa: N803 — boto names
+        """A stream for each interface, the last written first, two a page. AWS does not say where it lists one that
+        never got a record, so one comes first and one last."""
+        assert orderBy == "LastEventTime" and descending is True
+        at, last = self.fields.index("interface-id"), dict.fromkeys(self.quiet, dt.datetime.now(UTC).timestamp())
+        for ts, line in self.events:
+            last[line.split()[at]] = max(ts, last.get(line.split()[at], 0))
+        streams = [{"logStreamName": "eni-0new-all"}]
+        streams += [{"logStreamName": f"{eni}-all", "lastEventTimestamp": int(ts * 1000)}
+                   for eni, ts in sorted(last.items(), key=lambda x: -x[1])] + [{"logStreamName": "eni-0empty-all"}]
+        for i in range(0, len(streams), 2):
+            self.stream_pages += 1
+            yield {"logStreams": streams[i:i + 2]}
 
     def start_query(self, logGroupName, startTime, endTime, queryString):  # noqa: N803 — boto names
         if endTime < self.since:

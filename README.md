@@ -268,7 +268,7 @@ refers to them by id ([why](#security-groups-live-in-a-local-database-not-in-ter
 | | Rules already at `/24` or narrower |
 | | Groups on a Network Load Balancer behind a PrivateLink endpoint service (consumers' addresses are not in your flow logs) |
 | | Groups whose interfaces are not covered by the flow logs analysed |
-| | Groups on no network interface (launch templates, scaled to zero, standby), or only on interfaces attached to nothing that saw none: no traffic can reach them, so none seen is not evidence |
+| | Groups on no network interface (launch templates, scaled to zero, standby), or only on interfaces attached to nothing or on stopped instances that saw none: no traffic can reach them, so none seen is not evidence |
 
 The `/24` cut-off is configurable with `--prefix-threshold`. Held-back groups
 are listed in the plan under `skipped_groups` with the reason. Replacements
