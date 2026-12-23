@@ -9,6 +9,7 @@ import random
 import re
 
 import pytest
+from botocore.exceptions import ClientError
 
 import sg_tightener
 import sg_viz
@@ -68,6 +69,37 @@ class TestRunInsightsQuery:
         leaves = [s for s in spans if not any(o != s and o[0] >= s[0] and o[1] <= s[1] for o in spans)]
         for (s1, e1), (s2, _e2) in zip(leaves, leaves[1:]):
             assert e1 < s2
+
+    def test_an_older_half_the_group_no_longer_holds_is_empty_and_said(self, monkeypatch, caplog):
+        """The whole window was answered, so the group holds some of it: the half AWS refuses holds nothing."""
+        monkeypatch.setattr(sg_tightener, "INSIGHTS_ROW_LIMIT", 50)
+        kept_from = T0 + dt.timedelta(hours=18)
+        logs = FakeLogs(_records(60), DEFAULT_LOG_FORMAT_FIELDS, created=kept_from.timestamp())
+        q, col = sg_tightener.build_cloudwatch_query(DEFAULT_LOG_FORMAT_FIELDS)
+        with caplog.at_level("WARNING", logger=sg_tightener.LOG.name):
+            rows = run_insights_query(logs, "lg", q, T0, T0 + dt.timedelta(days=1), min_window=dt.timedelta(seconds=1))
+        assert len({r[col] for r in rows}) == 60
+        assert "lg holds nothing from 2026-11-01T00:00:00+00:00 to 2026-11-01T12:00:00+00:00" in caplog.text
+
+    def test_a_whole_window_the_group_does_not_hold_is_still_an_error(self):
+        logs = FakeLogs([], DEFAULT_LOG_FORMAT_FIELDS, created=(T0 + dt.timedelta(days=9)).timestamp())
+        with pytest.raises(ClientError, match="retention"):
+            run_insights_query(logs, "lg", "stats count() by srcAddr", T0, T0 + dt.timedelta(days=1))
+
+    @pytest.mark.parametrize("code, message", [("MalformedQueryException", "unexpected symbol"),
+                                               ("AccessDeniedException", "a policy on log retention denies it")])
+    def test_any_other_refusal_of_a_half_is_still_an_error(self, monkeypatch, code, message):
+        monkeypatch.setattr(sg_tightener, "INSIGHTS_ROW_LIMIT", 50)
+
+        class Logs(FakeLogs):
+            def start_query(self, **kw):
+                if self.queries and kw["startTime"] == T0.timestamp():  # the older half only: the newer one answers
+                    raise ClientError({"Error": {"Code": code, "Message": message}}, "StartQuery")
+                return super().start_query(**kw)
+
+        q, _ = sg_tightener.build_cloudwatch_query(DEFAULT_LOG_FORMAT_FIELDS)
+        with pytest.raises(ClientError, match=message):
+            run_insights_query(Logs(_records(60), DEFAULT_LOG_FORMAT_FIELDS), "lg", q, T0, T0 + dt.timedelta(days=1))
 
     def test_refuses_when_even_the_smallest_window_is_full(self):
         logs = FakeLogs(_records(30, hours=1), DEFAULT_LOG_FORMAT_FIELDS)
@@ -1125,6 +1157,7 @@ def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(m
     holds every group back. Before, the Parquet flow log's VPC counted as covered by text it never wrote."""
     approved = _analyse_s3(monkeypatch, tmp_path, {"DestinationOptions": {"FileFormat": "parquet"}}, {"p/x.log": _FLOW_LINE})
     assert approved["ips"] == ["198.51.100.7"] and approved["flow_log_check"]["resources"] == []
+    assert not any("keeps its records" in w for w in approved["flow_log_check"]["warnings"]), "a bucket has no retention to ask"
     plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
     assert plan["groups"] == [] and sorted(g["group_id"] for g in plan["skipped_groups"]) == ["sg-1", "sg-2"]
 
@@ -1381,6 +1414,67 @@ class TestGroupsOnNoInterface:
         plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
         assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
         assert [(g["group_id"], g["reason"]) for g in plan["skipped_groups"]] == [("sg-off", sg_tightener.NO_INTERFACE_REASON)]
+
+
+class TestAnalyseCountsOnlyTheDaysTheLogGroupHolds:
+    """A log group that keeps 7 days, read with --days 30, holds 7: approved.json must not claim 30."""
+
+    @staticmethod
+    def _analyse(monkeypatch, tmp_path, days=30, talks=None, **group):
+        """approved.json from a log group with one client a day (10.1.0.<days ago>) for the last 30 days."""
+        now = int(dt.datetime.now(UTC).timestamp())
+        records = [{"src": f"10.1.0.{d}", "dst": "10.0.0.10", "srcport": 40000, "dstport": 5432, "protocol": "6",
+                    "packets": 1, "bytes": 60, "start": now - d * 86400 - 3600, "end": now, "action": "ACCEPT",
+                    "interface": "eni-db"} for d in (range(30) if talks is None else talks)]
+        logs = group.pop("logs", FakeLogs)(records, RECOMMENDED_FIELDS, **group)
+        monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: logs)
+        monkeypatch.setattr(sg_tightener, "preflight_flow_logs", lambda cfg: sg_tightener.FlowLogCheck(
+            fields=RECOMMENDED_FIELDS, warnings=["one from the preflight"], errors=[], verified=True, resources=["vpc-1"]))
+        out = sg_tightener.run_analyse(AnalyseConfig(region="eu-west-1", days=days, log_group="flow", s3_bucket=None,
+                                                     s3_prefix=None, out_path=str(tmp_path / "approved.json")))
+        assert out["flow_log_check"]["warnings"][0] == "one from the preflight"
+        return out, out["flow_log_check"]["warnings"][1:], logs
+
+    def test_retention_shorter_than_the_window_gives_the_days_kept_and_a_warning(self, monkeypatch, tmp_path, caplog):
+        out, warnings, _ = self._analyse(monkeypatch, tmp_path, retention_days=7)
+        assert out["days"] == 7 and len(out["ips"]) == 7
+        assert len(warnings) == 1 and "7 whole days of the 30" in warnings[0] and "keeps 7 days" in warnings[0]
+        assert warnings[0] in caplog.text
+
+    def test_a_group_created_inside_the_window_gives_the_days_since(self, monkeypatch, tmp_path):
+        created = dt.datetime.now(UTC).timestamp() - 3.5 * 86400
+        out, warnings, _ = self._analyse(monkeypatch, tmp_path, created=created, retention_days=14)
+        assert out["days"] == 3 and len(out["ips"]) == 4
+        assert len(warnings) == 1 and "3 whole days of the 30" in warnings[0] and "created" in warnings[0]
+
+    @pytest.mark.parametrize("group", [{}, {"retention_days": 30}, {"retention_days": 90}],
+                             ids=["kept-for-good", "as-long-as-the-window", "longer"])
+    def test_a_group_that_holds_the_window_gives_every_day_and_no_warning(self, monkeypatch, tmp_path, group):
+        out, warnings, _ = self._analyse(monkeypatch, tmp_path, **group)
+        assert out["days"] == 30 and len(out["ips"]) == 30 and warnings == []
+
+    def test_quiet_days_inside_the_retention_still_count(self, monkeypatch, tmp_path):
+        out, _, _ = self._analyse(monkeypatch, tmp_path, retention_days=7, talks=[0])
+        assert out["days"] == 7 and out["ips"] == ["10.1.0.0"]
+
+    def test_a_full_answer_is_split_without_asking_for_time_the_group_does_not_hold(self, monkeypatch, tmp_path):
+        """The older half of a 30-day window ends before a 7-day group's oldest record: AWS refuses that query."""
+        monkeypatch.setattr(sg_tightener, "INSIGHTS_ROW_LIMIT", 5)
+        out, _, logs = self._analyse(monkeypatch, tmp_path, retention_days=7)
+        assert len(out["ips"]) == 7 and len(logs.queries) > 1
+
+    @pytest.mark.parametrize("answer", [ConnectionError("AccessDenied"), {"logGroups": [{"logGroupName": "flow-2"}]}],
+                             ids=["refused", "only-a-longer-name"])
+    def test_retention_that_cannot_be_read_is_said_and_the_days_asked_for_are_kept(self, monkeypatch, tmp_path, answer):
+        class Logs(FakeLogs):
+            def describe_log_groups(self, **_):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        out, warnings, _ = self._analyse(monkeypatch, tmp_path, logs=Logs)
+        assert out["days"] == 30 and len(warnings) == 1
+        assert "logs:DescribeLogGroups" in warnings[0] and "may hold fewer than 30 days" in warnings[0]
 
 
 class TestMinPrefix:

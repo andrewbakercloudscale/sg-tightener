@@ -1049,6 +1049,8 @@ def run_insights_query(
 
     Raises RuntimeError when the query fails, or when a window of
     ``min_window`` still reaches the limit (refuse rather than truncate).
+    The older half of a split that the log group no longer holds, or never
+    did, gives no rows and a warning.
     Rows are returned as {field: value} dicts.
     """
     limit = INSIGHTS_ROW_LIMIT if limit is None else limit
@@ -1089,8 +1091,18 @@ def run_insights_query(
         "Logs Insights hit its %d-row limit for %s to %s; splitting the window",
         limit, start.isoformat(), end.isoformat(),
     )
-    first = run_insights_query(logs, log_group, query, start, mid, limit=limit,
-                               min_window=min_window, poll_seconds=poll_seconds, sleep=sleep)
+    try:
+        first = run_insights_query(logs, log_group, query, start, mid, limit=limit,
+                                   min_window=min_window, poll_seconds=poll_seconds, sleep=sleep)
+    except botocore.exceptions.ClientError as exc:
+        # AWS refuses a window that ends before the group was created or past its retention. It answered the whole
+        # window, so the group holds the later part of it and nothing of this half.
+        if (exc.response.get("Error", {}).get("Code") != "MalformedQueryException"
+                or not ("creation time" in str(exc) or "retention" in str(exc))):
+            raise
+        LOG.warning("%s holds nothing from %s to %s: before it was created, or older than its retention",
+                    log_group, start.isoformat(), mid.isoformat())
+        first = []
     second = run_insights_query(logs, log_group, query, mid + dt.timedelta(seconds=1), end,
                                 limit=limit, min_window=min_window,
                                 poll_seconds=poll_seconds, sleep=sleep)
@@ -1387,6 +1399,31 @@ def preflight_flow_logs(cfg: AnalyseConfig) -> FlowLogCheck:
     return check
 
 
+def _days_held(cfg: AnalyseConfig) -> tuple[int, str | None]:
+    """How many whole days of ``cfg``'s window its log group can hold, and a warning when that is not all of
+    them or cannot be told. Not noticed: a flow log started later than its group, and what had expired before a
+    retention was raised."""
+    start, end = cfg.window()
+    try:  # by prefix: a lookup by pattern leaves retentionInDays out. The exact name sorts first
+        found = _client("logs", cfg.region).describe_log_groups(logGroupNamePrefix=cfg.log_group)["logGroups"]
+        group = next((g for g in found if g["logGroupName"] == cfg.log_group), None)
+        if group is None:
+            raise LookupError(f"no log group {cfg.log_group}")
+    except Exception as exc:  # noqa: BLE001 — any failure means "cannot tell": said, not fatal
+        return cfg.days, (f"could not check how long {cfg.log_group} keeps its records (logs:DescribeLogGroups: "
+                          f"{exc}): it may hold fewer than {cfg.days} days")
+    since = dt.datetime.fromtimestamp(group.get("creationTime", 0) / 1000, dt.timezone.utc)
+    why = "it was created then"
+    kept = group.get("retentionInDays")  # absent when it keeps them for good
+    if kept and end - dt.timedelta(days=kept) > since:
+        since, why = end - dt.timedelta(days=kept), f"it keeps {kept} days"
+    if since <= start:
+        return cfg.days, None
+    days = (end - since).days
+    return days, (f"{cfg.log_group} can hold records from {since:%Y-%m-%d %H:%M} UTC only ({why}): {days} whole days "
+                  f"of the {cfg.days} asked for. A rule used only before that looks unused to plan")
+
+
 def run_analyse(cfg: AnalyseConfig) -> dict:
     if not cfg.log_group and not cfg.s3_bucket:
         raise ValueError("either --log-group or --s3-bucket is required")
@@ -1394,6 +1431,10 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     # Preflight: verify the flow logs feeding this destination can actually
     # answer "who talks to these instances" before writing any approved list.
     check = preflight_flow_logs(cfg)
+    days, short = _days_held(cfg) if cfg.log_group else (cfg.days, None)
+    if short:
+        LOG.warning("%s", short)
+        check.warnings.append(short)
 
     # Record which destination (address and port) each source reached, so
     # plan can give each group only the sources that reached its interfaces.
@@ -1425,7 +1466,7 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     payload = {
         "schema": APPROVED_SCHEMA_V2 if flows is not None else APPROVED_SCHEMA_V1,
         "region": cfg.region,
-        "days": cfg.days,
+        "days": days,
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "source": "cloudwatch" if cfg.log_group else "s3",
         "flow_log_check": {
