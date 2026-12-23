@@ -15,6 +15,9 @@ import pytest
 boto3 = pytest.importorskip("boto3")
 moto = pytest.importorskip("moto")
 
+import moto.ec2.models  # noqa: E402
+from moto.core import DEFAULT_ACCOUNT_ID as ACCOUNT_ID  # noqa: E402
+
 import sg_extend  # noqa: E402
 import sg_tightener  # noqa: E402
 from tests.fixtures.flowgen import FakeLogs, Talker, Topology, Interface, generate_records  # noqa: E402
@@ -91,6 +94,9 @@ def estate(aws, monkeypatch):
     for ip, group in {"10.4.1.20": "db", "10.4.2.10": "api", "10.4.2.11": "api"}.items():
         eni = ec2.create_network_interface(SubnetId=subnet, PrivateIpAddress=ip, Groups=[groups[group]])
         enis[ip] = eni["NetworkInterface"]["NetworkInterfaceId"]
+        # in use, as a server's interface is: moto leaves one it created available, and plan holds back a group only
+        # on such interfaces when no flow is tied to them
+        moto.ec2.models.ec2_backends[ACCOUNT_ID][REGION].get_network_interface(enis[ip]).status = "in-use"
 
     est = Estate(ec2, vpc, groups, enis)
 

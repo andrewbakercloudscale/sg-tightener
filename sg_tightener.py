@@ -1947,6 +1947,8 @@ REPLIES_ONLY_REASON = ("only approved scanners and replies to this group's own c
                        "was seen, and a port alone cannot tell a reply from a client of a service on a high port")
 NO_INTERFACE_REASON = ("on no network interface: no traffic can reach it, so the flow log says nothing about "
                        "its rules")
+UNATTACHED_REASON = ("only on network interfaces attached to nothing (available), with no flow tied to them: none can "
+                     "reach it now, and none seen is not evidence that its rules are unused")
 
 
 def _permission(proto, from_port, to_port, ranges: list[dict], ranges6: list[dict] | None = None) -> dict:
@@ -2041,8 +2043,9 @@ def build_plan(
     under ``skipped_groups``. So is a group that no interface in
     ``interfaces`` carries (launch templates, groups scaled to zero, standby):
     nothing could reach it, so no traffic is not evidence that its rules are
-    unused. Without ``interfaces`` that cannot be known and no group is held
-    back for it.
+    unused. The same goes for a group whose interfaces are all attached to
+    nothing (Status ``available``) and saw no traffic in ``flows``. Without
+    ``interfaces`` neither can be known and no group is held back for it.
 
     ``min_prefix`` is the narrowest IPv4 replacement to write: a source is
     granted as its /``min_prefix`` block (still inside the original rule, and
@@ -2115,6 +2118,12 @@ def build_plan(
     by_group, everywhere, attribution = _attribute_flows(
         [str(a) for a in _normalise_ips(approved_ips)] + [str(a) for a in _normalise_ips6(approved_ips)],
         flows, interfaces)
+    if interfaces is not None:
+        attached = {g.get("GroupId") for eni in interfaces if eni.get("Status") != "available"
+                    for g in eni.get("Groups", [])}
+        for sg in sgs:  # one detached since its traffic was logged has evidence, and is planned on it
+            if sg["GroupId"] not in attached and not by_group.get(sg["GroupId"]):
+                skip.setdefault(sg["GroupId"], UNATTACHED_REASON)
 
     private_cache: dict[str, ipaddress.IPv4Address | None] = {}
 
@@ -2414,8 +2423,9 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     Four kinds of group are never planned (see ``skipped_groups``): groups the
     analysed flow logs do not cover, groups on NLBs behind PrivateLink
     endpoint services, whose consumers no flow log here can show, groups
-    on no network interface, and groups reached only by replies and
-    approved scanners (see build_plan).
+    on no network interface or only on ones attached to nothing that saw no
+    traffic, and groups reached only by replies and approved scanners (see
+    build_plan).
 
     When approved.json does not record that coverage, planning would revoke
     rules on groups no flow log saw, so it is refused unless ``coverage_check``
