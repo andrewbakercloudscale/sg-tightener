@@ -86,7 +86,7 @@ def test_a_restart_keeps_the_prices_already_worked_out(setup, monkeypatch):
     assert b2["status"] == "confirm" and b2["to_read"] == 4 and b2["cost"] == b["cost"]
     assert all("not priced again" in j["lines"][-1] for j in c2.job_list())
     ran = []
-    monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None:
+    monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None, **_:
                         ran.append(len(tasks)) or {"done": len(tasks), "bytes": 1e9})
     c2.read_all_confirm({})
     assert _wait(c2, "running")["status"] == "done" and ran == [2, 2, 2, 2]

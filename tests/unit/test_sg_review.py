@@ -27,6 +27,13 @@ def _data_dir(tmp_path_factory):
 ACCT = demo_sg.ACCOUNT
 
 
+@pytest.fixture(autouse=True)
+def _rows_cap(monkeypatch):
+    """The splitting tests fill the row limit: at the real 100,000 they run ten times longer for the same check.
+    test_insights_paging.py tests the real limit."""
+    monkeypatch.setattr(sg_review, "ROWS", 10_000)
+
+
 # ------------------------------------------------------------------------------------------ planning
 def test_plan_slices_hourly_six_hourly_daily_and_fills_only_the_gap():
     one = sg_review.plan(NOW, 1)
@@ -402,8 +409,8 @@ def test_a_region_too_busy_for_any_split_is_read_in_whole_slices_after_the_first
 
 def test_a_minute_slice_learned_before_is_dropped_and_the_estimate_prices_long_slices():
     start = 1_790_000_000 // 3600 * 3600
-    entry = {"slice": 56}
-    assert sg_review._whole(entry) and entry == {"whole": 1}
+    entry = {"slice": 56, "rows": sg_review.ROWS}
+    assert sg_review._whole(entry) and entry == {"whole": 1, "rows": sg_review.ROWS}
     doc = sg_review.new_doc("111122223333", "")
     doc["chunks"] = [{"r": "x", "s": start, "e": start + 3600, "st": "cut", "b": 47e9, "rows": [], "pub": []},
                      {"r": "x", "s": start + 3600, "e": start + 3656, "st": "cut", "b": 3.2e9, "rows": [], "pub": []}]
@@ -1041,7 +1048,7 @@ class _PartlyFailingLogs(_FakeLogs):
         self.results += 1
         kw = self.q[queryId]
         outbound = kw["queryString"] == sg_review.egress_query(_OUT_FMT, [])
-        if self.status and (kw["logGroupNames"] == ["bad"] or (outbound and kw["logGroupNames"] == [self.bad_outbound])):
+        if self.status and (kw["logGroupIdentifiers"] == ["bad"] or (outbound and kw["logGroupIdentifiers"] == [self.bad_outbound])):
             return {"status": self.status, "statistics": {"bytesScanned": 1000.0}, "results": []}
         res = super().get_query_results(queryId)
         cells = {"src": "198.51.100.7", "dst": "10.0.1.1", "eni": "eni-1", "proto": "6", "dport": "22", "port": "22",
@@ -1094,11 +1101,11 @@ def test_a_slice_too_busy_to_split_with_a_failed_query_is_failed_not_kept_as_its
 def test_after_a_failed_query_the_slices_other_queries_are_not_asked_for():
     logs = _PartlyFailingLogs()
     sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [_BAD_SET, _GOOD_SET], [], egress=True)
-    assert {kw["logGroupNames"][0] for kw in logs.q.values()} == {"bad"}, "the good set would be billed and thrown away"
+    assert {kw["logGroupIdentifiers"][0] for kw in logs.q.values()} == {"bad"}, "the good set would be billed and thrown away"
     logs = _PartlyFailingLogs(bad_outbound="g2")
     sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [{**_OUT_SET, "groups": ["g2"]}, _OUT_SET], [],
                          egress=True)  # fmt: skip
-    assert {kw["logGroupNames"][0] for kw in logs.q.values()} == {"g2"}
+    assert {kw["logGroupIdentifiers"][0] for kw in logs.q.values()} == {"g2"}
 
 
 def _run_read(logs, doc, qsets):
@@ -1274,7 +1281,7 @@ def test_hours_cut_at_the_row_limit_still_narrow_the_rule():
     assert not any(r["status"] == "incomplete" for r in rep["rules"])
     by = {(r["gname"], r["source"]): r for r in rep["rules"]}
     sftp = by[("partner-sftp", "203.0.113.0/24")]
-    assert sftp["status"] == "tighten" and sftp["suggest"] and sftp["cut"] and "10,000" in sftp["note"]
+    assert sftp["status"] == "tighten" and sftp["suggest"] and sftp["cut"] and "cut at the row limit" in sftp["note"]
     assert by[("payments-db", "172.16.0.0/12")]["status"] == "unused"
 
 
@@ -1506,10 +1513,10 @@ class _Logs:
     def __init__(self):
         self.calls, self.qs = [], {}
 
-    def start_query(self, logGroupNames, **_):
-        self.calls.append(list(logGroupNames))
+    def start_query(self, logGroupIdentifiers, **_):
+        self.calls.append(list(logGroupIdentifiers))
         qid = str(len(self.calls))
-        self.qs[qid] = "vpc-flow-55" in logGroupNames
+        self.qs[qid] = "vpc-flow-55" in logGroupIdentifiers
         return {"queryId": qid}
 
     def get_query_results(self, queryId):

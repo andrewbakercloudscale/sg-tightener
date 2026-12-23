@@ -127,7 +127,7 @@ The database holds a year of flow-log reads. **Health → Disk space** warns und
 
 1. Check nothing is reading: **Support → Health → Read of many accounts** says *none under way*,
    *finished* or *stopped* (or `curl -s http://127.0.0.1:8765/api/health`).
-2. `git pull`, then `python sg_console.py install`. The console restarts; an open page reconnects by itself.
+2. `git pull`, then `./install.sh` (or `pip install -r requirements.txt` in the venv: a release can need newer packages, such as botocore 1.42.96 or later for Logs Insights reads past 10,000 rows), then `python sg_console.py install`. The console restarts; an open page reconnects by itself.
 3. **Support → Health** shows the new version. The activity log records the stop and the start.
 
 If the activity log says *the console before this one ended without stopping*, the previous run crashed or

@@ -4447,7 +4447,7 @@ def read_slices(account: str, name: str, sess, tasks: list, days: int, now: floa
     if not creds:  # in this process (a test's stand-in read, or a session without plain credentials)
         doc = sg_review.load_for_read(account) or sg_review.new_doc(account, name)
         try:
-            return sg_review.run_read(sess, doc, tasks, days, now, stop.is_set, progress)
+            return sg_review.run_read(sess, doc, tasks, days, now, stop.is_set, progress, keep_rows=False)
         finally:
             del doc
 
