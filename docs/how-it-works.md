@@ -27,7 +27,9 @@ and which safety checks stand between a plan and your production network.
 `analyse` reads VPC flow logs for the last `--days` (default 90) from either a
 CloudWatch Logs group (via Logs Insights) or an S3 bucket, keeps records whose
 action is `ACCEPT`, and writes every distinct source IPv4 address to
-`approved.json`.
+`approved.json`. A log group that keeps fewer days than `--days`, or was
+created since, cannot answer for the rest: `analyse` warns and records the
+days the group can hold. Read that before trusting `removed_without_evidence`.
 
 Before reading a single record it runs a **flow-log preflight**:
 `ec2:DescribeFlowLogs` finds the flow logs that deliver to your log group or
