@@ -1014,6 +1014,7 @@ RANGES = {
 }
 LAG = 900  # flow logs reach CloudWatch up to ~10 minutes late: the newest quarter hour is left for the next read
 TAIL_LAG = 300  # watch also reads from the last full hour up to five minutes ago ("tail" slices), to alert in minutes
+SAVE_ROWS = 500_000  # a read saves once this many rows wait, not only every dozen slices: a busy hour alone can hold more
 WORKERS = 8  # slices of one account read at once: well inside the Logs Insights concurrent-query quota
 REGION_WORKERS = 8  # regions read at once in one account: each region has its own API limits
 # regions worked on at once in the whole process: pricing six accounts at a time ran 6 x 8 = 48 threads parsing
@@ -1533,6 +1534,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         tick(nbytes, e - s)
     if errors:  # a query failed, so part of these hours is missing: none of it is kept and the next read asks again
         rows, pub, egr, rst, cut, pub_cut = [], [], [], [], False, False
+    sg_store._share(rows + egr, {})  # up to 8 busy hours are held at once until they are saved
     st = "failed" if errors else ("cut" if cut else "ok")
     top = cut and hint is not None and region in hint.get("_whole", ())
     out = {"r": region, "s": s, "e": e, "st": st, "b": nbytes, "rows": rows, "pub": pub, "pc": pub_cut,
@@ -4841,10 +4843,10 @@ def plan_tail(doc: dict, regions: Sequence[str], now: float) -> list[tuple]:
 
 def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancelled=lambda: False, progress=None,
              keep_rows: bool = True, logs_sess=None) -> dict:
-    """Read the slices into ``doc`` (saved every dozen slices and at the end). A task with a sixth element
-    True is a tail slice: its chunks are marked so the hourly read replaces them. ``keep_rows=False`` drops each
+    """Read the slices into ``doc`` (saved every dozen slices, or SAVE_ROWS rows, and at the end). A task with a
+    sixth element True is a tail slice: its chunks are marked so the hourly read replaces them. ``keep_rows=False`` drops each
     slice's flow-log rows from ``doc`` once saved (save never writes a saved slice again): a read process then
-    holds a dozen slices' rows, not a week of a busy account's (8 of those filled 29 GB of memory and swap).
+    holds the rows not saved yet, not a week of a busy account's (8 of those filled 29 GB of memory and swap).
     ``logs_sess``: a session in a CloudWatch monitoring account the account is linked to, which runs the queries
     and reads the account's log groups by ARN (``logs_groups``); the account's own ``sess`` otherwise."""
     lock = threading.Lock()
@@ -4860,11 +4862,17 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
             if progress:
                 progress(state["done"], len(tasks), state["bytes"], state["secs"])
 
-    def one(task):
-        region, s, e, qsets, vpcs, *rest = task
-        tail = bool(rest and rest[0])
+    def keep(now=False):  # under the lock
+        waiting = sum(len(c.get(k) or ()) for c in doc["chunks"] if "k" not in c for k in ("rows", "pub", "rst", "egr"))
+        if now or waiting >= SAVE_ROWS:
+            save(doc)
+            if not keep_rows:
+                _shed_rows(doc)
+
+    def read(region, s, e, qsets, vpcs, tail=False) -> bool:
+        """Read one slice into ``doc``. False: stopped part way."""
         if cancelled():
-            return
+            return False
         with lock:
             logs = clients.get(region) or clients.setdefault(
                 region, (logs_sess or sess).client("logs", region_name=region, config=BOTO_CONFIG)
@@ -4901,15 +4909,23 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
                 chunk["bw"] = sum(c["b"] + c.get("bw", 0) for c in old)
             with lock:
                 doc["chunks"].append(chunk)
-        if cancelled() and sum(c["e"] - c["s"] for c in got) < e - s:  # stopped part way: not counted as read
-            return
+        with lock:
+            keep()
+        return not (cancelled() and sum(c["e"] - c["s"] for c in got) < e - s)
+
+    def one(task):
+        region, s, e, *rest = task
+        # where an hour fills a query, a six-hour or day-long slice is read, and so can be saved, an hour at a time.
+        # shortcut: up to WORKERS long slices that start before an hour has filled are still held whole; have
+        # read_chunk hand over each piece as it is read if that is ever too much
+        busy = region in hint and hint[region] <= HOUR and region not in hint["_whole"]
+        if not all(read(region, a, b, *rest) for a, b in reversed(_pieces(s, e, HOUR if busy else None))):
+            return  # stopped part way: not counted as read
         with lock:
             state["done"] += 1
             done = state["done"]
             if done % 12 == 0:
-                save(doc)
-                if not keep_rows:
-                    _shed_rows(doc)
+                keep(now=True)
             if progress:
                 progress(done, len(tasks), state["bytes"], state["secs"])
         print(f"\r  {done} of {len(tasks)} slices · {_gb(state['bytes'])} scanned, "
@@ -4931,6 +4947,8 @@ def _shed_rows(doc: dict) -> None:
         if c.get("k") is not None:
             for key in ("rows", "pub", "rst"):
                 c.pop(key, None)
+            if "egr" in c:  # the key stays: it says the slice was read with outbound
+                c["egr"] = []
 
 
 def _gb(n: float) -> str:
@@ -5088,7 +5106,7 @@ def cmd_read(args) -> int:
             name = aliases[0] if aliases else ""
         except (ClientError, BotoCoreError):
             name = ""
-    doc = load(account) or new_doc(account, name)
+    doc = load_for_read(account) or new_doc(account, name)
     doc["name"] = name or doc.get("name", "")
     if getattr(args, "egress", False) and not doc.get("egress"):
         doc["egress"] = True
@@ -5114,7 +5132,7 @@ def cmd_read(args) -> int:
     stop = threading.Event()
     previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
     try:
-        state = run_read(sess, doc, tasks, args.days, now, stop.is_set, logs_sess=logs_sess)
+        state = run_read(sess, doc, tasks, args.days, now, stop.is_set, keep_rows=False, logs_sess=logs_sess)
     finally:
         signal.signal(signal.SIGINT, previous)
     failed = sum(1 for c in doc["chunks"] if c["st"] == "failed")

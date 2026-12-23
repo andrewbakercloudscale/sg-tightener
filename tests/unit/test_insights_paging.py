@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import time
 import tracemalloc
 from types import SimpleNamespace
 
@@ -12,7 +13,8 @@ from botocore.exceptions import ProfileNotFound
 
 import sg_review
 
-START = 1_790_000_000 // 3600 * 3600
+DAY = 86400
+START = int(time.time()) // 3600 * 3600 - 2 * DAY  # recent: a save drops slices over a year old
 
 
 @pytest.fixture(autouse=True)
@@ -282,3 +284,124 @@ def test_the_monitoring_session_is_made_once_and_a_wrong_profile_stops_the_read_
                               egress=False, yes=True)  # fmt: skip
     with pytest.raises(ProfileNotFound):  # before the account is asked for (NoCredentialsError) or anything read
         sg_review.cmd_read(args)
+
+
+def _waiting(monkeypatch):
+    """The flow-log rows, outbound ones too, that wait in memory at each save of a read."""
+    out, real = [], sg_review.save
+
+    def save(doc):
+        out.append(sum(len(c["rows"]) + len(c.get("egr", ())) for c in doc["chunks"] if "k" not in c))
+        real(doc)
+
+    monkeypatch.setattr(sg_review, "save", save)
+    monkeypatch.setattr(sg_review, "WORKERS", 1)  # so that no other slice is waiting too
+    return out
+
+
+def _tasks(*spans, qset=None):
+    """Slices of these lengths, one after the other."""
+    at, out = START, []
+    for span in spans:
+        out.append(("eu-west-1", at, at + span, [qset or {"format": None, "groups": ["g"]}], []))
+        at += span
+    return out
+
+
+@pytest.mark.parametrize("keep_rows", [False, True])
+def test_a_busy_read_is_saved_by_its_rows_not_only_every_dozen_slices(keep_rows, monkeypatch):
+    """Twelve slices of a busy VPC were 120,000 rows at 10,000 a slice. Read in full they are millions: held in
+    memory until the twelfth, then written in one go while every worker waits for the lock."""
+    waiting = _waiting(monkeypatch)
+    monkeypatch.setattr(sg_review, "SAVE_ROWS", 5)
+    doc = sg_review.new_doc("111122223333", "")
+    sg_review.run_read(_Sess(_PagedLogs(lambda span: 3)), doc, _tasks(*[3600] * 8), 1, START + 9 * 3600, keep_rows=keep_rows)
+    assert waiting == [6, 6, 6, 6, 0], "eight slices of 3 rows, saved once 5 or more wait, and once at the end"
+    assert [len(c.get("rows", ())) for c in doc["chunks"]] == [3 * keep_rows] * 8, "saved rows dropped only when asked"
+
+
+def test_a_long_slice_of_a_busy_region_is_saved_hour_by_hour(monkeypatch):
+    """A week's read has six-hour slices, a longer one a day's: whole, a busy day is over 10 million rows."""
+    waiting = _waiting(monkeypatch)
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    monkeypatch.setattr(sg_review, "SAVE_ROWS", 20)
+    logs, doc, seen = _PagedLogs(lambda span: 100 if span > 1800 else 10), sg_review.new_doc("111122223333", ""), []
+    state = sg_review.run_read(_Sess(logs), doc, _tasks(3600, 86400), 30, START + 2 * 86400, keep_rows=False,
+                               progress=lambda done, total, *_: seen.append((done, total)))  # fmt: skip
+    assert max(waiting) == 20 and sum(waiting) == 25 * 20, "more than an hour's rows waited for one save"
+    assert len(logs.starts) == 1 + 25 * 2, "the hour that filled, then every half hour once"
+    assert state["done"] == 2 and seen[-1] == (2, 2), "a day is still one slice of the progress"
+    assert sorted((c["s"], c["e"]) for c in doc["chunks"]) == [
+        (t, t + 1800) for t in range(START, START + 25 * 3600, 1800)]  # fmt: skip
+
+
+def test_a_region_too_busy_to_split_still_reads_a_long_slice_with_one_query(monkeypatch):
+    """Where even a minute fills a query, each slice keeps its busiest rows: hour by hour is 24 times the queries."""
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    logs, doc = _PagedLogs(lambda span: 100), sg_review.new_doc("111122223333", "")
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600, 86400), 30, START + 2 * 86400)
+    assert [s["startTime"] for s in logs.starts].count(START + 3600) == 1 and logs.starts[-1]["endTime"] == START + 90000 - 1
+    assert doc["chunks"][-1]["e"] - doc["chunks"][-1]["s"] == 86400
+
+
+def test_a_quiet_read_is_saved_every_dozen_slices(monkeypatch):
+    waiting = _waiting(monkeypatch)
+    sg_review.run_read(_Sess(_PagedLogs()), sg_review.new_doc("111122223333", ""), _tasks(*[3600] * 13), 1, START + DAY)
+    assert waiting == [24, 2], "two rows a slice: a save after twelve, and one at the end"
+
+
+def test_outbound_rows_count_towards_a_save_and_are_dropped_after_it(monkeypatch):
+    waiting = _waiting(monkeypatch)
+    monkeypatch.setattr(sg_review, "SAVE_ROWS", 10)
+    fmt = "${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${action} ${flow-direction}"
+
+    class Logs(_PagedLogs):
+        def get_query_results(self, queryId, nextToken=None):  # noqa: N803
+            res = super().get_query_results(queryId, nextToken)
+            outbound = self.q[queryId]["queryString"] == sg_review.egress_query(fmt, [])
+            return {**res, "results": [ROW] * 12} if outbound else res
+
+    doc = sg_review.new_doc("111122223333", "")
+    doc["egress"] = True
+    tasks = _tasks(3600, 3600, qset={"format": fmt, "groups": ["g"]})
+    sg_review.run_read(_Sess(Logs()), doc, tasks, 1, START + 9 * 3600, keep_rows=False)
+    assert len(waiting) == 3 and min(waiting[:2]) >= 12 and waiting[2] == 0, "outbound rows waited uncounted"
+    assert [c["egr"] for c in doc["chunks"]] == [[], []], "kept in memory, or no longer marked as read"
+    assert [len(c["egr"]) for c in sg_review.load("111122223333")["chunks"][-2:]] == [12, 12], "not saved"
+
+
+def test_the_repeated_values_of_a_slice_are_held_once():
+    """Rows repeat the same interfaces, addresses and ports: as separate strings a busy hour took 390 bytes a row."""
+    logs = _sdk_client(_PagedLogs(lambda span: 1000))
+    [c] = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": None, "groups": ["g"]}], [])
+    assert len(c["rows"]) == 1000 and c["rows"][999] == ["10.0.0.5", "10.0.1.1", "eni-1", "6", 443, "ACCEPT", 999]
+    assert [len({id(r[i]) for r in c["rows"]}) for i in range(6)] == [1] * 6, "a copy of the same value in every row"
+
+
+def test_the_read_command_holds_no_saved_rows(monkeypatch):
+    """`read` never uses the rows it saved, now or in an earlier read: a day of a busy VPC is over 10 million."""
+    logs, seen = _PagedLogs(), []
+
+    class Aws(_Sess):
+        def client(self, service, region_name=None, **_):
+            return self.logs if service == "logs" else SimpleNamespace(
+                get_caller_identity=lambda: {"Account": "111122223344"})  # fmt: skip
+
+    def run_read(sess, doc, *a, **kw):
+        seen.append([c for c in doc["chunks"] if "rows" in c])
+        state = real(sess, doc, *a, **kw)
+        seen.append(len(doc["chunks"]))
+        seen.append([c for c in doc["chunks"] if "rows" in c])
+        return state
+
+    real, hour = sg_review.run_read, iter(range(2))
+    monkeypatch.setattr(sg_review, "SAVE_ROWS", 1)
+    monkeypatch.setattr(sg_review, "run_read", run_read)
+    monkeypatch.setattr(sg_review, "_session", lambda p: Aws(logs))
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a: [
+        ("eu-west-1", s := START + next(hour) * 3600, s + 3600, [{"format": None, "groups": ["g"]}], [])])  # fmt: skip
+    args = argparse.Namespace(regions="eu-west-1", days=1, profile=None, logs_profile=None, name="x", egress=False, yes=True)
+    assert sg_review.cmd_read(args) == sg_review.cmd_read(args) == 0
+    assert seen == [[], 1, [], [], 2, []]
+    assert [len(c["rows"]) for c in sg_review.load("111122223344")["chunks"]] == [2, 2], "the rows were not saved"
