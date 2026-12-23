@@ -234,6 +234,16 @@ def test_an_asset_attached_to_nothing_keeps_the_rules_it_has(estate):
     assert len(plan["ingress"]) == 3
 
 
+@pytest.mark.parametrize("logged, removed", [([], 0), (None, 3)], ids=["no-record-at-all", "not-said"])
+def test_an_asset_that_logged_nothing_keeps_the_rules_it_has(estate, logged, removed):
+    """A stopped instance: its interface is in-use, but wrote no flow-log record."""
+    approved = {"flows": [], "ips": [], "flow_log_check": {"resources": [estate.vpc_id]}}
+    if logged is not None:
+        approved["interfaces_logged"] = logged
+    plan = sg_assets.plan_asset(estate.ec2, ACCOUNT_ID, REGION, approved, eni=estate.enis["10.4.2.10"])[0]
+    assert len(plan["narrowed"]["removed"]) == removed and len(plan["ingress"]) == 3 - removed
+
+
 def test_an_asset_keeps_flows_to_a_prefix_delegated_to_it(estate):
     """Pods get addresses from a prefix delegated to the node's interface. A flow to one of them with no interface
     id, or logged by an interface that is gone, is the asset's, as build_plan already reads it."""
