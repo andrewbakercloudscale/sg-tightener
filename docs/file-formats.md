@@ -125,7 +125,7 @@ Written by `plan` and `sg_compact plan`, read by `apply`.
 | `sender_side_records_ignored` | Per-group plans only: flows logged by an interface that does not own the destination (the sending side's copy); not evidence for any group |
 | `coverage_checked` | `true` when groups outside the analysed flow logs' coverage were held back; `false` when `plan --no-coverage-check` planned without knowing that coverage. Absent in plans written before it was recorded |
 | `gateway_hop_records_ignored` | Per-group plans only: flows to a gateway's interface in the region, which carries no security group (`InterfaceType` `transit_gateway`, `nat_gateway` (or the SDK model's `natGateway`), `gateway_load_balancer` or `gateway_load_balancer_endpoint`). No group's rule decided them, so they are not evidence for any group. A flow to any other interface with no group is counted under `unattributed_destinations` |
-| `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink), on no network interface, or reached only by replies to its own connections and approved scanners (`plan --scanner`) |
+| `skipped_groups` | Groups with eligible rules that were deliberately not planned, each with a `reason`: outside the analysed flow logs' coverage, on a Network Load Balancer behind a PrivateLink endpoint service (see how-it-works, PrivateLink), on no network interface, only on interfaces attached to nothing that saw no traffic, or reached only by replies to its own connections and approved scanners (`plan --scanner`) |
 
 `sg_compact` plans also carry `tool`, `region` and `ratio`.
 

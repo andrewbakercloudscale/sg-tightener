@@ -1477,6 +1477,41 @@ class TestAnalyseCountsOnlyTheDaysTheLogGroupHolds:
         assert "logs:DescribeLogGroups" in warnings[0] and "may hold fewer than 30 days" in warnings[0]
 
 
+class TestGroupsOnInterfacesAttachedToNothing:
+    """An interface attached to nothing (Status available) can receive no traffic either: a group whose
+    interfaces are all like that, and saw none, is held back, as a group on no interface is."""
+
+    SGS = [_group("sg-on", _rule(443, "10.0.0.0/8")), _group("sg-old", _rule(443, "10.0.0.0/8"))]
+    ON = {**_eni("10.9.9.9", "sg-on"), "Status": "in-use"}
+    FLOWS = [_flow("10.1.2.3", "10.9.9.9", 443)]
+
+    def _plan(self, *enis):
+        return build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=[self.ON, *enis])
+
+    def test_it_is_skipped_with_its_own_reason(self):
+        plan = self._plan({**_eni("10.0.0.12", "sg-old"), "Status": "available"},
+                          {**_eni("10.0.0.13", "sg-old"), "Status": "available"})
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on"]
+        assert plan["skipped_groups"] == [{"group_id": "sg-old", "group_name": "sg-old",
+                                           "reason": sg_tightener.UNATTACHED_REASON}]
+        assert plan["skipped_groups"][0]["reason"].startswith("only on network interfaces attached to nothing")
+
+    @pytest.mark.parametrize("status", ["in-use", "attaching", "detaching", None])
+    def test_one_interface_that_is_not_available_is_enough_to_plan_it(self, status):
+        other = _eni("10.0.0.13", "sg-old") if status is None else {**_eni("10.0.0.13", "sg-old"), "Status": status}
+        plan = self._plan({**_eni("10.0.0.12", "sg-old"), "Status": "available"}, other)
+        assert [g["group_id"] for g in plan["groups"]] == ["sg-on", "sg-old"] and plan["skipped_groups"] == []
+
+    def test_one_detached_since_its_traffic_was_logged_is_still_planned_on_it(self):
+        old = {**_eni("10.0.0.12", "sg-old"), "Status": "available"}
+        plan = build_plan(self.SGS, ["10.1.2.3", "10.1.2.4"], interfaces=[self.ON, old],
+                          flows=[*self.FLOWS, _flow("10.1.2.4", "10.0.0.12", 443)])
+        assert _granted(plan, "sg-old") == {(443, "10.1.2.4/32")} and plan["skipped_groups"] == []
+
+    def test_a_group_on_no_interface_keeps_its_own_reason(self):
+        assert [g["reason"] for g in self._plan()["skipped_groups"]] == [sg_tightener.NO_INTERFACE_REASON]
+
+
 class TestMinPrefix:
     """An optional floor on how narrow an IPv4 replacement may be: never past the rule it replaces."""
 
