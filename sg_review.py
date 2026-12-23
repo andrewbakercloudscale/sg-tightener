@@ -4919,6 +4919,9 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
         # shortcut: up to WORKERS long slices that start before an hour has filled are still held whole; have
         # read_chunk hand over each piece as it is read if that is ever too much
         busy = region in hint and hint[region] <= HOUR and region not in hint["_whole"]
+        with lock:  # read() drops the older slices a piece replaces: one that lies in two pieces would go with the first
+            busy = busy and not any(c["r"] == region and c["st"] != "failed" and c["s"] < e and c["e"] > s
+                                    and (c["s"] - s) // HOUR != (c["e"] - 1 - s) // HOUR for c in doc["chunks"])  # fmt: skip
         if not all(read(region, a, b, *rest) for a, b in reversed(_pieces(s, e, HOUR if busy else None))):
             return  # stopped part way: not counted as read
         with lock:

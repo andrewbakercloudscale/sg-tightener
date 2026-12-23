@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import boto3
 import pytest
 from botocore.awsrequest import AWSResponse
-from botocore.exceptions import ProfileNotFound
+from botocore.exceptions import ClientError, ProfileNotFound
 
 import sg_review
 
@@ -333,6 +333,41 @@ def test_a_long_slice_of_a_busy_region_is_saved_hour_by_hour(monkeypatch):
     assert state["done"] == 2 and seen[-1] == (2, 2), "a day is still one slice of the progress"
     assert sorted((c["s"], c["e"]) for c in doc["chunks"]) == [
         (t, t + 1800) for t in range(START, START + 25 * 3600, 1800)]  # fmt: skip
+
+
+def _read_again_until_the_sign_in_ends(monkeypatch, *old):
+    """A busy region's six-hour slice, read again over ``old`` slices (start, end, state): its newest hour reads, then
+    the sign-in runs out. The slices left, and how many rows waited at each save."""
+    waiting = _waiting(monkeypatch)
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    monkeypatch.setattr(sg_review, "SAVE_ROWS", 20)
+
+    class Logs(_PagedLogs):
+        def start_query(self, **kw):
+            if START + 3600 < kw["endTime"] + 1 <= START + 6 * 3600:
+                raise ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "x"}}, "StartQuery")
+            return super().start_query(**kw)
+
+    doc = sg_review.new_doc("111122223333", "")
+    doc["chunks"] += [{"r": "eu-west-1", "s": s, "e": e, "st": st, "b": 1, "rows": [], "pub": [], "pc": False}
+                      for s, e, st in old]  # fmt: skip
+    logs = Logs(lambda span: 100 if span > 1800 else 10)
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600, 6 * 3600), 7, START + DAY)
+    return [(c["s"], c["e"], c["st"]) for c in doc["chunks"]], waiting
+
+
+@pytest.mark.parametrize("start, end", [(1, 7), (5.5, 6.5)], ids=["six-hours", "over-the-edge-of-an-hour"])
+def test_an_older_cut_slice_does_not_go_with_the_first_hour_read_again(start, end, monkeypatch):
+    """Read again hour by hour, it was dropped as the newest hour landed, and the rest of its hours were lost."""
+    old = (START + int(start * 3600), START + int(end * 3600), "cut")
+    assert old in _read_again_until_the_sign_in_ends(monkeypatch, old)[0]
+
+
+def test_an_older_failed_slice_does_not_stop_the_reading_by_the_hour(monkeypatch):
+    """It holds no rows to lose, and after a read that failed throughout every slice has one."""
+    left, waiting = _read_again_until_the_sign_in_ends(monkeypatch, (START + 3600, START + 7 * 3600, "failed"))
+    assert (START + 6 * 3600, START + 6 * 3600 + 1800, "ok") in left, "the hour that was read is lost with the rest"
+    assert max(waiting) == 20
 
 
 def test_a_region_too_busy_to_split_still_reads_a_long_slice_with_one_query(monkeypatch):
