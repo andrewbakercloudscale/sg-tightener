@@ -1138,11 +1138,13 @@ def test_a_bucket_is_read_holding_each_flow_once(monkeypatch):
 
     entry = sg_tightener._flow_entry
     monkeypatch.setattr(sg_tightener, "_flow_entry", lambda *a: Row(entry(*a)))
-    other = _FLOW_LINE.replace(b"eni-0a", b"eni-0b")  # the same flow at another interface, as VPCs that share addresses log it
-    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": _FLOW_LINE * 500, "b.log": other * 500}))
+    line = _FLOW_LINE.replace(b"\n", b" ingress\n")
+    other = line.replace(b"eni-0a", b"eni-0b")  # the same flow at another interface, as VPCs that share addresses log it
+    sent = _FLOW_LINE.replace(b"198.51.100.7 10.0.0.5", b"10.0.0.5 198.51.100.9").replace(b"\n", b" egress\n")  # no client
+    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": line * 500, "b.log": other * 500 + sent}))
     monkeypatch.setattr(AnalyseConfig, "window", lambda self: (_S3_TIME, _S3_TIME))
     cfg = AnalyseConfig(region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="", out_path="x")
-    flows = sg_tightener._analyse_flows_from_s3(cfg, DEFAULT_LOG_FORMAT_FIELDS)
+    flows = sg_tightener._analyse_flows_from_s3(cfg, [*DEFAULT_LOG_FORMAT_FIELDS, "flow-direction"])
     assert [(f["src"], f["dstport"], f["interface"]) for f in flows] == [("198.51.100.7", 443, "eni-0a"), ("198.51.100.7", 443, "eni-0b")]
     assert most <= 5, f"{most} rows were held for two flows"
 
