@@ -386,6 +386,12 @@ class TestPerGroupPlan:
         plan = build_plan(sgs, ["10.4.9.50", "10.4.9.51"], flows=flows, interfaces=enis)
         assert _granted(plan, "sg-api") == {(9100, "10.4.9.50/32"), (443, "10.4.9.51/32")}
 
+    def test_protocol_must_match_the_rule(self):
+        flows = [_flow("10.1.0.5", "10.4.2.10", 443), {**_flow("10.2.0.9", "10.4.2.10", 443), "protocol": "17"}]
+        plan = build_plan([_group("sg-api", _rule(443, "10.0.0.0/8"))], ["10.1.0.5", "10.2.0.9"], flows=flows,
+                          interfaces=[_eni("10.4.2.10", "sg-api")])
+        assert _granted(plan, "sg-api") == {(443, "10.1.0.5/32")}
+
     def test_a_rule_reached_on_no_matching_port_is_removed_without_evidence(self):
         sgs = [_group("sg-api", _rule(443, "10.0.0.0/8"), _rule(22, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.4.2.10", 443)],
@@ -1122,6 +1128,21 @@ def _sources_in_s3(s3) -> list[str]:
     return sorted(ips)
 
 
+def test_a_rule_is_asked_once_for_a_port_however_many_flows_reached_it(monkeypatch):
+    asked = []
+    match = sg_tightener.flow_matches_rule
+    monkeypatch.setattr(sg_tightener, "flow_matches_rule", lambda f, *key: asked.append(f) or match(f, *key))
+    eni = {"NetworkInterfaceId": "eni-1", "PrivateIpAddress": "10.9.0.1", "VpcId": "vpc-1", "InterfaceType": "interface",
+           "Status": "in-use", "Groups": [{"GroupId": "sg-1"}]}
+    flows = [{"src": f"10.1.{i // 200}.{i % 200 + 1}", "dst": "10.9.0.1", "dstport": 443, "protocol": "6", "interface": "eni-1"}
+             for i in range(1000)]
+    plan = build_plan([{"GroupId": "sg-1", "GroupName": "a", "VpcId": "vpc-1", "IpPermissions": [
+        {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}],
+        [f["src"] for f in flows], flows=flows, interfaces=[eni])
+    assert plan["groups"][0]["authorise"]
+    assert len(asked) == 1, f"asked {len(asked)} times"
+
+
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
     """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
     raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""
@@ -1747,6 +1768,16 @@ class TestRepliesAndScanners:
         plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), flows, scanners=["10.9.9.0/24"])
         assert plan["skipped_groups"] == []
         assert (5432, "10.5.0.7/32") in _granted(plan, "sg-db")
+
+    def test_a_client_of_an_interface_that_is_gone_does_not_stop_the_group_being_held_back(self):
+        """It may have been any group's client, so it says nothing about who reaches this one."""
+        plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), [*self.REPLIES, _flow("10.5.0.7", "10.2.0.99", 5432)])
+        assert plan["groups"] == [] and [s["group_id"] for s in plan["skipped_groups"]] == ["sg-db"]
+
+    def test_an_ipv6_client_is_a_client(self):
+        perm = {**_rule(0, "10.0.0.0/8", to_port=65535), "Ipv6Ranges": [{"CidrIpv6": "fd00::/8"}]}
+        plan = self._plan(perm, [*self.REPLIES, _flow("fd00::7", "10.2.0.10", 5432)])
+        assert plan["skipped_groups"] == [] and [g["group_id"] for g in plan["groups"]] == ["sg-db"]
 
     def test_replies_no_rule_admits_leave_a_group_without_evidence_as_before(self):
         """Replies reach every host that opens connections. Only flows that count for an eligible rule decide:

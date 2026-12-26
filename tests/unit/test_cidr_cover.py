@@ -179,6 +179,46 @@ class NeverWiderThan220(unittest.TestCase):
         self.assertIn("10.8.255.1/32", granted)
 
 
+class WholeNumbers(unittest.TestCase):
+    def test_blocks_merge_as_ipaddress_merges_them(self):
+        r = random.Random(4)
+        merged = 0
+        for _ in range(2000):
+            blocks = set()
+            for _ in range(r.randint(1, 40)):
+                plen = r.choice([24, 28, 30, 31, 32, 32])
+                blocks.add(((int(N("10.1.2.0/23").network_address) + r.randrange(512)) & ~((1 << (32 - plen)) - 1), plen))
+            want = [(int(n.network_address), n.prefixlen) for n in ipaddress.collapse_addresses(N(b) for b in blocks)]
+            self.assertEqual(sg._merge_blocks(blocks), want)
+            merged += len(want) < len(blocks)
+        self.assertGreater(merged, 1000)  # the cases do merge
+
+    def test_blocks_are_those_the_address_objects_gave(self):
+        r = random.Random(9)
+        shapes = {"wider than an address": 0, "clipped to the rule": 0, "public": 0}
+        for _ in range(200):
+            base = int(ipaddress.ip_address(r.choice(["10.0.0.0", "10.1.2.0", "172.16.0.0", "192.168.255.0", "100.64.0.0", "52.1.1.0"])))
+            span = r.choice([4, 16, 64, 256])
+            seen = [ipaddress.IPv4Address(base + i) for i in r.sample(range(span), r.randint(1, min(span, 60)))]
+            t = r.choice([0, 0.1, 0.25, 0.5, 0.75, 1])
+            rule = ipaddress.ip_network((int(r.choice(seen)), r.choice([8, 16, 24, 26, 29])), strict=False)
+            for within, floor in ((None, 32), (rule, 32), (rule, r.choice([24, 28, 30]))):
+                want = set()
+                for a in seen:
+                    n = legacy._widest_block_for(a, set(seen), t)
+                    if within is not None:
+                        n = n.supernet(new_prefix=floor) if n.prefixlen > floor else n
+                        n = n if n.subnet_of(within) else within
+                        shapes["clipped to the rule"] += n == within
+                    want.add(n)
+                    shapes["wider than an address"] += n.prefixlen < 32
+                shapes["public"] += base >> 24 == 52
+                xs = sorted(map(int, seen))
+                self.assertEqual(sg._tolerance_blocks(xs, t, within, floor),
+                                 [(int(n.network_address), n.prefixlen, sum(a in n for a in seen)) for n in ipaddress.collapse_addresses(want)])
+        self.assertGreater(min(shapes.values()), 50, shapes)  # each kind did come up
+
+
 class FastEnough(unittest.TestCase):
     def test_two_thousand_addresses(self):
         logging.disable(logging.WARNING)
