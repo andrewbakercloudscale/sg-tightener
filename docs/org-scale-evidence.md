@@ -9,9 +9,9 @@ At the CLI, `analyse` reads one window for one Region, `plan` uses it, and a per
 A plan over 30 days that reads 30 days every night scans each day 30 times, and Logs Insights charges by the data scanned. Read each closed day once, and keep what a plan needs from it.
 
 1. **A day is one UTC day of one VPC.** Read it when it has ended and its last records have arrived (example: 2 hours after midnight). A late record is delayed, not lost, so do not read up to "now".
-2. **Ask the log service for totals, not records.** Group by interface, source, protocol, destination port and the reply signals described [below](#what-is-not-a-client). Take only inbound records (`flow-direction` is `ingress`), or group by destination too and keep the records sent to an address of that interface. An outgoing record would turn a server the host called into a client.
+2. **Ask the log service for totals, not records.** Group by interface, source, protocol, destination port and the reply signals described [below](#what-is-not-a-client). Take only accepted inbound records (`action` is `ACCEPT`, `flow-direction` is `ingress`), or group by destination too and keep the records sent to an address of that interface. An outgoing record would turn a server the host called into a client.
 3. **Fold the totals into findings, and keep the findings.** Keep the day's totals for a week, so a mistake in the folding can be put right without a second scan.
-4. **Record each day:** which log groups were read, whether every part came back, and for how long records were lost.
+4. **Record each day:** which log groups were read, whether every part came back, which interfaces wrote any line, and for how long records were lost.
 5. **The platform never scans a stored day again on its own.** A retry reads only the parts that are missing. A full second read is something a person asks for, with the estimated cost in front of them.
 
 A **finding** is one line: this interface was reached from this range, on this protocol and port, first on this day and last on that day. The range is a /24 for IPv4 and a /64 for IPv6. Findings grow with the number of distinct callers, so with stable callers a longer window costs little once the days are in. They also hold less about people and machines than records do: no single address, no amount of traffic.
@@ -101,7 +101,7 @@ Four more kinds need a rule of their own:
 **Hold a group back, with its reason, when:**
 
 - it is on no interface, or only on interfaces attached to nothing. Its rules start to work when something attaches it, so still show it to the owner;
-- no client was seen, only scanners or answers;
+- no client was seen: no traffic at all, or only scanners or answers. `build_plan` holds back only the second kind. For the first it plans to remove every wide rule;
 - one of its interfaces is not covered by a flow log, or lost too many records;
 - one of its interfaces wrote nothing at all in the window. Its machine may be stopped, and a plan made from no traffic removes its rules;
 - it is on a load balancer behind a PrivateLink endpoint service. The provider's flow log doesn't show the consumers;

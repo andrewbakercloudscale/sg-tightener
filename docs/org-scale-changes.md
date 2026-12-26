@@ -151,7 +151,7 @@ The writer records which rules each change removed and added. Undo puts back wha
 - An undo closes other open requests on the group, because their fingerprint no longer fits.
 - **Refuse an undo that would cut access off**: when it takes a new rule away while the old rule is neither in the group nor coming back, or when an always-keep address would lose its access.
 - An incomplete change can be undone from what was recorded. An unknown one cannot. A person looks first.
-- An undo never puts back a rule open to the internet. Somebody who still holds write access in the account does that, on purpose. Say so before such a rule goes. AWS may not track the connections of a rule open to everyone, so removing it can cut them at once.
+- An undo never puts back a rule open to the internet, and the writer refuses the whole undo of a change that removed one. Somebody who still holds write access in the account does that, on purpose. Say so before such a rule goes. AWS may not track the connections of a rule open to everyone, so removing it can cut them at once.
 - Undo has its own switch in the control table.
 
 Choose the window with connection lifetimes in mind. Removing a rule does not end the tracked connections it allowed, and the default idle timeout for an established TCP connection is 5 days on most instance types. A connection that keeps sending never times out, so a break can show up late. A longer window lets one person fix a slow break. It also lengthens the time in which somebody could send a forged undo.
