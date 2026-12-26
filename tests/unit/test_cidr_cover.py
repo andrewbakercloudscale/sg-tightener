@@ -193,7 +193,6 @@ class WholeNumbers(unittest.TestCase):
             merged += len(want) < len(blocks)
         self.assertGreater(merged, 1000)  # the cases do merge
 
-
     def test_blocks_are_those_the_address_objects_gave(self):
         r = random.Random(9)
         shapes = {"wider than an address": 0, "clipped to the rule": 0, "public": 0}

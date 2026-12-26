@@ -386,6 +386,12 @@ class TestPerGroupPlan:
         plan = build_plan(sgs, ["10.4.9.50", "10.4.9.51"], flows=flows, interfaces=enis)
         assert _granted(plan, "sg-api") == {(9100, "10.4.9.50/32"), (443, "10.4.9.51/32")}
 
+    def test_protocol_must_match_the_rule(self):
+        flows = [_flow("10.1.0.5", "10.4.2.10", 443), {**_flow("10.2.0.9", "10.4.2.10", 443), "protocol": "17"}]
+        plan = build_plan([_group("sg-api", _rule(443, "10.0.0.0/8"))], ["10.1.0.5", "10.2.0.9"], flows=flows,
+                          interfaces=[_eni("10.4.2.10", "sg-api")])
+        assert _granted(plan, "sg-api") == {(443, "10.1.0.5/32")}
+
     def test_a_rule_reached_on_no_matching_port_is_removed_without_evidence(self):
         sgs = [_group("sg-api", _rule(443, "10.0.0.0/8"), _rule(22, "10.0.0.0/8"))]
         plan = build_plan(sgs, ["10.1.1.1"], flows=[_flow("10.1.1.1", "10.4.2.10", 443)],
@@ -1134,7 +1140,7 @@ def test_a_rule_is_asked_once_for_a_port_however_many_flows_reached_it(monkeypat
         {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}],
         [f["src"] for f in flows], flows=flows, interfaces=[eni])
     assert plan["groups"][0]["authorise"]
-    assert len(asked) <= 2, f"asked {len(asked)} times"
+    assert len(asked) == 1, f"asked {len(asked)} times"
 
 
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
