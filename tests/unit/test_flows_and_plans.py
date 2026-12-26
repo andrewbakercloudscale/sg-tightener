@@ -1122,6 +1122,21 @@ def _sources_in_s3(s3) -> list[str]:
     return sorted(ips)
 
 
+def test_a_rule_is_asked_once_for_a_port_however_many_flows_reached_it(monkeypatch):
+    asked = []
+    match = sg_tightener.flow_matches_rule
+    monkeypatch.setattr(sg_tightener, "flow_matches_rule", lambda f, *key: asked.append(f) or match(f, *key))
+    eni = {"NetworkInterfaceId": "eni-1", "PrivateIpAddress": "10.9.0.1", "VpcId": "vpc-1", "InterfaceType": "interface",
+           "Status": "in-use", "Groups": [{"GroupId": "sg-1"}]}
+    flows = [{"src": f"10.1.{i // 200}.{i % 200 + 1}", "dst": "10.9.0.1", "dstport": 443, "protocol": "6", "interface": "eni-1"}
+             for i in range(1000)]
+    plan = build_plan([{"GroupId": "sg-1", "GroupName": "a", "VpcId": "vpc-1", "IpPermissions": [
+        {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}],
+        [f["src"] for f in flows], flows=flows, interfaces=[eni])
+    assert plan["groups"][0]["authorise"]
+    assert len(asked) <= 2, f"asked {len(asked)} times"
+
+
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
     """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
     raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""

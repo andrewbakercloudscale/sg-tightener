@@ -311,16 +311,30 @@ def _widest_block_for(
         return ipaddress.ip_network(f"{addr}/32")
     if xs is None:
         xs = sorted(int(o) for o in observed or ())
-    a = int(addr)
+    return ipaddress.ip_network(_widen(int(addr), home_block.prefixlen, tolerance, xs))
+
+
+def _widen(a: int, home: int, tolerance: float, xs: list[int]) -> tuple[int, int]:
+    """(base, prefix length) of _widest_block_for, on whole numbers: it runs once for every address of every rule."""
     best = 32
-    for prefix in range(31, home_block.prefixlen - 1, -1):
+    for prefix in range(31, home - 1, -1):
         size = 1 << (32 - prefix)
-        in_block = _count_in(xs, a & ~(size - 1), size)
-        if (size - in_block) / size <= tolerance:
-            best = prefix
-        else:
+        if (size - _count_in(xs, a & ~(size - 1), size)) / size > tolerance:
             break
-    return ipaddress.ip_network((a & ~((1 << (32 - best)) - 1), best))
+        best = prefix
+    return a & ~((1 << (32 - best)) - 1), best
+
+
+def _merge_blocks(blocks: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """ipaddress.collapse_addresses for IPv4 (base, prefix length) pairs."""
+    out: list[tuple[int, int]] = []
+    for base, plen in sorted(blocks):
+        if out and base < out[-1][0] + (1 << (32 - out[-1][1])):
+            continue  # inside the block before it
+        out.append((base, plen))
+        while len(out) > 1 and out[-2][1] == out[-1][1] and out[-2][0] ^ out[-1][0] == 1 << (32 - out[-1][1]):
+            out[-2:] = [(out[-2][0], out[-2][1] - 1)]  # the two halves of the block one wider
+    return out
 
 
 def _tolerance_blocks(
@@ -338,20 +352,18 @@ def _tolerance_blocks(
     These blocks are the finest cover sg-tightener will ever grant: their
     headroom is what ``--tolerance`` buys.
     """
-    nets = set()
+    blocks = set()
+    bound = within and (int(within.network_address), within.prefixlen)
     for a in xs:
-        n = _widest_block_for(ipaddress.IPv4Address(a), None, tolerance, xs)
-        if within is not None:
-            if n.prefixlen > min_prefix:  # only inside a rule: with no bound a floor could leave the RFC 1918 block
-                n = n.supernet(new_prefix=min_prefix)
-            if not n.subnet_of(within):
-                n = within
-        nets.add(n)
-    out = []
-    for n in ipaddress.collapse_addresses(nets):
-        base = int(n.network_address)
-        out.append((base, n.prefixlen, _count_in(xs, base, n.num_addresses)))
-    return out
+        home = _home_of(a, 32)
+        base, plen = _widen(a, RFC1918_BLOCKS[home].prefixlen, tolerance, xs) if home >= 0 else (a, 32)
+        if bound:
+            if plen > min_prefix:  # only inside a rule: with no bound a floor could leave the RFC 1918 block
+                base, plen = base & ~((1 << (32 - min_prefix)) - 1), min_prefix
+            if plen < bound[1] or base & ~((1 << (32 - bound[1])) - 1) != bound[0]:
+                base, plen = bound
+        blocks.add((base, plen))
+    return [(base, plen, _count_in(xs, base, 1 << (32 - plen))) for base, plen in _merge_blocks(blocks)]
 
 
 _INF = float("inf")
@@ -2145,6 +2157,18 @@ def build_plan(
         port, src = f.get("dstport"), _private(f["src"])
         return (port is not None and port >= EPHEMERAL) or (src is not None and any(src in n for n in scanner_nets))
 
+    def _by_port(rows: list[dict]) -> dict[tuple, set[str]]:
+        """{(protocol, destination port): sources}: all the planning below reads of a flow. A rule admits a protocol
+        and port or does not (flow_matches_rule), so it is asked once for each, not once for each flow."""
+        out: dict[tuple, set[str]] = {}
+        for f in rows:
+            out.setdefault((f.get("protocol"), f.get("dstport")), set()).add(f["src"])
+        return out
+
+    def _admitted(seen: dict[tuple, set[str]], key: tuple) -> list[tuple]:
+        return [(at, srcs) for at, srcs in seen.items() if flow_matches_rule({"protocol": at[0], "dstport": at[1]}, *key)]
+
+    every = _by_port(everywhere)  # these count for every group, so they are gathered once
     plan_groups = []
     for sg in sgs:
         eligible = _eligible_rules(sg, prefix_threshold)
@@ -2171,28 +2195,28 @@ def build_plan(
         # One unit per eligible rule: the observed private sources inside it
         # that reached this group (or cannot be tied to any interface) on a
         # protocol and port the rule admits.
-        tied = by_group.get(sg["GroupId"], [])
-        evidence = tied + everywhere
+        tied = _by_port(by_group.get(sg["GroupId"], []))
         units = []
         counted = []  # flows to this group's own interfaces that are evidence for one of its eligible rules
         ports_wanted: dict[tuple, list[tuple]] = {}  # (key, IPv4 rule) -> the narrower keys its replacements get
         for key, rules in revokes_per_proto_port.items():
-            matching = [f for f in evidence if flow_matches_rule(f, *key)]
+            own = _admitted(tied, key)
+            matching = own + _admitted(every, key)
             for r in rules:
                 net = ipaddress.ip_network(r["cidr"], strict=False)
                 pick = _v6 if net.version == 6 else _private
-                inside = sorted({a for a in (pick(f["src"]) for f in matching)
+                inside = sorted({a for _at, srcs in matching for a in map(pick, srcs)
                                  if a is not None and a in net})
                 units.append((key, net, [str(a) for a in inside]))
                 if net.version == 4 and narrow_ports:  # the ports seen through it; an approved scanner's are no client's
-                    seen = [(f.get("protocol"), f.get("dstport")) for f in matching
-                            if _private(f["src"]) is not None and _private(f["src"]) in net
-                            and not any(_private(f["src"]) in n for n in scanner_nets)]
+                    seen = [at for at, srcs in matching
+                            if any(a is not None and a in net and not any(a in n for n in scanner_nets)
+                                   for a in map(_private, srcs))]
                     narrowed = _narrow_ports(*key, seen) if seen else None
                     if narrowed:
                         ports_wanted[(key, net)] = [({"6": "tcp", "17": "udp", "1": "icmp"}[p], a, b) for p, a, b in narrowed]
-                counted += [f for f in tied if pick(f["src"]) is not None and pick(f["src"]) in net
-                            and flow_matches_rule(f, *key)]
+                counted += [{"src": s, "dstport": at[1]} for at, srcs in own for s in srcs
+                            if (a := pick(s)) is not None and a in net]
         if counted and all(_reply_or_scanner(f) for f in counted):
             skipped.append({"group_id": sg["GroupId"], "group_name": sg.get("GroupName"), "reason": REPLIES_ONLY_REASON})
             LOG.warning("%s: not planned: %s", sg["GroupId"], REPLIES_ONLY_REASON)

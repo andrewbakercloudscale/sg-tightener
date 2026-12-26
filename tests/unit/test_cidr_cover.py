@@ -179,6 +179,21 @@ class NeverWiderThan220(unittest.TestCase):
         self.assertIn("10.8.255.1/32", granted)
 
 
+class WholeNumbers(unittest.TestCase):
+    def test_blocks_merge_as_ipaddress_merges_them(self):
+        r = random.Random(4)
+        merged = 0
+        for _ in range(2000):
+            blocks = set()
+            for _ in range(r.randint(1, 40)):
+                plen = r.choice([24, 28, 30, 31, 32, 32])
+                blocks.add(((int(N("10.1.2.0/23").network_address) + r.randrange(512)) & ~((1 << (32 - plen)) - 1), plen))
+            want = [(int(n.network_address), n.prefixlen) for n in ipaddress.collapse_addresses(N(b) for b in blocks)]
+            self.assertEqual(sg._merge_blocks(blocks), want)
+            merged += len(want) < len(blocks)
+        self.assertGreater(merged, 1000)  # the cases do merge
+
+
 class FastEnough(unittest.TestCase):
     def test_two_thousand_addresses(self):
         logging.disable(logging.WARNING)
