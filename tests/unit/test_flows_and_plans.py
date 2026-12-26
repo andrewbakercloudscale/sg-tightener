@@ -1123,15 +1123,28 @@ def _sources_in_s3(s3) -> list[str]:
 
 
 def test_a_bucket_is_read_holding_each_flow_once(monkeypatch):
-    held = []
-    keep = sg_tightener._sorted_flows
-    monkeypatch.setattr(sg_tightener, "_sorted_flows", lambda flows: keep(held.extend(flows) or held))
-    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": _FLOW_LINE * 500, "b.log": _FLOW_LINE * 500}))
+    alive = most = 0
+
+    class Row(dict):  # counts the rows alive at one time
+        def __init__(self, entry):
+            nonlocal alive, most
+            super().__init__(entry)
+            alive += 1
+            most = max(most, alive)
+
+        def __del__(self):
+            nonlocal alive
+            alive -= 1
+
+    entry = sg_tightener._flow_entry
+    monkeypatch.setattr(sg_tightener, "_flow_entry", lambda *a: Row(entry(*a)))
+    other = _FLOW_LINE.replace(b"eni-0a", b"eni-0b")  # the same flow at another interface, as VPCs that share addresses log it
+    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": _FLOW_LINE * 500, "b.log": other * 500}))
     monkeypatch.setattr(AnalyseConfig, "window", lambda self: (_S3_TIME, _S3_TIME))
     cfg = AnalyseConfig(region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="", out_path="x")
     flows = sg_tightener._analyse_flows_from_s3(cfg, DEFAULT_LOG_FORMAT_FIELDS)
-    assert [(f["src"], f["dstport"]) for f in flows] == [("198.51.100.7", 443)]
-    assert len(held) == 1, f"{len(held)} rows were held for one flow"
+    assert [(f["src"], f["dstport"], f["interface"]) for f in flows] == [("198.51.100.7", 443, "eni-0a"), ("198.51.100.7", 443, "eni-0b")]
+    assert most <= 5, f"{most} rows were held for two flows"
 
 
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
