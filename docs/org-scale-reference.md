@@ -125,7 +125,7 @@ Each of these is easy to build and looks right in a demo.
 | Plan from whatever the flow logs returned | A result cut at its row limit, a failed hour or lost records read as "nobody used this rule" | [Evidence](org-scale-evidence.md#know-when-a-day-is-whole) |
 | Take every accepted inbound record for a client | A server's answers to its own outgoing connections look like clients, and keep or shape rules nobody needs | [Evidence](org-scale-evidence.md#what-is-not-a-client) |
 | Suggest removing a rule that saw no traffic | The rule was added last week, or its job runs once a quarter | [Evidence](org-scale-evidence.md#how-old-is-the-rule) |
-| Remove, then add, as the CLI does with a person watching | A failure in the middle cuts traffic off, and nobody is watching | [Changes](org-scale-changes.md#add-before-remove) |
+| Remove, then add, as `sg_tightener.py apply` does with a person watching | A failure in the middle cuts traffic off, and nobody is watching | [Changes](org-scale-changes.md#add-before-remove) |
 | Send a write again when AWS did not answer | The platform's own change looks like somebody else's, or is made twice | [Changes](org-scale-changes.md#say-what-happened-also-when-you-do-not-know) |
 | Undo by itself when traffic is refused | Anyone who keeps knocking on a closed port can open the group | [Changes](org-scale-changes.md#watch-what-the-change-refuses) |
 | Let the team's Terraform catch up later | The next `terraform apply` puts the wide rule back, with no alert | [Changes](org-scale-changes.md#terraform-that-still-declares-the-old-rules) |
@@ -138,7 +138,7 @@ Each of these is easy to build and looks right in a demo.
 - You run and own more. The CLI is a set of scripts and one database. The platform is a UI, an API, scheduled jobs, a writer, a queue with its dead-letter queue, a topic for notices, three tables, a database, the roles between them and a dist repo. Each needs a deployment, alarms and someone on call.
 - Reading flow logs costs money every day. Logs Insights charges for the data it scans, for every account you read, also for groups nobody will change this month. Measure one day of one busy VPC before you multiply.
 - You depend on your inventory. No suggestion appears until something lists accounts, groups and interfaces, stays up, and says when its data is complete.
-- Planning is slower. The CLI plans one account in the time it takes to read its flow logs. The platform plans from data that can be a day or two old, a new account waits until its window is full, and a request can wait days for approval.
+- Planning is slower. The CLI plans one account in the time it takes to read its flow logs. The platform plans from data that can be a day or two old, a new production account waits until its window is full, and a request can wait days for approval.
 - The writer refuses a change when the group has drifted. Any rule change between propose and apply fails the live check, and the request starts again with new approvals.
 - Ownership of the rules has to be settled for every group. [Moving security groups out of Terraform](terraform.md) describes that problem for the CLI's database, and the platform has the same one.
 - A floor on how narrow a rule may be keeps unused addresses open: the /24 around each source seen, never wider than the rule it replaces. At the CLI the floor is `--min-prefix`, and off by default.

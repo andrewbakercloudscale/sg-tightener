@@ -66,7 +66,7 @@ The portal never calls the writer, and the writer never calls back. An approved 
 - The message group is the security group (account, Region, group id). Undo has a lane of its own, so a failing change cannot hold up its own undo.
 - Each message carries a deadline (15 minutes after Apply). The writer makes no AWS write after it plus a short margin (5 minutes).
 - Failed messages go to a dead-letter queue that raises an alarm on any message. No platform role may delete from it.
-- A lost message is not a lost change. The portal keeps the message as it was sent, and sends it again when no outcome arrives. After the deadline that can only fetch the outcome, never start the change.
+- A lost message is not a lost change. The portal keeps the message as it was sent, and the sender sends it again when no outcome arrives. After the deadline that can only fetch the outcome, never start the change.
 
 The queue does not prove who made a message. Whoever controls the sender can put anything on it, so the writer's own checks matter more than the queue.
 
@@ -100,7 +100,7 @@ It refuses the whole message when one check fails, and records the reason in wor
 
 ### Add before remove
 
-The writer replaces rules in this order: add the new ones, read them back until AWS shows them, wait (10 seconds), look once more, then remove the old ones. If the add or the read-back fails, it removes nothing. The usual failure part-way leaves the group wider than planned, with traffic still flowing. The CLI's `apply` works the other way round: it revokes a group's old rules, authorises the new ones, and stops at the first error with a person there to run `revert`.
+The writer replaces rules in this order: add the new ones, read them back until AWS shows them, wait (10 seconds), look once more, then remove the old ones. If the add or the read-back fails, it removes nothing. The usual failure part-way leaves the group wider than planned, with traffic still flowing. `sg_tightener.py apply` works the other way round: it revokes a group's old rules, authorises the new ones, and stops at the first error with a person there to run `revert`.
 
 The read-back proves the API shows the rule. It does not prove that every interface applies it yet, and the AWS documentation puts no figure on that delay, so the wait is a judgement.
 
@@ -112,7 +112,7 @@ The read-back proves the API shows the rule. It does not prove that every interf
 |---|---|---|
 | Applied | The last read shows the group exactly as planned | Nothing |
 | Not applied, with a reason | Nothing changed in AWS | Fix the reason and ask again |
-| Waiting | A cap was reached. It goes by itself later | Nothing |
+| Waiting | A cap was reached. It goes by itself later, if its approvals are still valid | Nothing, or ask again when they are not |
 | Incomplete | The writer stopped part-way. New rules can be in, some old ones can be gone | Undo it, or close it and ask again |
 | Unknown | The group moved, or AWS gave no clear answer | Look at the group in AWS |
 
@@ -161,7 +161,7 @@ Choose the window with connection lifetimes in mind. Removing a rule does not en
 A pipeline that declares a group's old rules puts them back at its next apply, and no alarm goes off because an apply is normal. [Moving security groups out of Terraform](terraform.md) explains why one group cannot have two owners. For a platform with many teams, this order works:
 
 1. **The platform changes the group first**, with the evidence and the approvals.
-2. **The team takes the rules out of its code** in the same week. A `removed` block makes Terraform forget a separate rule resource without destroying it. It does not work for an inline `ingress` block, or for one instance of a `for_each`. There, make the declared rules match the group. That is a stopgap, because the group still has two owners. The plan of the pull request must show no change to any rule.
+2. **The team takes the rules out of its code** in the same week. A `removed` block with `lifecycle { destroy = false }` makes Terraform forget a separate rule resource. Without that line it destroys the rule in AWS. The block does not work for an inline `ingress` block, or for one instance of a `for_each`. There, make the declared rules match the group. That is a stopgap, because the group still has two owners. The plan of the pull request must show no change to any rule.
 3. **Look for rules that come back.** Compare the group with what the platform left there, for a few days after each change, and tell the team when a removed rule returns.
 
 - Warn on the request page when the group's tags or the inventory show that Terraform manages it, and say which kind of declaration to look for. Inline `ingress` blocks, separate rule resources and a shared module each need a different edit.

@@ -18,12 +18,12 @@ A **finding** is one line: this interface was reached from this range, on this p
 
 Findings can only be added to. Reading a day twice, or finding a late record, moves a last-seen day forward and does no harm. Drop a finding when it has not been seen for the longest window you plan on, plus a margin.
 
-### Planning from findings gives the same plan, with four conditions
+### Planning from findings gives nearly the same plan, with four conditions
 
 `build_plan` takes flows, not findings, so hand it stand-in rows: one row per finding, with an address from its range as the source. That works because the planner leaves a rule of a /24 or narrower alone, and a wider rule holds all of a /24 or none of it. Pass `min_prefix=24`, so it never writes a rule narrower than what you kept.
 
-- **Give each row an address of its interface as the destination.** Set `interface` to the interface id and `dst` to an address that interface owns. The planner takes any other row for the sender's copy of a connection and leaves it out without a warning, and the rule then looks unused.
-- **Keep the number of addresses seen, and hand over as many stand-ins.** The planner widens a replacement past a /24 when enough of the wider block was seen (`tolerance`). One stand-in per range hides a full subnet, and the plan comes out narrower than it would from the records. Do not add up the daily numbers, because a steady caller counts again each day. Take the highest day.
+- **Give each row an address of its interface as the destination.** Set `interface` to the interface id and `dst` to an address that interface owns. When `dst` is missing or belongs to another interface, the planner takes the row for the sender's copy of a connection and leaves it out without a warning, and the rule then looks unused. The plan counts these rows in `sender_side_records_ignored`. Pass a finding of an interface that is gone with its old id: the planner then keeps it for every group.
+- **Keep the number of addresses seen, and hand over as many stand-ins.** The planner widens a replacement past a /24 when enough of the wider block was seen (`tolerance`). One stand-in per range hides a full subnet, and the plan comes out narrower than it would from the records. Do not add up the daily numbers, because a steady caller counts again each day. Take the highest day. That can still be too few, and a replacement then comes out narrower than from the records, but it covers every range that was seen.
 - **Keep approved scanners apart.** When a /24 holds a scanner range and a client, one stand-in can land on the scanner's side. The client then disappears from the evidence. Make "inside an approved scanner range" part of the finding's key.
 - **Fold ports into ranges only if you keep the range.** A finding for ports 1024 to 2000 that comes back as port 1024 narrows a wide rule to that one port, and a rule for port 1500 loses its evidence and goes.
 
@@ -80,7 +80,7 @@ One exception matters: **a rule the platform itself put in place of an older one
 An accepted inbound record does not always mean somebody uses a rule. Security groups are stateful: the answer to a connection the host opened is let in whatever the rules say, and the flow log shows it as accepted inbound traffic. The planner gets no source port and no TCP flags, so it cannot tell such an answer from a client. It keeps the ports from 32768 up when it saw any, and holds a group back when it saw nothing else. A reader of your own can do better if the log format has `tcp-flags` and `srcport`:
 
 - a TCP record that shows SYN and ACK is an answer, because a client opens with SYN alone;
-- a TCP record without SYN, from a well-known server port to a port from 1024 up, is most likely a later part of an answer;
+- a TCP record without SYN, from a well-known server port to a port from 1024 up, is most likely a later part of an answer, unless that port is a known server port too: NFS clients call port 2049 from ports below 1024;
 - UDP has no flags. Take only what you can name for certain, such as DNS answers from port 53.
 
 Keep a record when you are in doubt: a rule kept too long is a smaller mistake than a client cut off. The one that gets lost this way is a client on a connection older than the window that never reconnects.
@@ -94,7 +94,7 @@ Four more kinds need a rule of their own:
 
 ## When there is no suggestion
 
-`build_plan` holds back a group that is on no interface, that is only on unattached interfaces, or that only scanners or answers reached, if you pass `flows`, `interfaces` and `scanners`. It also accepts `flows=None` and `interfaces=None`, and then plans without those checks. The refusals about flow-log coverage and PrivateLink belong to the CLI's `plan` command. A platform that calls `build_plan` gets none of them, so put them in one wrapper that every plan goes through, and refuse a call without flows or interfaces there.
+`build_plan` holds back a group that is on no interface, that is only on unattached interfaces and saw no traffic, or that only scanners or answers reached, if you pass `flows`, `interfaces` and `scanners`. It also accepts `flows=None` and `interfaces=None`, and then plans without those checks. The refusals about flow-log coverage and PrivateLink belong to the CLI's `plan` command. A platform that calls `build_plan` gets none of them, so put them in one wrapper that every plan goes through, and refuse a call without flows or interfaces there.
 
 **Refuse the whole account and Region when** interface or flow-log coverage data is missing, an input is too old (example: 48 hours), or a day of the window is missing for one of its VPCs. When the PrivateLink endpoint services cannot be read, hold back every group on a Network Load Balancer.
 
@@ -103,6 +103,7 @@ Four more kinds need a rule of their own:
 - it is on no interface, or only on interfaces attached to nothing. Its rules start to work when something attaches it, so still show it to the owner;
 - no client was seen, only scanners or answers;
 - one of its interfaces is not covered by a flow log, or lost too many records;
+- one of its interfaces wrote nothing at all in the window. Its machine may be stopped, and a plan made from no traffic removes its rules;
 - it is on a load balancer behind a PrivateLink endpoint service. The provider's flow log doesn't show the consumers;
 - it is on something whose callers your flow log doesn't show in full. Check each managed service once, by comparing clients in the log with the service's own connection count, before you let its groups in.
 
