@@ -1345,21 +1345,22 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
         return None
     if not cfg.s3_bucket:
         return []
+    return _sorted_flows(_s3_flows(cfg, fields))
+
+
+def _s3_flows(cfg: AnalyseConfig, fields: list[str]) -> Iterator[dict]:
+    """The flows of a bucket one at a time, as often as its log holds them: _sorted_flows keeps each once."""
     s3 = _client("s3", cfg.region)
     start, end = cfg.window()
     wanted_action = "ACCEPT" if cfg.accepted_only else "REJECT"
-
-    def rows() -> Iterator[dict]:  # one at a time: a log holds a flow many times, and _sorted_flows keeps it once
-        for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
-                                                  cfg.allow_unreadable, cfg.unread_objects):
-            for r in flow_records(lines, fields):
-                if r["action"] != wanted_action or r["direction"] == "egress":
-                    continue
-                entry = _flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
-                if entry:
-                    yield entry
-
-    return _sorted_flows(rows())
+    for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
+                                              cfg.allow_unreadable, cfg.unread_objects):
+        for r in flow_records(lines, fields):
+            if r["action"] != wanted_action or r["direction"] == "egress":
+                continue
+            entry = _flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
+            if entry:
+                yield entry
 
 
 def preflight_flow_logs(cfg: AnalyseConfig) -> FlowLogCheck:
