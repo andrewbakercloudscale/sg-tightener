@@ -294,34 +294,17 @@ def _count_in(xs: list[int], base: int, size: int) -> int:
     return bisect.bisect_left(xs, base + size) - bisect.bisect_left(xs, base)
 
 
-def _widest_block_for(
-    addr: ipaddress.IPv4Address,
-    observed: set[ipaddress.IPv4Address] | None,
-    tolerance: float,
-    xs: list[int] | None = None,
-) -> ipaddress.IPv4Network:
-    """Widest containing CIDR where (block_size - observed_in_block)/block_size <= tolerance.
-
-    Always returns at least the /32 host route, and never widens past the
-    RFC 1918 block the address belongs to. ``xs`` (the observed addresses as
-    sorted integers) makes each count a binary search instead of a scan.
-    """
-    home_block = next((b for b in RFC1918_BLOCKS if addr in b), None)
-    if home_block is None:
-        return ipaddress.ip_network(f"{addr}/32")
-    if xs is None:
-        xs = sorted(int(o) for o in observed or ())
-    return ipaddress.ip_network(_widen(int(addr), home_block.prefixlen, tolerance, xs))
-
-
 def _widen(a: int, home: int, tolerance: float, xs: list[int]) -> tuple[int, int]:
-    """(base, prefix length) of _widest_block_for, on whole numbers: it runs once for every address of every rule."""
+    """Widest block (base, prefix length) holding address ``a`` where (block_size - observed_in_block)/block_size
+    <= tolerance: at least the /32, and never wider than a /``home``, the RFC 1918 block ``a`` belongs to. ``xs`` is
+    the observed addresses, sorted. Whole numbers, because it runs once for every address of every rule."""
     best = 32
     for prefix in range(31, home - 1, -1):
         size = 1 << (32 - prefix)
-        if (size - _count_in(xs, a & ~(size - 1), size)) / size > tolerance:
+        if (size - _count_in(xs, a & ~(size - 1), size)) / size <= tolerance:
+            best = prefix
+        else:
             break
-        best = prefix
     return a & ~((1 << (32 - best)) - 1), best
 
 

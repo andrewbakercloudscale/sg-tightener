@@ -1763,6 +1763,16 @@ class TestRepliesAndScanners:
         assert plan["skipped_groups"] == []
         assert (5432, "10.5.0.7/32") in _granted(plan, "sg-db")
 
+    def test_a_client_of_an_interface_that_is_gone_does_not_stop_the_group_being_held_back(self):
+        """It may have been any group's client, so it says nothing about who reaches this one."""
+        plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), [*self.REPLIES, _flow("10.5.0.7", "10.2.0.99", 5432)])
+        assert plan["groups"] == [] and [s["group_id"] for s in plan["skipped_groups"]] == ["sg-db"]
+
+    def test_an_ipv6_client_is_a_client(self):
+        perm = {**_rule(0, "10.0.0.0/8", to_port=65535), "Ipv6Ranges": [{"CidrIpv6": "fd00::/8"}]}
+        plan = self._plan(perm, [*self.REPLIES, _flow("fd00::7", "10.2.0.10", 5432)])
+        assert plan["skipped_groups"] == [] and [g["group_id"] for g in plan["groups"]] == ["sg-db"]
+
     def test_replies_no_rule_admits_leave_a_group_without_evidence_as_before(self):
         """Replies reach every host that opens connections. Only flows that count for an eligible rule decide:
         a database rule no client used is still removed without evidence, not held back."""
