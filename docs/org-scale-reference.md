@@ -82,10 +82,6 @@ sequenceDiagram
 
 [Changes](org-scale-changes.md) has each step, and what happens when one fails.
 
-This recording shows a portal built to an earlier version of this pattern, running on made-up data: the accounts, groups, addresses and people are invented. One person proposes a tightening in a non-production account, a second person approves it, the writer applies it, and the first person rolls it back.
-
-https://github.com/user-attachments/assets/e69c8422-f62c-4e4d-b8d0-615fa11351ac
-
 ## What you keep from sg-tightener, and what you replace
 
 | Part of sg-tightener | In the platform | Why |
