@@ -1122,6 +1122,18 @@ def _sources_in_s3(s3) -> list[str]:
     return sorted(ips)
 
 
+def test_a_bucket_is_read_holding_each_flow_once(monkeypatch):
+    held = []
+    keep = sg_tightener._sorted_flows
+    monkeypatch.setattr(sg_tightener, "_sorted_flows", lambda flows: keep(held.extend(flows) or held))
+    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": _FLOW_LINE * 500, "b.log": _FLOW_LINE * 500}))
+    monkeypatch.setattr(AnalyseConfig, "window", lambda self: (_S3_TIME, _S3_TIME))
+    cfg = AnalyseConfig(region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="", out_path="x")
+    flows = sg_tightener._analyse_flows_from_s3(cfg, DEFAULT_LOG_FORMAT_FIELDS)
+    assert [(f["src"], f["dstport"]) for f in flows] == [("198.51.100.7", 443)]
+    assert len(held) == 1, f"{len(held)} rows were held for one flow"
+
+
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
     """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
     raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""
