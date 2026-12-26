@@ -67,6 +67,7 @@ The portal never calls the writer, and the writer never calls back. An approved 
 - Each message carries a deadline (15 minutes after Apply). The writer makes no AWS write after it plus a short margin (5 minutes).
 - Failed messages go to a dead-letter queue that raises an alarm on any message. No platform role may delete from it.
 - A lost message is not a lost change. The portal keeps the message as it was sent, and the sender sends it again when no outcome arrives. After the deadline that can only fetch the outcome, never start the change.
+- SQS FIFO accepts a message whose deduplication id it saw in the last 5 minutes, and does not deliver it. To ask only for the outcome, send the same message with the same deduplication id, after its deadline and more than 5 minutes after the last send. Use a new deduplication id only to start the change again after the answer "waiting".
 
 The queue does not prove who made a message. Whoever controls the sender can put anything on it, so the writer's own checks matter more than the queue.
 
@@ -80,7 +81,7 @@ One small service holds the only role that can change a security group. It has a
 
 - recomputes the request hash from the change document;
 - checks the time, and that the approvals are present, in order, by different people and not too old;
-- works out from the rules and its own live read whether the change opens access, and counts the approvals that needs;
+- works out from the rules and its own live read whether the change opens access, and checks that it has the approvals for that. An undo is not an opening: it may only put back what the writer recorded. It needs one approval when the change is more than a day old, or when a later change was made on the group;
 - reads the [control table](org-scale-operating.md#the-control-table), and reads it again before every single write;
 - applies the caps;
 - reads the group live: its rules must still match what was approved, and its owner tag must be unchanged. An undo accepts other changes on the group and looks only at the rules it puts back or takes out, or a rule added by hand during an incident would block it;
@@ -96,7 +97,7 @@ It refuses the whole message when one check fails, and records the reason in wor
 - an account outside the writer's own list;
 - for an opening, anything outside the guards.
 
-**Caps** limit the damage of a bad plan, a bad approval or a forged message. Example values: one change per group per day, 60 rules per change, 20 groups per account per hour, 100 groups per hour and 500 per day across all accounts. When a change meets an hourly or daily cap, the writer answers "waiting". Once the cap lifts, the sender sends a new message with a new deadline, if the approvals are still valid, and all checks are done again. Refuse the others. An undo in its first day is counted and never held back. The writer refuses to start when its configuration loosens a cap past the ceiling in its code.
+**Caps** limit the damage of a bad plan, a bad approval or a forged message. Example values: one change per group per day, 60 rules per change, 20 groups per account per hour, 100 groups per hour and 500 per day across all accounts. When a change meets an hourly or daily cap, the writer answers "waiting". Once the cap lifts, the sender sends a new message with a new deduplication id and a new deadline, if the approvals are still valid, and all checks are done again. Refuse a change over a cap that waiting cannot lift, such as the 60 rules. An undo in its first day is counted and never held back. The writer refuses to start when its configuration loosens a cap past the ceiling in its code.
 
 ### Add before remove
 
@@ -147,7 +148,7 @@ The writer records which rules each change removed and added. Undo puts back wha
 
 - **Inside a window (24 hours) one person in scope can undo alone**, with a reason. The person who sees the break doesn't have to wait for an approver.
 - That holds only while the change is the latest one on its group. Otherwise one person could undo part of a later change that two people approved.
-- After the window an undo is an ordinary request with an approval.
+- After the window, or once a later change was made, an undo is an ordinary request with one approval.
 - An undo closes other open requests on the group, because their fingerprint no longer fits.
 - **Refuse an undo that would cut access off**: when it takes a new rule away while the old rule is neither in the group nor coming back, or when an always-keep address would lose its access.
 - An incomplete change can be undone from what was recorded. An unknown one cannot. A person looks first.

@@ -51,13 +51,13 @@ Longer parts are usually cheaper per hour than short ones, because each query al
 - the day has ended, and its last records have had time to arrive;
 - every part of the day was read, and none failed, ran out of time or was cut;
 - every log group read was created before the day began, and keeps events for longer than the day is old;
-- the log groups read are really this VPC's. Check that the interfaces in use show up in them.
+- the log groups read are really this VPC's. Check that the interfaces in use show up in them, except those of stopped machines.
 
 Then look for gaps inside a whole day:
 
 - **`SKIPDATA` records.** The flow-log service writes one when it skipped records for an interface, with the start and end of that interval. It says that records were skipped and never how many. Add up the time per interface, count overlapping intervals once, and hold a group back when one of its interfaces lost more than a small share of its time (example: 1%). Below that share make the suggestion, and show the lost time to the person who approves.
-- **A silent log.** An interface in use writes at least a `NODATA` line in every aggregation interval. When a whole VPC writes nothing for several intervals (example: 20 minutes), that time was not recorded.
-- **An interface that writes nothing at all.** Its machine may be stopped. A stopped machine receives nothing, so its silence does not show that its rules are unused.
+- **A silent log.** A `NODATA` line says that an interface had no traffic in that interval. In the logs we looked at, interfaces of running machines and services kept writing whether they had traffic or not. AWS does not promise a line for every interval, and a single 10-minute sample missed a few interfaces that were in use, so check it on your own log and never judge by one interval. When a whole VPC writes nothing for several intervals (example: 20 minutes), take that time as not recorded, unless you know that everything in it was stopped.
+- **An interface that writes nothing at all.** Its machine may be stopped: in the same logs, a stopped machine's interface wrote nothing after the stop. A stopped machine receives nothing, so its silence does not show that its rules are unused. A machine that ran on only one day of the window also wrote, so count the days on which each interface wrote.
 - **Time you could not measure is not covered.** An empty answer or a failed query about lost records is not "no loss".
 
 One missing day in the window means no suggestion in that Region. That is strict, and it is the right side to be wrong on. Expect to spend more time on this part than on anything else in the platform.
@@ -80,7 +80,7 @@ One exception matters: **a rule the platform itself put in place of an older one
 An accepted inbound record does not always mean somebody uses a rule. Security groups are stateful: the answer to a connection the host opened is let in whatever the rules say, and the flow log shows it as accepted inbound traffic. The planner gets no source port and no TCP flags, so it cannot tell such an answer from a client. It keeps the ports from 32768 up when it saw any, and holds a group back when it saw nothing else. A reader of your own can do better if the log format has `tcp-flags` and `srcport`:
 
 - a TCP record that shows SYN and ACK is an answer, because a client opens with SYN alone;
-- a TCP record without SYN, from a well-known server port to a port from 1024 up, is most likely a later part of an answer, unless that port is a known server port too: NFS clients call port 2049 from ports below 1024;
+- a TCP record without SYN, from a well-known server port to a port from 1024 up, is most likely a later part of an answer, unless that port is a known server port too. Keep the list of known server ports short, and leave ports below 1024 off it unless you need them. Linux NFS clients call port 2049 from ports 665 to 1023 by default, so 873, 993 or 995 on that list hides real clients when 2049 is not on it;
 - UDP has no flags. Take only what you can name for certain, such as DNS answers from port 53.
 
 Keep a record when you are in doubt: a rule kept too long is a smaller mistake than a client cut off. The one that gets lost this way is a client on a connection older than the window that never reconnects.
@@ -103,9 +103,11 @@ Four more kinds need a rule of their own:
 - it is on no interface, or only on interfaces attached to nothing. Its rules start to work when something attaches it, so still show it to the owner;
 - no client was seen: no traffic at all, or only scanners or answers. `build_plan` holds back only the second kind. For the first it plans to remove every wide rule;
 - one of its interfaces is not covered by a flow log, or lost too many records;
-- one of its interfaces wrote nothing at all in the window. Its machine may be stopped, and a plan made from no traffic removes its rules;
+- none of its interfaces wrote anything at all in the window. Give this as the reason, and not "no traffic was seen": its machines may be stopped;
 - it is on a load balancer behind a PrivateLink endpoint service. The provider's flow log doesn't show the consumers;
 - it is on something whose callers your flow log doesn't show in full. Check each managed service once, by comparing clients in the log with the service's own connection count, before you let its groups in.
+
+**Decide what to do when only some of a group's interfaces wrote nothing, or wrote on only a few days.** The plan then rests on the machines that ran, and a stopped one can find its callers refused when it starts again. Hold the group back if you cannot accept that. If you plan it anyway, look at the group's refused traffic again on the day such a machine starts.
 
 **Check the plan that comes back too.** Refuse a plan that touches a group you told the planner to skip, adds an IPv4 rule narrower than your floor, or takes access from an always-keep address.
 

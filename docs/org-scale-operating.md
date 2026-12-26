@@ -15,6 +15,7 @@ One DynamoDB table says what the platform may do. The writer reads it before eve
 
 - **No platform component can write it.** A resource policy on the table denies writes by every principal except the infrastructure pipeline and a role your security team holds.
 - **A missing item means no.** An account without an item is not changed, and a missing switch is off. If the writer cannot read the table, it refuses every change.
+- **Narrowing by hand uses the tighten switch.** The writer reads from the rules whether a change opens access, so a change by hand that does needs the opening switch. An undo always uses its own.
 - **Every write to it sends an alert** to people who did not make it. Watch for changes to the alert as well.
 
 The infrastructure pipeline is the exception to "no platform component can write it", and needs its own controls. Its role can change the policy on the control table and on the writer's table, which holds the records that undo is built from. Limit its trust to a protected branch or environment, or anyone who can run a workflow in that repository can use it.
@@ -45,7 +46,7 @@ If you count on those notices as a control, the platform must notice when they s
 
 ## What is recorded
 
-- **The portal's audit events**, written before each action: who, what, which group, the request hash. If the event cannot be written, the action does not happen.
+- **The audit events of the portal and of the sender**, written before each action: who, what, which group, the request hash. If the event cannot be written, the action does not happen.
 - **The writer's steps**, in its own table.
 - **CloudTrail in the target account.** Every call carries the request id in the role session name, so each rule change leads back to one request.
 
