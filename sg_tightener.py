@@ -2180,7 +2180,7 @@ def build_plan(
         # protocol and port the rule admits.
         tied = _by_port(by_group.get(sg["GroupId"], []))
         units = []
-        counted = []  # flows to this group's own interfaces that are evidence for one of its eligible rules
+        reached = client = False  # did a flow to the group's own interfaces count for an eligible rule, and was one a client's
         ports_wanted: dict[tuple, list[tuple]] = {}  # (key, IPv4 rule) -> the narrower keys its replacements get
         for key, rules in revokes_per_proto_port.items():
             own = _admitted(tied, key)
@@ -2198,9 +2198,12 @@ def build_plan(
                     narrowed = _narrow_ports(*key, seen) if seen else None
                     if narrowed:
                         ports_wanted[(key, net)] = [({"6": "tcp", "17": "udp", "1": "icmp"}[p], a, b) for p, a, b in narrowed]
-                counted += [{"src": s, "dstport": at[1]} for at, srcs in own for s in srcs
-                            if (a := pick(s)) is not None and a in net]
-        if counted and all(_reply_or_scanner(f) for f in counted):
+                for s, port in () if client else ((s, at[1]) for at, srcs in own for s in srcs):
+                    if (a := pick(s)) is not None and a in net:  # kept as two answers: a busy group has millions of these
+                        reached, client = True, not _reply_or_scanner({"src": s, "dstport": port})
+                        if client:
+                            break
+        if reached and not client:
             skipped.append({"group_id": sg["GroupId"], "group_name": sg.get("GroupName"), "reason": REPLIES_ONLY_REASON})
             LOG.warning("%s: not planned: %s", sg["GroupId"], REPLIES_ONLY_REASON)
             continue
