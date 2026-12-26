@@ -431,7 +431,7 @@ python sg_review.py securityhub [--account ID] [--range 1w] [--profile P] [--out
 What each flag does to the graphs, with example images: [Security Group Review](security-group-review.md).
 
 Ctrl-C during `read` stops after the slices in flight and keeps what was read.
-`read` exits 1 if not confirmed, 130 when stopped.
+`read` exits 1 if not confirmed or when every slice failed, at least in part; 130 when stopped.
 
 ---
 

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import signal
 import time
 import tracemalloc
 from types import SimpleNamespace
@@ -440,3 +441,91 @@ def test_the_read_command_holds_no_saved_rows(monkeypatch):
     assert sg_review.cmd_read(args) == sg_review.cmd_read(args) == 0
     assert seen == [[], 1, [], [], 2, []]
     assert [len(c["rows"]) for c in sg_review.load("111122223344")["chunks"]] == [2, 2], "the rows were not saved"
+
+
+class _Refusing(_PagedLogs):
+    """AWS refuses the first ``n`` queries, as it does for an account not linked to the monitoring account."""
+
+    meta = SimpleNamespace(partition="aws")
+
+    def __init__(self, n, code="AccessDeniedException"):
+        super().__init__()
+        self.n, self.code = n, code
+
+    def start_query(self, **kw):
+        self.n -= 1
+        if self.n >= 0:
+            raise ClientError({"Error": {"Code": self.code, "Message": "refused"}}, "StartQuery")
+        return super().start_query(**kw)
+
+
+def _aws(monkeypatch, logs):
+    """Every session, the monitoring account's too, answers with ``logs``; two hours of one region and one of another wait to be read. Nothing is kept."""
+    old = sg_review.new_doc("111122223344", "x")  # an earlier read left this in a region not asked for now
+    old["chunks"] = [{"r": "us-east-1", "s": START, "e": START + 3600, "st": "failed", "b": 0, "rows": [], "pub": [],
+                      "pc": False, "err": "AccessDeniedException: long ago", "at": 1}]  # fmt: skip
+    monkeypatch.setattr(sg_review, "load_for_read", lambda account: old)
+    monkeypatch.setattr(sg_review, "load", lambda account: old)
+    monkeypatch.setattr(sg_review, "save", lambda doc: None)
+    sess = SimpleNamespace(client=lambda service, **_: logs if service == "logs" else SimpleNamespace(
+        get_caller_identity=lambda: {"Account": "111122223344"}))  # fmt: skip
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    monkeypatch.setattr(sg_review, "_session", lambda p: sess)
+    tasks = _tasks(3600, 3600)
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: [*tasks, ("af-south-1", *tasks[0][1:])])
+    return sess
+
+
+READ = argparse.Namespace(regions="eu-west-1,af-south-1", days=1, profile=None, name="x", egress=False, yes=True)
+
+
+@pytest.mark.parametrize("logs, profile, code, count, hint", [
+    (_Refusing(99), "monitoring", 1, 0, True), (_Refusing(99), None, 1, 0, False),
+    (_Refusing(99, "ResourceNotFoundException"), "monitoring", 1, 0, False),
+    (_Refusing(1), "monitoring", 0, 2, False), (_Refusing(0), None, 0, 3, False)])  # fmt: skip
+def test_read_counts_only_the_slices_that_worked_and_fails_when_none_did(monkeypatch, caplog, logs, profile, code, count, hint):
+    """It said "read 3 of 3 slices", pointed to the report and exited 0 with every query refused."""
+    _aws(monkeypatch, logs)
+    with caplog.at_level("INFO"):
+        assert sg_review.cmd_read(argparse.Namespace(**vars(READ), logs_profile=profile)) == code
+    assert f"read {count} of 3 slices" in caplog.text
+    assert ("no slice was read" in caplog.text) is (code == 1) and ("next: python" in caplog.text) is (code == 0)
+    assert ("linked to the monitoring account" in caplog.text) is hint
+
+
+@pytest.mark.parametrize("bad, failed", [({0}, 1), ({1}, 1), ({0, 1}, 1), (set(), 0)])
+def test_a_slice_read_in_two_halves_counts_as_failed_when_either_half_did(monkeypatch, bad, failed):
+    monkeypatch.setattr(sg_review, "save", lambda doc: None)
+    monkeypatch.setattr(sg_review, "read_chunk", lambda logs, r, s, e, *a: [
+        {"r": r, "s": s + i * 1800, "e": s + i * 1800 + 1800, "st": "failed" if i in bad else "ok", "b": 0, "rows": [],
+         "pub": [], "pc": False, "err": ""} for i in (0, 1)])  # fmt: skip
+    state = sg_review.run_read(_Sess(None), sg_review.new_doc("111122223344", ""), _tasks(3600), 1, START + DAY)
+    assert (state["done"], state["failed"]) == (1, failed)
+
+
+def test_a_read_stopped_after_a_refusal_says_it_was_stopped(monkeypatch):
+    logs = _Refusing(99)
+    refuse = logs.start_query
+    logs.start_query = lambda **kw: signal.getsignal(signal.SIGINT)() or refuse(**kw)  # Ctrl-C, then the refusal
+    _aws(monkeypatch, logs)
+    assert sg_review.cmd_read(argparse.Namespace(**vars(READ), logs_profile=None)) == 130
+
+
+@pytest.mark.parametrize("tasks, status, why", [(2, "not read", "AccessDenied"), (0, "no flow logs", "no flow log read in eu-west-1")])
+def test_org_does_not_say_an_account_it_was_refused_has_no_flow_logs(monkeypatch, caplog, tmp_path, tasks, status, why):
+    sess = _aws(monkeypatch, _Refusing(99))
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: _tasks(*[3600] * tasks))
+    monkeypatch.setattr(sg_review, "org_accounts", lambda *a: [{"Id": "111122223344", "Name": "x"}])
+    monkeypatch.setattr(sg_review, "_assume", lambda *a: sess)
+    assert sg_review.main(["--data-dir", str(sg_review.sg_ipintel.DATA_DIR), "org", "--regions", "eu-west-1", "--logs-profile", "monitoring", "--offline", "--yes",
+                           "--out-dir", str(tmp_path)]) == 2  # fmt: skip
+    (row,) = json.loads((tmp_path / "org.json").read_text(encoding="utf-8"))["rows"]
+    assert row["status"] == status and why in row["error"] and "long ago" not in row["error"]
+    assert ("2 of 2 slices failed: AccessDenied" in caplog.text) is (tasks == 2)
+
+
+def test_watch_does_not_count_a_refused_slice_as_read(monkeypatch):
+    sess = _aws(monkeypatch, _Refusing(99))
+    monkeypatch.setattr(sg_review, "plan_tail", lambda *a: [])
+    monkeypatch.setattr(sg_review, "_read_cost", lambda *a: 0.0)
+    assert sg_review.watch_once(sess, argparse.Namespace(regions="eu-west-1", name="", max_cost=1, logs_profile=None))["read"] == 0

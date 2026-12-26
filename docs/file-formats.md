@@ -330,7 +330,7 @@ Written by `sg_review.py org` next to `index.html` and one `sg-review-<account>.
 
 | Field | Meaning |
 |---|---|
-| `rows[].status` | `ok`, `not read` (the role could not be assumed) or `no flow logs` |
+| `rows[].status` | `ok`, `not read` (the role could not be assumed, or slices failed and no part of its flow logs was ever read) or `no flow logs` |
 | `rows[].attention` | **Needs attention** items per severity, in the range counted |
 | `rows[].verdicts` | Every source's verdict per severity, refused and let in |
 | `rows[].items` | The items, worst first: severity, verdict label, title, target, reason, action, flows, sources |

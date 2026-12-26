@@ -4766,9 +4766,10 @@ def cut_tasks(doc: dict, first_only: bool = False) -> list[tuple]:
     return tasks
 
 
-def failed_why(doc: dict) -> list[str]:
-    """Why slices failed to read: up to three different reasons, for whoever has to put it right."""
-    why = sorted({c["err"] for c in doc["chunks"] if c["st"] == "failed" and c.get("err")})
+def failed_why(doc: dict, now: float | None = None) -> list[str]:
+    """Why slices failed to read: up to three different reasons, for whoever has to put it right. ``now``: only those
+    that failed in the read begun then, not what an earlier one left."""
+    why = sorted({c["err"] for c in doc["chunks"] if c["st"] == "failed" and c.get("err") and now in (None, c.get("at"))})
     return why[:3] + ([f"and {len(why) - 3} more"] if len(why) > 3 else [])
 
 
@@ -4851,7 +4852,7 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
     and reads the account's log groups by ARN (``logs_groups``); the account's own ``sess`` otherwise."""
     lock = threading.Lock()
     clients: dict = {}
-    state = {"done": 0, "bytes": 0, "secs": 0, "queries": 0}
+    state = {"done": 0, "failed": 0, "bytes": 0, "secs": 0, "queries": 0}  # "done" counts the "failed" ones too
     hint: dict = {"_whole": {r for r, x in (doc.get("regions") or {}).items() if _whole(x)}}  # region: shortest span seen to overflow
 
     def tick(nbytes, secs):
@@ -4926,6 +4927,7 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
             return  # stopped part way: not counted as read
         with lock:
             state["done"] += 1
+            state["failed"] += any(c["st"] == "failed" and c["r"] == region and c["s"] < e and c["e"] > s for c in doc["chunks"])
             done = state["done"]
             if done % 12 == 0:
                 keep(now=True)
@@ -5139,11 +5141,16 @@ def cmd_read(args) -> int:
     finally:
         signal.signal(signal.SIGINT, previous)
     failed = sum(1 for c in doc["chunks"] if c["st"] == "failed")
-    LOG.info("%s %d of %d slices, %s scanned, %s", "stopped after" if stop.is_set() else "read", state["done"],
+    good = state["done"] - state["failed"]
+    LOG.info("%s %d of %d slices, %s scanned, %s", "stopped after" if stop.is_set() else "read", good,
              len(tasks), _gb(state["bytes"]), _cost(state["bytes"] / 1e9 * INSIGHTS_PER_GB))  # fmt: skip
     if failed:
         LOG.warning("%d slice(s) failed and will be read again next time: %s", failed,
                     "; ".join(failed_why(doc)) or "no reason recorded")
+    if state["failed"] and not good:
+        LOG.error("no slice was read in full%s", ": is this account linked to the monitoring account, with its log groups "
+                  "shared?" if logs_sess and any("AccessDenied" in w for w in failed_why(doc, now)) else "")  # fmt: skip
+        return 130 if stop.is_set() else 1
     LOG.info("next: python sg_review.py report --account %s", account)
     return 130 if stop.is_set() else 0
 
@@ -5408,7 +5415,7 @@ def watch_once(sess, args, now: float | None = None) -> dict:
             LOG.warning("not read: %s", out["skipped"])
         else:
             st = run_read(sess, doc, tasks, 1, now, logs_sess=_logs_session(args))
-            out["read"], out["bytes"] = st["done"], st["bytes"]
+            out["read"], out["bytes"] = st["done"] - st["failed"], st["bytes"]
     failed = [c for c in doc["chunks"] if c["st"] == "failed" and c["e"] > now - DAY - SIX]  # the hours watch reads
     if failed:
         LOG.warning("%s: %d slice(s) of the last day failed to read: %s",
@@ -6674,7 +6681,9 @@ def cmd_org(args) -> int:
         for a, s, doc, tasks, _ in plans:
             if tasks and not stop.is_set():
                 LOG.info("reading %s (%s)", a["Id"], a.get("Name", ""))
-                run_read(s, doc, tasks, args.days, now, stop.is_set, logs_sess=logs_sess)
+                st = run_read(s, doc, tasks, args.days, now, stop.is_set, logs_sess=logs_sess)
+                if st["failed"]:
+                    LOG.warning("%s: %d of %d slices failed: %s", a["Id"], st["failed"], len(tasks), "; ".join(failed_why(doc, now)))
     finally:
         signal.signal(signal.SIGINT, previous)
     if not args.offline:
@@ -6685,8 +6694,9 @@ def cmd_org(args) -> int:
     rows = list(failed)
     for a, s, doc, _, _ in plans:
         if not any(c["st"] in ("ok", "cut") for c in doc["chunks"]):
-            rows.append(org_row(a["Id"], doc.get("name", ""), None, "no flow logs", error="no flow log read in "
-                                + ", ".join(regions)))  # fmt: skip
+            why = "; ".join(failed_why(doc, now))  # tried and refused is not the same as no flow logs
+            rows.append(org_row(a["Id"], doc.get("name", ""), None, "not read" if why else "no flow logs",
+                                error=why or "no flow log read in " + ", ".join(regions)))  # fmt: skip
             continue
         page = f"sg-review-{a['Id']}.html"
         data = page_data(doc, onprem, internal, names=names)

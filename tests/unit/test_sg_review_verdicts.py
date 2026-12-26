@@ -288,7 +288,7 @@ def test_watch_waits_longer_after_each_try_before_it_tries_hours_that_failed_aga
     monkeypatch.setattr(sg_review, "plan_tail", lambda *a, **k: [])
     monkeypatch.setattr(sg_review, "_read_cost", lambda *a: 0.0)
     read = []
-    monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, *a, **k: read.extend(tasks) or {"done": 0, "bytes": 0})
+    monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, *a, **k: read.extend(tasks) or {"done": 0, "failed": 0, "bytes": 0})
     monkeypatch.setattr(sg_review, "post_slack", lambda *a: None)
     monkeypatch.delenv("SG_REVIEW_SLACK_WEBHOOK", raising=False)
 
