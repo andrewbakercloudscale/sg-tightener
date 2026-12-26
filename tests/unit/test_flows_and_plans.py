@@ -1122,36 +1122,6 @@ def _sources_in_s3(s3) -> list[str]:
     return sorted(ips)
 
 
-def test_a_bucket_is_read_holding_each_flow_once(monkeypatch):
-    alive = most = 0
-
-    class Row(dict):  # counts the rows alive at one time
-        def __init__(self, entry):
-            nonlocal alive, most
-            super().__init__(entry)
-            alive += 1
-            most = max(most, alive)
-
-        def __del__(self):
-            nonlocal alive
-            alive -= 1
-
-    entry = sg_tightener._flow_entry
-    monkeypatch.setattr(sg_tightener, "_flow_entry", lambda *a: Row(entry(*a)))
-    line = _FLOW_LINE.replace(b"\n", b" ingress\n")
-    others = [line.replace(*x) for x in ((b"eni-0a", b"eni-0b"), (b"10.0.0.5", b"10.0.0.6"), (b" 443 6 ", b" 444 6 "), (b" 443 6 ", b" 443 17 "))]
-    sent = _FLOW_LINE.replace(b"198.51.100.7 10.0.0.5", b"10.0.0.5 198.51.100.9").replace(b"\n", b" egress\n")  # no client
-    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": line * 500, "b.log": b"".join(others) * 125 + sent}))
-    monkeypatch.setattr(AnalyseConfig, "window", lambda self: (_S3_TIME, _S3_TIME))
-    cfg = AnalyseConfig(region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="", out_path="x")
-    flows = sg_tightener._analyse_flows_from_s3(cfg, [*DEFAULT_LOG_FORMAT_FIELDS, "flow-direction"])
-    assert [tuple(f.values()) for f in flows] == [  # one for each that differs in one thing
-        ("198.51.100.7", "10.0.0.5", 443, "17", "eni-0a"), ("198.51.100.7", "10.0.0.5", 443, "6", "eni-0a"),
-        ("198.51.100.7", "10.0.0.5", 443, "6", "eni-0b"), ("198.51.100.7", "10.0.0.5", 444, "6", "eni-0a"),
-        ("198.51.100.7", "10.0.0.6", 443, "6", "eni-0a")]
-    assert most <= 10, f"{most} rows were held for five flows"
-
-
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
     """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
     raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""
@@ -1226,6 +1196,37 @@ def test_more_unreadable_objects_than_allowed_still_fail_the_read(allow, told):
     with pytest.raises(RuntimeError, match=rf"^2 of 3 .* s3://b/a\.log\.gz \(AccessDenied\): refusing.*{told}"):
         list(sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, allow, unread))
     assert unread == [], "a read that failed left nothing to record"
+
+
+def test_a_bucket_is_read_holding_each_flow_once(monkeypatch):
+    alive = most = 0
+
+    class Row(dict):  # counts the rows alive at one time
+        def __init__(self, entry):
+            nonlocal alive, most
+            super().__init__(entry)
+            alive += 1
+            most = max(most, alive)
+
+        def __del__(self):
+            nonlocal alive
+            alive -= 1
+
+    entry = sg_tightener._flow_entry
+    monkeypatch.setattr(sg_tightener, "_flow_entry", lambda *a: Row(entry(*a)))
+    line = _FLOW_LINE.replace(b"\n", b" ingress\n")
+    others = [line.replace(*x) for x in (
+        (b"198.51.100.7", b"198.51.100.8"), (b"eni-0a", b"eni-0b"), (b"10.0.0.5", b"10.0.0.6"), (b" 443 6 ", b" 444 6 "), (b" 443 6 ", b" 443 17 "))]
+    sent = _FLOW_LINE.replace(b"198.51.100.7 10.0.0.5", b"10.0.0.5 198.51.100.9").replace(b"\n", b" egress\n")  # no client
+    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": line * 500, "b.log": b"".join(others) * 100 + sent}))
+    monkeypatch.setattr(AnalyseConfig, "window", lambda self: (_S3_TIME, _S3_TIME))
+    cfg = AnalyseConfig(region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="", out_path="x")
+    flows = sg_tightener._analyse_flows_from_s3(cfg, [*DEFAULT_LOG_FORMAT_FIELDS, "flow-direction"])
+    assert [tuple(f.values()) for f in flows] == [  # one for each that differs in one thing
+        ("198.51.100.7", "10.0.0.5", 443, "17", "eni-0a"), ("198.51.100.7", "10.0.0.5", 443, "6", "eni-0a"),
+        ("198.51.100.7", "10.0.0.5", 443, "6", "eni-0b"), ("198.51.100.7", "10.0.0.5", 444, "6", "eni-0a"),
+        ("198.51.100.7", "10.0.0.6", 443, "6", "eni-0a"), ("198.51.100.8", "10.0.0.5", 443, "6", "eni-0a")]
+    assert most <= 10, f"{most} rows were held for six flows"
 
 
 def test_allow_unreadable_never_lets_a_parquet_object_pass():
