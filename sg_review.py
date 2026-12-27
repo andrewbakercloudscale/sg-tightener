@@ -2352,14 +2352,13 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
             for eid in ep.get("enis") or []:
                 if eid in enis and ep.get("service"):
                     enis[eid]["svc"] = ep["service"]
-    own_ips = {ip for e in enis.values() for ip in [*e["ips"], *(e.get("ipv6") or [])]}
     eni_ips = {eid: {*e["ips"], *(e.get("ipv6") or [])} for eid, e in enis.items()}  # built once, not per row
     covers: dict[tuple, bool] = share.setdefault("covers", {})  # (interface, protocol, port) -> a rule lets it in
 
     to_it: dict[tuple, bool] = share.setdefault("to_it", {})  # (interface, destination) -> traffic to it; rows repeat
 
     def relevant(eni_id, src, dst) -> bool:
-        if src in own_ips and (eni_id not in enis or src in eni_ips[eni_id]):
+        if src in eni_ips.get(eni_id, ()):
             return False  # the interface's own outbound record
         k = (eni_id, dst)
         r = to_it.get(k)
@@ -2373,11 +2372,7 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
             return True  # a deleted interface: kept, as unattributed
         if not e["groups"]:
             return False  # NAT gateways, transit gateway attachments: no security group decides
-        if dst in e["ips"] or dst in (e.get("ipv6") or ()):
-            return True
-        if is_v6(dst):
-            return any(_in6(dst, p) for p in e.get("prefixes6") or [])
-        return any(sg_ipintel.cidr_iv(p) and _in(dst, p) for p in e.get("prefixes") or [])
+        return _holds(e, dst)
 
     rej: dict[str, dict] = {}
     act: dict[str, dict] = {}
@@ -3044,6 +3039,15 @@ def _in(ip: str, cidr: str) -> bool:
         return _in6(ip, cidr)
     n, iv = _ip(ip), sg_ipintel.cidr_iv(cidr)
     return n is not None and iv is not None and iv[0] <= n <= iv[1]
+
+
+def _holds(e: dict, ip: str) -> bool:
+    """Whether an interface has this address, itself or in a prefix delegated to it (the pods of an EKS node)."""
+    if ip in e["ips"] or ip in (e.get("ipv6") or ()):
+        return True
+    if is_v6(ip):
+        return any(_in6(ip, p) for p in e.get("prefixes6") or [])
+    return any(sg_ipintel.cidr_iv(p) and _in(ip, p) for p in e.get("prefixes") or [])
 
 
 def _rule_covers(groups: dict, eni: dict | None, proto, port: int) -> bool:
@@ -4708,30 +4712,41 @@ def _status(row, rule, entry, logged, g, cut_regions, days, lb_public=False) -> 
 
 
 def approved(doc: dict, region: str) -> dict:
-    """sg-tightener's approved list (v2) for one region, from the accepted connections read."""
+    """sg-tightener's approved list (v2) for one region, from the accepted connections read. A client here is what the page
+    calls one (`relevant` in build): `plan` removes a rule the page calls in use for each client that is left out."""
     held = held_spans(doc["chunks"], region)
     if not held:
         raise SystemExit(f"nothing was read in {region}: the list would be empty, and plan would revoke every rule")
     snap = (doc["regions"].get(region) or {}).get("snapshot") or {}
     enis = snap.get("enis") or {}
-    own = {ip for e in enis.values() for ip in [*e["ips"], *(e.get("ipv6") or [])]}
+    groups = snap.get("groups") or {}
     flows, warnings = set(), []
     folded = 0
+    to_it: dict[tuple, bool] = {}  # (interface, destination) -> it holds that address; rows repeat
+    high: dict[tuple, set] = {}  # (interface, protocol) -> a port of each of its rules that reaches EPHEMERAL and up
     for c in doc["chunks"]:
         if c["r"] != region or c["st"] not in ("ok", "cut"):
             continue
         for src, dst, eni, proto, dport, action, _f in c["rows"]:
-            if action != "ACCEPT" or not src or src in own:
-                continue
             e = enis.get(eni)
-            if e is not None and dst not in e["ips"] and dst not in (e.get("ipv6") or ()):
-                continue
-            if dport >= EPHEMERAL:
-                folded += 1
-                continue
-            flows.add((src, dst, dport, int(proto) if str(proto).isdigit() else proto, eni))
+            if action != "ACCEPT" or not src or (e is not None and src in (*e["ips"], *(e.get("ipv6") or ()))):
+                continue  # its own calls out. A client on another interface of the account is a client
+            if e is not None:
+                if (eni, dst) not in to_it:
+                    to_it[eni, dst] = _holds(e, dst)
+                if not to_it[eni, dst]:
+                    continue
+            ports = (dport,)
+            if dport >= EPHEMERAL:  # which port it was is not read: it counts for every rule that lets one of them in
+                if (eni, proto) not in high:
+                    high[eni, proto] = {max(r["from"], EPHEMERAL) for g in (groups if e is None else e["groups"]) for r in (groups.get(g) or {}).get("rules") or []
+                                        if port_matches(r, proto, dport)}  # fmt: skip
+                ports = high[eni, proto]
+                folded += bool(ports)
+            for port in ports:
+                flows.add((src, dst, port, int(proto) if str(proto).isdigit() else proto, eni))
     if folded:
-        warnings.append(f"{folded} records to ports {EPHEMERAL} and up were read folded together and left out")
+        warnings.append(f"{folded} records to ports {EPHEMERAL} and up count for every rule that reaches those ports: which port each used was not read")
     cut_hours = _hours([c for c in doc["chunks"] if c["r"] == region and c["st"] == "cut"])
     if cut_hours:
         warnings.append(f"{cut_hours:.1f} hours were cut at the row limit: sources that are missing here may still be in use, "

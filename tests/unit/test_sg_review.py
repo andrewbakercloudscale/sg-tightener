@@ -197,7 +197,99 @@ def test_approved_json_is_sg_tightener_v2(report):
     region = next(iter(doc["regions"]))
     a = sg_review.approved(doc, region)
     assert a["schema"] == "sg-tightener.approved/v2" and a["ips"] and a["flows"]
-    assert all(f["dstport"] < 32768 for f in a["flows"])
+
+
+def _estate(*ports, server=None, proto="6"):
+    """One server (10.9.0.1) whose group lets 10.0.0.0/8 in on these ports, and another machine of the account (10.9.0.2)."""
+    perm = lambda lo, hi: {"IpProtocol": {"6": "tcp"}.get(proto, proto), **({"FromPort": lo, "ToPort": hi} if proto != "-1" else {}), "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+    perms = [perm(*(p if isinstance(p, tuple) else (p, p))) for p in ports]
+    group = {"GroupId": "sg-1", "GroupName": "app", "Description": "", "VpcId": "vpc-1", "OwnerId": ACCT, "IpPermissions": perms, "IpPermissionsEgress": []}
+    aws = lambda i, ip, gids: {"NetworkInterfaceId": i, "Status": "in-use", "InterfaceType": "interface", "PrivateIpAddress": ip, "PrivateIpAddresses": [{"PrivateIpAddress": ip}],
+                               "Groups": [{"GroupId": g} for g in gids], "VpcId": "vpc-1", "SubnetId": "subnet-1", "Attachment": {"InstanceId": "i-1"}}
+    held = lambda ip, gids: {"ips": [ip], "prefixes": [], "prefixes6": [], "ipv6": [], "groups": gids, "subnet": "subnet-1", "vpc": "vpc-1", "kind": "EC2", "desc": "", "instance": "", "public": ""}
+    enis = {"eni-server": {**held("10.9.0.1", ["sg-1"]), **(server or {})}, "eni-client": held("10.9.0.2", [])}
+    snap = {"groups": {"sg-1": {"name": "app", "vpc": "vpc-1", "rules": [sg_review._rule(x) for x in perms], "egress": []}}, "enis": enis,
+            "vpcs": [{"id": "vpc-1", "name": "", "cidrs": ["10.9.0.0/16"], "cidrs6": []}],
+            "flow_logs": [{"dest": "cloud-watch-logs", "group": "g", "status": "ACTIVE", "resource": "vpc-1", "format": sg_review.DEFAULT_FORMAT, "created": 0, "traffic": "ALL", "id": "fl-1"}]}
+    interfaces = [aws("eni-server", "10.9.0.1", ["sg-1"]), aws("eni-client", "10.9.0.2", [])]
+    interfaces[0]["Ipv4Prefixes"] = [{"Ipv4Prefix": x} for x in enis["eni-server"]["prefixes"]]
+    return group, interfaces, snap
+
+
+def _page_and_plan(estate, rows):
+    """What the page says of each rule, and what `plan` makes of it from the list that page offers: {first port: ...}."""
+    import sg_tightener
+
+    group, interfaces, snap = estate
+    now = int(time.time()) // 3600 * 3600
+    doc = sg_review.new_doc(ACCT, "test")
+    doc["regions"]["eu-west-1"] = {"snapshot": snap, "query_sets": [{"format": sg_review.DEFAULT_FORMAT, "groups": ["g"]}], "history": {"events": [], "whole_since": 0, "read": True}}
+    doc["chunks"] = [{"r": "eu-west-1", "s": now - 86400, "e": now, "st": "ok", "b": 0, "pub": [],
+                      "rows": [[src, dst, eni, proto, port, "ACCEPT", 5] for src, dst, eni, proto, port in rows]}]
+    page = {r["from"]: r["status"] for r in sg_review.build(doc, "24h", "", "")["rules"]}
+    listed = sg_review.approved(doc, "eu-west-1")
+    plan = sg_tightener.build_plan([group], listed["ips"], flows=listed["flows"], interfaces=interfaces, region="eu-west-1")
+    removed = {x["from_port"] for g in plan["groups"] for x in g["removed_without_evidence"]}
+    added = {(x["FromPort"], x["ToPort"], c["CidrIp"]) for g in plan["groups"] for x in g["authorise"] for c in x.get("IpRanges") or []}
+    return page, removed, added, listed, plan
+
+
+HIGH = sg_review.EPHEMERAL  # how `read` stores every port from 32768 up
+
+
+def test_plan_keeps_a_client_that_is_another_interface_of_the_account():
+    """The list left out every client with an address of the account: `plan` removed the rule the page calls in use."""
+    rows = [("10.9.0.2", "10.9.0.1", "eni-server", "6", 5432), ("10.9.0.1", "10.9.0.2", "eni-server", "6", 6379)]
+    page, removed, added, listed, _ = _page_and_plan(_estate(443, 5432, 6379), rows)
+    assert page == {443: "unused", 5432: "tighten", 6379: "unused"}, "6379 is the server's own call out"
+    assert removed == {443, 6379} and added == {(5432, 5432, "10.9.0.2/32")}
+    assert listed["ips"] == ["10.9.0.2"]
+
+
+@pytest.mark.parametrize("ip, held", [("10.9.0.1", True), ("2001:db8::1", True), ("10.9.7.15", True), ("10.9.7.16", False), ("2001:db8:0:0:5::9", True), ("2001:db8:0:0:6::9", False)])
+def test_the_addresses_an_interface_holds(ip, held):
+    e = {"ips": ["10.9.0.1"], "ipv6": ["2001:db8::1"], "prefixes": ["10.9.7.0/28"], "prefixes6": ["2001:db8:0:0:5::/80"]}
+    assert sg_review._holds(e, ip) is held
+
+
+def test_plan_keeps_a_client_of_an_address_in_a_delegated_prefix():
+    """The addresses of pods on EKS nodes, where a /28 is delegated to the interface."""
+    estate = _estate(443, 8080, server={"prefixes": ["10.9.7.0/28"]})
+    page, removed, added, _, _ = _page_and_plan(estate, [("10.1.2.3", "10.9.7.5", "eni-server", "6", 8080), ("10.1.2.4", "10.9.7.99", "eni-server", "6", 443)])
+    assert page == {443: "unused", 8080: "tighten"} and removed == {443} and added == {(8080, 8080, "10.1.2.3/32")}
+
+
+@pytest.mark.parametrize("rule, proto, first, kept", [(40000, "6", 40000, (40000, 40000)), ((30000, 50000), "6", 30000, (30000, 50000)), ((50000, 60000), "6", 50000, (50000, 60000))])
+def test_plan_keeps_a_rule_used_on_a_port_from_32768_up(rule, proto, first, kept):
+    """Which of those ports was used is not read, so it counts for every rule that reaches them, as on the page."""
+    page, removed, added, listed, _ = _page_and_plan(_estate(443, rule, proto=proto), [("10.1.2.3", "10.9.0.1", "eni-server", "6", 443), ("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
+    assert page == {443: "tighten", first: "tighten"} and removed == set()
+    assert added == {(443, 443, "10.1.2.3/32"), (*kept, "10.1.2.4/32")}
+    assert any("count for every rule that reaches those ports" in w for w in listed["flow_log_check"]["warnings"])
+
+
+def test_plan_keeps_what_a_client_used_on_a_server_that_was_replaced_since():
+    """Its interface is gone, so nothing says which group it had: every rule that lets the client in keeps it."""
+    rows = [("10.1.2.3", "10.9.0.77", "eni-gone", "6", 5432), ("10.1.2.4", "10.9.0.77", "eni-gone", "6", HIGH)]
+    page, removed, added, _, _ = _page_and_plan(_estate(443, 5432, 40000), rows)
+    assert page[443] == "unused" and "unused" not in (page[5432], page[40000]) and removed == {443}
+    assert added == {(5432, 5432, "10.1.2.3/32"), (40000, 40000, "10.1.2.4/32")}
+
+
+def test_a_client_in_the_account_of_a_server_that_was_replaced_counts_too():
+    """The same record, from a machine of this account: a batch job that called a server which has since been replaced."""
+    page, removed, added, _, _ = _page_and_plan(_estate(443, 5432), [("10.9.0.2", "10.9.0.77", "eni-gone", "6", 5432)])
+    assert page[443] == "unused" and page[5432] != "unused" and removed == {443}
+    assert added == {(5432, 5432, "10.9.0.2/32")}
+
+
+def test_replies_that_no_rule_admits_are_not_clients():
+    _, removed, added, listed, _ = _page_and_plan(_estate(443), [("10.1.2.3", "10.9.0.1", "eni-server", "6", 443), ("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
+    assert listed["ips"] == ["10.1.2.3"] and removed == set() and added == {(443, 443, "10.1.2.3/32")}
+    assert listed["flow_log_check"]["warnings"] == []
+    # a rule that lets them in is held back whole when they are all that was seen: they may be the server's own calls out
+    _, removed, added, _, plan = _page_and_plan(_estate((0, 65535)), [("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
+    assert not removed and not added and [g["group_id"] for g in plan["skipped_groups"]] == ["sg-1"]
 
 
 # ----------------------------------------------------------------------------------- page and CLI
