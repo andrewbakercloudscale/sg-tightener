@@ -458,7 +458,7 @@ every too-wide rule of that account, grouped by security group, worst first:
 - **What it should be**: when the account's outbound flow logs were read (`read --egress`), the exact rules
   it used, per port and destination block (**Narrow it**), or **Remove it** when nothing used it; otherwise
   **Read outbound first**, with what to allow meanwhile. **Left as it is**: hours of the region were cut at the
-  row limit or their outbound failed to read, so a destination can be missing.
+  row limit (the inbound or the outbound query) or their outbound failed to read, so a destination can be missing.
 - **Commands**: for the first two, the authorize and revoke commands, run through the database so they are recorded.
 
 **Export PDF** prints the list.

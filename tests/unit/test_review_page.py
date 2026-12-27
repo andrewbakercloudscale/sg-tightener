@@ -58,6 +58,7 @@ def test_the_page_opens_with_how_much_needs_attention():
 
 def test_the_page_says_for_how_many_of_the_hours_read_outbound_was_read():
     assert "Outbound read for ${er.hours} of the ${er.of} hours read in this range." in PAGE
+    assert "${er.full ? ` In ${er.full} of them the outbound query hit the row limit: destinations can be missing.` : \"\"}" in PAGE
     assert "er.slices ?" in PAGE and ": er.on ?" in PAGE, "told to run read --egress on an account already read with it"
 
 

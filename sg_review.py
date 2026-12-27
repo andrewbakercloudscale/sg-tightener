@@ -1147,6 +1147,11 @@ def load(account: str, rows: bool = True, within: tuple[float, float] | None = N
     doc = sg_store.review_load(_check(account), doc_schema=SCHEMA, rows=rows, within=within)
     if doc and rows and within and not doc.get("replies_folded"):  # folding needs every row: load them all
         doc = sg_store.review_load(_check(account), doc_schema=SCHEMA, rows=True)
+    for c in doc["chunks"] if doc else ():
+        n = 0 if "ecut" in c else len(c.get("egr") or ())  # saved before a full outbound query was marked
+        if n in (10_000, 50_000, 100_000) or n > 10_000 and len(
+                slice_sets((doc["regions"].get(c["r"]) or {}).get("query_sets") or [], c["s"])) > 1:  # fmt: skip
+            c["ecut"] = 2  # as many rows as one query could return, or several queries of which one can be full (read_again)
     if doc and rows:
         fold_replies(doc)  # saved with the account's next read; `sg_review.py fold-replies` saves every account now
         drop_misparsed(doc)
@@ -1491,6 +1496,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         mid = s + _floor((e - s) // 2, HOUR) if e - s >= 2 * HOUR else (s + e) // 2
         return _halves(logs, region, s, mid, e, qsets, vpcs, cancelled, egress, tick, hint)
     rows, pub, egr, nbytes, cut, pub_cut, gone, there, unasked, errors = [], [], [], 0, False, False, False, False, False, []
+    ecut = False
     rst, has_rst = [], False  # connections reset: [source, target, interface, protocol, port, resets, "in" or "out"]
     for q in slice_sets(qsets, s):
         rs, b, status = None, 0, ""
@@ -1555,6 +1561,9 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
             if es is None:
                 errors.append(f"outbound query {status}")
                 break
+            # shortcut: a full outbound query is only marked, and no outbound rule there changes; to split it, ask for its
+            # own shorter pieces: splitting the slice cuts inbound rows that were whole, and multiplies the queries billed
+            ecut = ecut or len(es) >= (ROWS if not q.get("s3") else _athena_cap())
             egr += [[r.get("src"), r.get("dst"), r.get("eni"), r.get("proto"), _int(r.get("dport")),
                      _int(r.get("flows"))] for r in es]  # fmt: skip
     if cancelled() and errors:  # stopped part way: not recorded, so the next read asks for these hours again
@@ -1564,7 +1573,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
     if tick:
         tick(nbytes, e - s)
     if errors:  # a query failed, so part of these hours is missing: none of it is kept and the next read asks again
-        rows, pub, egr, rst, cut, pub_cut = [], [], [], [], False, False
+        rows, pub, egr, rst, cut, pub_cut, ecut = [], [], [], [], False, False, False
     sg_store._share(rows + egr, {})  # up to 8 busy hours are held at once until they are saved
     st = "failed" if errors else ("cut" if cut else "ok")
     top = cut and hint is not None and region in hint.get("_whole", ())
@@ -1582,7 +1591,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         # 1: no log group held any of it, so it does not count as read (held_spans); 2: S3; 3: only some held it
         out["gone"] = 1 if not there else 3 if gone else 2
     if egress:
-        out["egr"] = egr
+        out["egr"], out["ecut"] = egr, int(ecut)
         if unasked:  # a format without flow-direction, and too many VPC ranges to go by (or none): egress_query has no query
             out["noegr"] = 1
     return [out]
@@ -2755,6 +2764,7 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
         "posture": posture,
         "drift": drift,
         "egress_read": {"slices": len(outbound), "on": bool(doc.get("egress")), "hours": _hours(outbound),
+                        "full": _hours([c for c in outbound if c.get("ecut")]),
                         "of": _hours([c for _, c, _ in view])},  # fmt: skip
         "summary": {
             "privatelink": {k: sum(1 for p in privatelink if p["sev"] == k) for k in SEVERITIES},
@@ -3888,7 +3898,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
     exposed rule is used. `egress_seen` is interface -> {(protocol, port): {destination: flows}} from
     `read --egress`; without it the outbound checks are on the rules alone."""
     inet_in = inet_in or {}
-    missing = missing_why(doc.get("chunks") or [], doc["regions"])
+    missing, unsure = missing_why(doc.get("chunks") or [], doc["regions"]), outbound_missing(doc)
     out: list[dict] = []
     account = doc.get("account", "")
     for region, x in sorted(doc["regions"].items()):
@@ -4018,7 +4028,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
                         "Delete the group if nothing needs it.", region, gname,
                         f"aws ec2 delete-security-group --region {region} --group-id {gid}", group=gid))
             # outbound
-            out += _egress_items(region, gid, g, mine, enis, groups, (egress_seen or {}), lab)
+            out += _egress_items(region, gid, g, mine, enis, groups, (egress_seen or {}), lab, unsure.get(region, ""))
         if lab is not None:
             out += _egress_bad(region, enis, groups, egress_seen or {}, lab)
         for st in snap.get("stale") or []:
@@ -4084,7 +4094,8 @@ def _egress_bad(region, enis, groups, egress_seen, lab) -> list[dict]:
     return out
 
 
-def _egress_items(region, gid, g, mine, enis, groups, egress_seen, lab) -> list[dict]:
+def _egress_items(region, gid, g, mine, enis, groups, egress_seen, lab, unsure: str = "") -> list[dict]:
+    """``unsure``: why destinations can be missing from ``egress_seen``. The finding then comes without commands."""
     out: list[dict] = []
     gname = g.get("name") or gid
     eg = g.get("egress") or []
@@ -4139,7 +4150,7 @@ def _egress_items(region, gid, g, mine, enis, groups, egress_seen, lab) -> list[
             if c in ("0.0.0.0/0", "::/0"):
                 cli += "\n" + _revoke_cli(region, gid, r, c, egress=True, reason="sg_review: outbound fitted to what was seen")
     out.append(_pt_item(
-        "egress", "egress-fit", "medium" if n <= EGRESS_FIT_MAX else "low", "Outbound wider than used",
+        "egress", "egress-fit", "medium" if n <= EGRESS_FIT_MAX and not unsure else "low", "Outbound wider than used",
         f"{gname} may connect anywhere, but used {len(rules)} port(s)",
         f"Its outbound rule allows every protocol to every IP address. Flow logs saw: {desc}"
         + (f", and {len(rules) - 6} more port(s)" if len(rules) > 6 else "")
@@ -4147,9 +4158,10 @@ def _egress_items(region, gid, g, mine, enis, groups, egress_seen, lab) -> list[
           "leaves them alone."
         + (f" Its interfaces are also in {', '.join(also)}, whose outbound is open too: outbound rules add up, so "
            "narrow those as well." if also else ""),
+        f"Left as it is: {unsure}, so a destination or port that is not in what was read may still be in use." if unsure else
         f"Replace the open outbound rule with these {n} rule(s), after checking a full business cycle was read "
-        "with outbound (month-end jobs, backups).", region, gname, cli, group=gid,
-        extra={"fit": [{"proto": str(p), "port": port, "cidrs": c, "note": note} for p, port, c, note in rules]}))
+        "with outbound (month-end jobs, backups).", region, gname, "" if unsure else cli, group=gid,
+        extra={"fit": [] if unsure else [{"proto": str(p), "port": port, "cidrs": c, "note": note} for p, port, c, note in rules]}))
     return out
 
 
@@ -4654,6 +4666,14 @@ def missing_why(chunks: list, regions: Iterable[str] = ()) -> dict[str, str]:
     return out
 
 
+def outbound_missing(doc: dict) -> dict[str, str]:
+    """Region -> why destinations can be missing from the outbound traffic read there (missing_why)."""
+    # an hour held without its outbound says nothing here: it was not asked for, or where that read failed, it is missing
+    out = missing_why([{**c, "st": "cut"} if c.get("ecut") else c for c in doc.get("chunks") or []
+                       if c["st"] == "failed" or has_outbound(c) or c.get("ecut")])  # fmt: skip
+    return {r: why.replace("of its flow logs", "of its outbound flow logs") for r, why in out.items()}
+
+
 def _mark_cut(row, g, cut_regions) -> None:
     """Hours cut at the row limit, or that failed to read, remove and narrow no rule: a source that called only then, or
     less often than the busiest, is not in what was read. (Until #108 cut hours did, by the owner's decision of 2026-11-25.)
@@ -4906,9 +4926,10 @@ def missed_groups(doc: dict, c: dict) -> bool:
 
 
 def read_again(doc: dict, c: dict) -> bool:
-    """A slice whose hours are to be read again: cut (coarse_cut), without some log groups (missed_groups), or
-    without outbound traffic in an account now read with it. It stays until they have been (_drop_read_again)."""
-    return coarse_cut(c) or missed_groups(doc, c) or bool(doc.get("egress") and "egr" not in c)
+    """A slice whose hours are to be read again: cut (coarse_cut), without some log groups (missed_groups), or, in an
+    account read with outbound traffic, without it or kept with a full outbound query (load). It stays until they have
+    been (_drop_read_again)."""
+    return coarse_cut(c) or missed_groups(doc, c) or bool(doc.get("egress") and ("egr" not in c or c.get("ecut") == 2))
 
 
 def has_outbound(c: dict) -> bool:
@@ -5249,6 +5270,11 @@ def _say_cut(doc: dict, regions: list[str], since: float) -> None:
         LOG.warning("NOT COMPLETE: %.1f of the %.1f hours read were cut at the row limit: only their busiest rows are kept. A "
                     "source that is missing may still be in use, so the rules in %s are marked Incomplete, not Unused", _hours(cut), _hours(read),
                     ", ".join(sorted({c["r"] for c in cut})))  # fmt: skip
+    out = [c for c in read if c.get("ecut")]
+    if out:
+        LOG.warning("OUTBOUND NOT COMPLETE: in %.1f of the %.1f hours read the outbound query hit the row limit. A destination that "
+                    "is missing may still be in use, so no outbound rule in %s is offered for removal or narrowing", _hours(out),
+                    _hours(read), ", ".join(sorted({c["r"] for c in out})))  # fmt: skip
 
 
 def cmd_read(args) -> int:
@@ -6339,8 +6365,7 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
     read = [c for c in doc.get("chunks") or [] if has_outbound(c)]
     egress_read = {r: _hours([c for c in read if c["r"] == r]) for r in {c["r"] for c in read}}
     untold = {c["r"] for c in doc.get("chunks") or [] if c.get("noegr")}
-    # an hour held without its outbound says nothing here: it was not asked for, or where that read failed, it is missing
-    missing = missing_why([c for c in doc.get("chunks") or [] if c["st"] == "failed" or has_outbound(c)])
+    missing = outbound_missing(doc)
     seen: dict[str, dict] = {}  # eni -> (proto, port) -> destination -> flows
     for c in doc.get("chunks") or []:
         for _src, dst, eni, proto, dport, flows in c.get("egr") or []:

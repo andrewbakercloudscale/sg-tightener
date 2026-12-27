@@ -122,6 +122,24 @@ def test_an_outbound_rule_stays_while_hours_of_its_region_are_missing(first, st,
     assert r["how"] == "read" and "read --egress" in r["fix"], "never read with outbound: that comes first"
 
 
+@pytest.mark.parametrize("seen", [[], [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40]]], ids=["unused", "used"])
+@pytest.mark.parametrize("extra", [{}, {"noegr": 1}], ids=["", "another format has no outbound"])
+def test_an_outbound_rule_stays_while_an_outbound_query_was_full(extra, seen, monkeypatch):
+    """The inbound rows of that hour are whole: nothing changes for inbound rules."""
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
+    doc["chunks"] = [{**HOUR, "egr": []}, {**HOUR, "s": 3600, "e": 7200, "egr": seen, "ecut": 1, **extra}]
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "wait" and "row limit" in r["fix"] and r["cli"] == ""
+    assert sg_review.missing_why(doc["chunks"]) == {}
+
+
+def test_the_reason_names_the_outbound_traffic_where_only_that_was_not_read():
+    doc = {"chunks": [{**HOUR, "egr": [], "noegr": 1}, {**HOUR, "s": 3600, "e": 7200, "st": "failed"}]}
+    assert sg_review.outbound_missing(doc) == {"eu-west-1": "no hour of its outbound flow logs was read"}
+    assert "no hour" not in str(sg_review.missing_why(doc["chunks"]))
+
+
 def test_an_outbound_rule_stays_while_hours_are_held_without_their_outbound(monkeypatch):
     """`read --egress` over an older read: where a day fails, the older slice stays, and says nothing of outbound."""
     monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
