@@ -55,6 +55,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import getpass
 import hashlib
 import ipaddress
@@ -120,6 +121,7 @@ APPLY_STRATEGIES = {
 }
 
 
+@functools.lru_cache(maxsize=1 << 14)  # _lets_back_in compares every new rule of a group with every one taken out
 def _net(src: str):
     try:
         return ipaddress.ip_network(src, strict=False)
@@ -127,14 +129,35 @@ def _net(src: str):
         return None  # a security group or prefix list
 
 
-def _covered(rule, by: list) -> bool:
+def _overlap(a, b) -> bool:
+    """Whether some traffic is let in by both rules."""
+    if a[0] != b[0] or ("-1" not in (a[1], b[1]) and a[1] != b[1]):
+        return False
+    if "-1" not in (a[1], b[1]):
+        if a[1] in ("icmp", "icmpv6"):  # a type and a code, -1 for any: no range
+            if any(x != y and -1 not in (x, y) for x, y in zip(a[2:4], b[2:4])):
+                return False
+        elif a[2] > b[3] or b[2] > a[3]:
+            return False
+    n, m = _net(a[4]), _net(b[4])
+    return a[4] == b[4] or (n is not None and m is not None and n.version == m.version and n.overlaps(m))
+
+
+def left_out(request: dict) -> str:
+    """What Store.propose left out of a request, in words, as it wrote at the end of the reason ("" for nothing)."""
+    m = re.search(r" \[(\d+ new rule\(s\) left out.*)\]$", request["reason"])
+    return m.group(1) if m else ""
+
+
+def _covered(rule, by: Iterable) -> bool:
     """Whether another rule in ``by`` lets in everything ``rule`` does: same direction, its protocol (or all
     traffic), its ports, and its sources (the same group or prefix list, or a block containing the CIDR)."""
     n = _net(rule[4])
     for r in by:
         if r == rule or r[0] != rule[0]:
             continue
-        if r[1] != "-1" and (r[1] != rule[1] or not (r[2] <= rule[2] and rule[3] <= r[3])):
+        if r[1] != "-1" and (r[1] != rule[1] or not (
+                all(x in (-1, y) for x, y in zip(r[2:4], rule[2:4])) if r[1] in ("icmp", "icmpv6") else r[2] <= rule[2] and rule[3] <= r[3])):
             continue
         m = _net(r[4])
         if r[4] == rule[4] or (n is not None and m is not None and n.version == m.version and n.subnet_of(m)):
@@ -814,8 +837,9 @@ class Store:
                 changes: list[tuple[str, str, Rule, str]]) -> int | None:  # fmt: skip
         """A change request: (group, "add" or "remove", rule, description) each. With approvals off it is
         approved by the proposer at once. Returns the request id, or None when it changes nothing. A rule removed
-        and added in one group (a plan whose replacement for a rule is the rule itself) changes nothing, and
-        neither is kept: judged one at a time, the add of a rule still wanted went and the removal stayed."""
+        and added in one group (a plan whose replacement for a rule is the rule itself) is not removed: judged one
+        at a time, the add of a rule still wanted went and the removal stayed.
+        What would replace a rule that was taken out is left out, and the reason says so."""
         if not reason.strip():
             raise Refused("a reason is required: it goes in the audit trail")
         known = self.groups(account, region)
@@ -824,8 +848,19 @@ class Store:
                 raise Refused(f"{gid} is not in the database for {account} {region}")
             if op not in ("add", "remove"):
                 raise Refused(f"unknown change {op}")
-        both = {(g, r) for g, op, r, _ in changes if op == "add"} & {(g, r) for g, op, r, _ in changes if op == "remove"}
-        changes = [c for c in changes if (c[0], c[2]) not in both and self._would_change(account, region, c)]
+        back = self._lets_back_in(account, region, changes)
+        skip = back | {(g, "remove", r) for g, op, r, _ in changes if op == "add"}
+        changes = [c for c in changes if c[:3] not in skip and self._would_change(account, region, c)]
+        new = sorted((g, r) for g, op, r in back if op == "add")
+        if new:
+            why = "what they would replace is no longer wanted: it was taken out of the group, or its removal is approved"
+            LOG.warning("%d new rule(s) left out, as %s: %s", len(new), why,
+                        "; ".join(f"{g} {rule_text(r)}" for g, r in new))  # fmt: skip
+            if not changes:
+                raise Refused(f"nothing to change: {len(new)} new rule(s) left out, as {why}. If the clients should get in, "
+                              "add a rule for them; if not, apply the removal, then read or plan again")  # fmt: skip
+            held = f", with {len(back) - len(new)} removal(s) that go with them" if len(back) > len(new) else ""
+            reason += f" [{len(new)} new rule(s) left out{held}: {why}]"
         if not changes:
             return None
         body = json.dumps([{"group": g, "op": op, "rule": _rule_json(r, d)} for g, op, r, d in changes], sort_keys=True)
@@ -837,6 +872,38 @@ class Store:
         if not self.approvals():
             self._approve(rid, actor, "approvals are off")
         return rid
+
+    def _lets_back_in(self, account: str, region: str, changes: list) -> set:
+        """The changes, as (group, "add" or "remove", rule), that would undo a removal: a new rule that lets in some of
+        what was taken out, in a group where they replace a rule no longer wanted; and the removals such a new rule was
+        to make up for, or their clients would be cut off. Taken out: no longer wanted, and AWS holds it no more or an
+        approved request removes it and adds no rule still wanted that lets in some of the same. A rule AWS holds that
+        nobody asked for (added outside the tool) was not."""
+        groups: dict = {}
+        for g, op, r, _ in changes:
+            groups.setdefault(g, {"add": [], "remove": []})[op].append(r)
+        out, asked = set(), None
+        for gid, c in groups.items():
+            want = self.rules(account, region, gid, "desired")
+            gone = [r for r in c["remove"] if r not in want]
+            if not gone or all(r in want for r in c["add"]):
+                continue
+            if asked is None:  # group -> what each approved request changes there
+                asked = {}
+                for q in self.requests("approved", account, region):
+                    own: dict = {}
+                    for x in q["changes"] if q["kind"] == "rules" else ():
+                        own.setdefault(x["group"], []).append((x["op"], _rule_tuple(x["rule"])))
+                    for g, cs in own.items():
+                        asked.setdefault(g, []).append(cs)
+            have = self.rules(account, region, gid, "synced")
+            gone = {r for r in gone if r not in have} | {
+                r for q in asked.get(gid, ()) for op, r in q if op == "remove" and r not in want
+                and not any(o == "add" and x in want and _overlap(x, r) for o, x in q)}  # fmt: skip
+            new = [r for r in c["add"] if r not in want and any(_overlap(r, x) for x in gone) and not _covered(r, want)]
+            out |= {(gid, "add", r) for r in new}
+            out |= {(gid, "remove", r) for r in c["remove"] if r in want and any(_overlap(r, x) for x in new)}
+        return out
 
     def _would_change(self, account, region, c) -> bool:
         gid, op, rule, _ = c
@@ -880,6 +947,10 @@ class Store:
         if not approve and not note.strip():
             raise Refused("say why it is rejected (--note): it goes in the audit trail")
         if approve:
+            if r["kind"] == "rules" and self._lets_back_in(r["account"], r["region"], [
+                    (c["group"], c["op"], _rule_tuple(c["rule"]), "") for c in r["changes"]]):  # fmt: skip
+                raise Refused(f"request #{rid} is out of date: a rule of its group was taken out, or narrowed, "
+                              "since it was made, so it could let that rule's clients back in. Reject it, then read or plan again")  # fmt: skip
             if same:
                 note = f"{note}; " * bool(note.strip()) + "approved by its proposer (two-person approval is off)"
             return self._approve(rid, actor, note)

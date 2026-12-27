@@ -2630,13 +2630,16 @@ section.nodata .card:not(.empty-state) { display: none; }
       for (const r of chosen) { if (!by.has(r.region)) by.set(r.region, []); by.get(r.region).push(r.key); }
       const done = [];
       for (const [region, keys] of by) {
-        const res = await api("/api/tighten", {account, region, keys, reason: $("actWhy").value, ticket: $("actTicket").value});
-        done.push({region, id: res.id, rules: res.rules, cut: res.cut_addresses, status: res.status});
+        try {
+          const res = await api("/api/tighten", {account, region, keys, reason: $("actWhy").value, ticket: $("actTicket").value});
+          done.push({region, id: res.id, text: res.id ? `change request #${res.id} in ${region} (${res.rules} rule(s), ${fmtN(res.cut_addresses)} fewer addresses).${LEFT(res)}` : `Nothing to change in ${region}.`});
+        } catch (e) { done.push({region, text: `${region} not proposed: ${e.message}.`}); by.delete(region); }  // nor applied below
       }
+      if (!done.some((d) => d.id)) throw new Error(done.map((d) => d.text).join(" "));
       e.target.hidden = true;
       boxes().forEach((b) => { b.disabled = true; }); $("actAll").disabled = true;
       const mode = (S?.accounts || []).find((x) => x.account === account)?.mode;
-      $("actOut").innerHTML = `<div class="impact ok"><b>Proposed:</b> ${done.map((d) => `change request #${d.id} in ${esc(d.region)} (${d.rules} rule(s), ${fmtN(d.cut)} fewer addresses)`).join("; ")}.</div>`
+      $("actOut").innerHTML = `<div class="impact ok"><b>Proposed:</b> ${done.map((d) => esc(d.text)).join(" ")}</div>`
         + (S?.approvals ? '<p>Next: a second person approves it under <button class="btn sm" type="button" data-atab="requests">Change requests</button>.</p>'
           : mode === "surveillance" ? `<p>This account is in <b>surveillance</b> mode, so nothing is sent to AWS. Switch it to enforce on the Overview to apply.</p>`
           : `<p>Next: <button class="btn primary" type="button" id="actApply">Apply to AWS now</button> <span class="muted">shows exactly what will change first</span></p>`);
@@ -2654,7 +2657,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         $("actApplyNo").addEventListener("click", () => $("actDlg").close());
         $("actApplyGo").addEventListener("click", (e2) => act(e2.target, async () => {
           const out = [];
-          for (const region of [...new Set(chosen.map((r) => r.region))]) for (const g of [...new Set(chosen.filter((r) => r.region === region).map((r) => r.group))]) {
+          for (const region of by.keys()) for (const g of [...new Set(chosen.filter((r) => r.region === region).map((r) => r.group))]) {
             const res = await api("/api/apply", {account, region, group: g, strategy: S?.apply_strategy || "room"});
             out.push(`${g}: ${res.done} change(s)${res.failed.length ? `, <b style="color:var(--bad)">${res.failed.length} failed</b>` : ""}${withdrawn(res)}`);
           }
@@ -2876,6 +2879,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   const openGroups = new Set();
   let planCache = {read: false, rules: [], groups: {}};
   const fmtN = (n) => n >= 1e15 ? n.toExponential(1) : n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : Number(n).toLocaleString(LOC);
+  const LEFT = (r) => r.left_out ? ` ${r.left_out}.` : "";
   const portTxt = (proto, from, to) => proto === "-1" || proto === "all" ? "all traffic" : from === -1 ? `all ${PN[proto] || proto}` : ["1", "58", "icmp", "icmpv6"].includes(proto) ? `${PN[proto] || proto} type ${from}${to === -1 ? "" : ` code ${to}`}` : `${PN[proto] || proto} ${from === to ? from : from === 0 && to === 65535 ? "all ports" : `${from}-${to}`}`;
   const planFor = (gid) => planCache.rules.filter((r) => r.group === gid);
   const ACT = {tighten: ["Narrow the sources", "var(--accent)"], ports: ["Narrow the ports", "var(--accent)"], remove: ["Remove: nothing used it", "var(--bad)"],
@@ -2923,7 +2927,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const w = where();
     return act(btn, async () => {
       const res = await api("/api/tighten", {account: w.account, region: w.region, ...sel});
-      flash(res.id ? `Change request #${res.id} proposed for ${what}: ${res.rules} rule(s), ${fmtN(res.cut_addresses)} fewer IP addresses. A second person approves it under Change requests.` : `Nothing to change: ${res.status}.`);
+      flash(res.id ? `Change request #${res.id} proposed for ${what}: ${res.rules} rule(s), ${fmtN(res.cut_addresses)} fewer IP addresses.${LEFT(res)} A second person approves it under Change requests.` : `Nothing to change: ${res.status}.`);
       await loadState();
     });
   }
@@ -3643,8 +3647,9 @@ section.nodata .card:not(.empty-state) { display: none; }
   function proposeFix(btn, groups, merges) {
     const P = fixPlan;
     return act(btn, async () => {
-      const res = await api("/api/remediate", {account: P.account, days: P.days, from: $("xFrom").value, to: $("xTo").value, groups, merges});
-      flash(`Proposed ${res.requests.map((r) => `#${r.id} (${r.kind === "merge" ? `merge, ${r.enis} interface(s)` : `${r.changes} rule change(s) in ${r.region}`})`).join(", ")}. A second person approves them under Change requests${merges.length ? "; apply the rule changes, then the merges" : ""}.`);
+      const res = await api("/api/remediate", {account: P.account, days: P.days, from: $("xFrom").value, to: $("xTo").value, groups, merges})
+        .catch(async (e) => { await loadState().catch(() => {}); throw e; });  // one region refused: the others' requests are there
+      flash(`Proposed ${res.requests.map((r) => `#${r.id} (${r.kind === "merge" ? `merge, ${r.enis} interface(s)` : `${r.changes} rule change(s) in ${r.region}`})`).join(", ")}.${res.requests.map(LEFT).join("")} A second person approves them under Change requests${merges.length ? "; apply the rule changes, then the merges" : ""}.`);
       await loadState();
     });
   }

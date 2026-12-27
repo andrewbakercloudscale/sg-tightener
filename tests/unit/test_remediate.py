@@ -121,6 +121,90 @@ def test_unticking_a_member_drops_its_merge(world):
     assert rem.find_merges(p["groups"], groups, keep) == []
 
 
+def _applied(st, region):
+    """Every approved rule request of the region carried out: AWS holds what is wanted."""
+    for gid, g in st.groups(ACCOUNT, region).items():
+        st.synced(ACCOUNT, region, gid, {**g, "rules": st.rules(ACCOUNT, region, gid, "desired")}, ACTOR, "tool", "applied")
+    st.settle(ACCOUNT, region)
+
+
+@pytest.mark.parametrize("name, action, applied", [
+    ("app-servers-blue", "tighten", False), ("app-servers-blue", "tighten", True), ("payments-db", "tighten", True),
+    ("app-servers-blue", "keep", False), ("app-servers", "keep", False), ("app-servers-blue", "outbound", False)])  # fmt: skip
+def test_a_merge_does_not_let_back_in_what_was_taken_out_since(world, name, action, applied):
+    """The member's rule went after the read, but the merge gave its interfaces the target's copy of what replaces it.
+    A group that is not merged does not hold the merge back."""
+    c = world["console"]
+    p = c.remediation(ACCOUNT, 90)
+    g = next(g for g in p["groups"] if g["name"] == name)
+    if action == "outbound":
+        gone = next(iter(c._account_groups(ACCOUNT)[0][g["region"]][g["id"]]["out"]))
+    else:
+        r = next(r for r in g["rules"] if r["action"] == action)
+        gone = rem._tup("in", r["proto"], r["from"], r["to"], r["source"])
+    st = sg_db.Store(world["db"])
+    try:
+        with st:
+            st.set_approvals(False, ACTOR, "one person in this test")
+            st.propose(ACCOUNT, g["region"], ACTOR, "retired", "", [(g["id"], "remove", gone, "")])
+            if applied:
+                _applied(st, g["region"])
+            st.set_approvals(True, ACTOR, "and on again")
+        ask = {"account": ACCOUNT, "days": 90, "groups": [g["id"] for g in p["groups"]], "merges": [m["id"] for m in p["merges"]]}
+        if name == "payments-db":
+            assert [r["kind"] for r in c.remediate(ask)["requests"]] == ["rules", "merge"]
+            return
+        n = len(st.requests())
+        with pytest.raises(sg_console.ConsoleError, match=f"untick the merge of .* what {name} no longer wants: (inbound tcp|outbound)"):
+            c.remediate(ask)
+        assert len(st.requests()) == n, "nothing half asked for"
+        assert [r["kind"] for r in c.remediate({**ask, "merges": []})["requests"]] == ["rules"]
+    finally:
+        st.close()
+
+
+def test_a_merge_can_follow_once_the_narrower_rules_are_applied(world):
+    """The same plan again: its old rules are gone because it was carried out. The target still gets the other
+    member's clients, though they are inside the rule it gave up: they are not what replaces that one."""
+    c = world["console"]
+    p = c.remediation(ACCOUNT, 90)
+    ask = {"account": ACCOUNT, "days": 90, "groups": [g["id"] for g in p["groups"]]}
+    (made,) = c.remediate({**ask, "merges": []})["requests"]
+    st = sg_db.Store(world["db"])
+    try:
+        with st:
+            st.set_approvals(False, ACTOR, "one person in this test")
+            st.decide(made["id"], ACTOR, True)
+            _applied(st, made["region"])
+            st.set_approvals(True, ACTOR, "and on again")
+        rules, merge = [st._request(r["id"]) for r in c.remediate({**ask, "merges": [m["id"] for m in p["merges"]]})["requests"]]
+        target = merge["changes"]["target"]
+        have, need = set(st.rules(ACCOUNT, merge["region"], target, "synced")), {sg_db._rule_tuple(x) for x in merge["changes"]["need"]}
+        assert {(x["group"], x["op"]) for x in rules["changes"]} == {(target, "add")}
+        assert {sg_db._rule_tuple(x["rule"]) for x in rules["changes"]} == need - have != set()
+    finally:
+        st.close()
+
+
+def test_a_region_with_nothing_left_to_change_does_not_stop_the_others(world):
+    """Its rules were taken out since the read: the other region's request is made, and both are said."""
+    c = world["console"]
+    p = c.remediation(ACCOUNT, 90)
+    st = sg_db.Store(world["db"])
+    try:
+        first = p["groups"][0]["region"]
+        g = next(g for g in p["groups"] if g["region"] == first and any(r["action"] == "tighten" for r in g["rules"]))
+        other = {**copy.deepcopy(g), "region": "eu-north-1"}  # before eu-west-1: asked for first
+        with st:
+            st.import_region(ACCOUNT, "eu-north-1", {g["id"]: {"name": "x", "vpc": "vpc-9", "description": "", "rules": {}}}, ACTOR)
+        groups, assets = c._account_groups(ACCOUNT)
+        with pytest.raises(rem.RemediateError, match=r"eu-north-1: .* taken out .* Proposed all the same: #\d+$"):
+            rem.propose(st, ACCOUNT, {**p, "groups": [other, g]}, groups, assets, [g["id"]], [], ACTOR)
+        assert [(r["region"], r["kind"]) for r in st.requests()] == [(first, "rules")]
+    finally:
+        st.close()
+
+
 def test_propose_makes_a_rules_request_and_a_merge_request(world):
     c = world["console"]
     p = c.remediation(ACCOUNT, 90)
@@ -137,6 +221,7 @@ def test_propose_makes_a_rules_request_and_a_merge_request(world):
         rules = next(r for r in st.requests() if r["kind"] == "rules")
         added = {sg_db._rule_tuple(x["rule"]) for x in rules["changes"] if x["op"] == "add" and x["group"] == merge["changes"]["target"]}
         removed = {sg_db._rule_tuple(x["rule"]) for x in rules["changes"] if x["op"] == "remove" and x["group"] == merge["changes"]["target"]}
+        assert ("in", "tcp", 443, 443, "10.0.0.0/8") in removed, "the target's own rule is narrowed all the same"
         kept = set(st.rules(ACCOUNT, merge["region"], merge["changes"]["target"], "synced")) - removed
         assert {sg_db._rule_tuple(x) for x in merge["changes"]["need"]} <= added | kept
     finally:

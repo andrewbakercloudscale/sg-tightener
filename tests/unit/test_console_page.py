@@ -30,6 +30,18 @@ def test_no_page_says_that_every_rule_is_supported_while_hours_are_missing():
     assert "r.days ?? P.have_days" in PAGE.split("function auditWhy", 1)[1][:200], "the days read in the rule's own region"
 
 
+def test_the_page_says_what_a_proposal_left_out():
+    """It gave the number of rules asked for, and only the request's reason said that some were left out."""
+    some, none = _js(["LEFT"], ['LEFT({left_out: "2 new rule(s) left out: <why>"})', 'LEFT({left_out: ""})'])
+    assert (some, none) == (" 2 new rule(s) left out: <why>.", "")
+    for call, uses in (("/api/tighten", 2), ("/api/remediate", 1)):
+        said = ["LEFT" in x[:1600] for x in PAGE.split(f'await api("{call}", {{')[1:]]
+        assert said == [True] * uses, call
+    refused = next(ln for ln in PAGE.splitlines() if "not proposed: ${e.message}" in ln)
+    applied = PAGE.split('$("actApplyGo").addEventListener', 1)[1][:300]
+    assert "by.delete(region)" in refused and "of by.keys()" in applied, "Apply to AWS now took in the region that was refused"
+
+
 def test_a_hidden_explanation_is_hidden_on_screen_only():
     """Hide explanation must never reach paper: a PDF goes to someone who was not at the screen."""
     rule = '[data-intro-fold="1"] .intro > :not(.intro-toggle) { display: none; }'
