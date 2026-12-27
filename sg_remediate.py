@@ -93,7 +93,7 @@ def plan_rule(r: dict, ports: bool = True) -> dict:
     span = 1 if str(r["proto"]) == "1" else int(r["to"]) - int(r["from"]) + 1  # all traffic: as many as TCP 0-65535
     status = r.get("status", "")
     cidrs = list(r.get("suggest") or [])
-    ranges = port_ranges(r, r.get("ports_used") or []) if ports and status in ("tighten", "used") else None
+    ranges = port_ranges(r, r.get("ports_used") or []) if ports and status in ("tighten", "used") and not r.get("cut") else None
     if status == "unused":
         action, new = "remove", []
     elif status == "tighten" and cidrs:
@@ -140,8 +140,7 @@ def plan_rule(r: dict, ports: bool = True) -> dict:
 def urgent(r: dict, action: str) -> bool:
     """Critical: a rule open to the whole internet (0.0.0.0/0, ::/0 or a public IPv4 /16 or wider) through which no internet address was seen
     in the flow logs read. Everything it lets in from outside is exposure nothing uses, so narrowing or removing
-    it comes first. Also on evidence cut at the row limit (the busiest connections were read): acting on what was
-    seen is the user's call, and Rejected traffic opens a rule again if something outside was missed."""
+    it comes first."""
     return sg_review.open_source(r.get("source")) and action in ("tighten", "ports", "remove") and r.get("ext") == 0
 
 
@@ -431,7 +430,7 @@ def totals(plan_groups: list[dict], merges: list[dict], groups: dict) -> dict:
             "interfaces": sum(g["enis"] for g in plan_groups), "mix": mix,
             "removed": sum(g["actions"]["remove"] for g in plan_groups), "open": sum(g["open"] for g in plan_groups),
             "wait": sum(g["actions"]["wait"] for g in plan_groups),
-            "incomplete": sum(1 for g in plan_groups for r in g["rules"] if r.get("cut") and r["action"] in ACTIONABLE), "keep": sum(g["actions"]["keep"] for g in plan_groups),
+            "incomplete": sum(1 for g in plan_groups for r in g["rules"] if r.get("cut") and r["action"] == "wait"), "keep": sum(g["actions"]["keep"] for g in plan_groups),
             "narrowed": sum(g["actions"]["tighten"] + g["actions"]["ports"] for g in plan_groups)}  # fmt: skip
 
 

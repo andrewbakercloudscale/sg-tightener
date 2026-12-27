@@ -164,8 +164,8 @@ account that has both flow logs and compare the Remediate page with its CloudWat
   CloudWatch Logs before that. After the CloudWatch Logs flow log is deleted, everything comes from S3.
 - Each slice is one Athena query that returns the same columns as the Logs Insights query (source, target,
   interface, protocol, port with replies folded, action, flows, bytes, resets, direction), so reports,
-  Tighten, Rejected traffic, outbound and resets are unchanged. Athena has no 10,000-row limit (the cap is
-  50,000 a slice), so busy VPCs need fewer, larger slices.
+  Tighten, Rejected traffic, outbound and resets are unchanged. A slice's Athena query returns up to 50,000
+  rows (a Logs Insights query up to 100,000, read 10,000 a page), and a slice that fills it is split.
 - The cost shown before a read learns from what the queries scanned, as with Logs Insights. Athena bills
   $5 per TB scanned (a 10 MB minimum per query), the same rate as Insights per GB. Parquet scans only the
   columns used, so the same hour usually costs around a tenth.

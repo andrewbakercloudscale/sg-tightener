@@ -678,6 +678,8 @@ the suggestions straight into the usual sg-tightener flow:
 python sg_tightener.py plan --region eu-west-1 --approved approved.json --out plan.json
 ```
 
+`plan` does not take a file with hours cut at the row limit (`flow_log_check.cut_hours`): sources can be missing from it.
+
 ### Extract rule
 
 Extract rule is a four-step process, shown at the top of the dialog: **1. Period** (the window, or the
@@ -854,8 +856,8 @@ every OU under it (or the whole organisation without `--ou-id`), assumes the rol
 account's security groups and rule history, then shows one combined cost for all the flow log reads
 and asks once (`--yes` skips it). It writes each account's own page, and `index.html`: one row per
 account, worst first, with its counts and worst items, linking to its page. `org.json` holds the same
-(`sg-tightener.review-org/v1`). An account whose role cannot be assumed is listed as not read, and the
-exit code is 2. `--accounts` limits the run to some ids; `--range` picks the range counted (default
+(`sg-tightener.review-org/v1`). An account whose role cannot be assumed, or whose slices failed with no part of its flow logs ever read, is
+listed as not read, and the exit code is 2. `--accounts` limits the run to some ids; `--range` picks the range counted (default
 `1w`, or the longest read).
 
 `index.html` also has **All rejected traffic**: every refused source in every account (up to 200 per

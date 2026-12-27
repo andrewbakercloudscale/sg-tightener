@@ -27,6 +27,13 @@ def _data_dir(tmp_path_factory):
 ACCT = demo_sg.ACCOUNT
 
 
+@pytest.fixture(autouse=True)
+def _rows_cap(monkeypatch):
+    """The splitting tests fill the row limit: at the real 100,000 they run ten times longer for the same check.
+    test_insights_paging.py tests the real limit."""
+    monkeypatch.setattr(sg_review, "ROWS", 10_000)
+
+
 # ------------------------------------------------------------------------------------------ planning
 def test_plan_slices_hourly_six_hourly_daily_and_fills_only_the_gap():
     one = sg_review.plan(NOW, 1)
@@ -402,8 +409,8 @@ def test_a_region_too_busy_for_any_split_is_read_in_whole_slices_after_the_first
 
 def test_a_minute_slice_learned_before_is_dropped_and_the_estimate_prices_long_slices():
     start = 1_790_000_000 // 3600 * 3600
-    entry = {"slice": 56}
-    assert sg_review._whole(entry) and entry == {"whole": 1}
+    entry = {"slice": 56, "rows": sg_review.ROWS}
+    assert sg_review._whole(entry) and entry == {"whole": 1, "rows": sg_review.ROWS}
     doc = sg_review.new_doc("111122223333", "")
     doc["chunks"] = [{"r": "x", "s": start, "e": start + 3600, "st": "cut", "b": 47e9, "rows": [], "pub": []},
                      {"r": "x", "s": start + 3600, "e": start + 3656, "st": "cut", "b": 3.2e9, "rows": [], "pub": []}]
@@ -1041,7 +1048,7 @@ class _PartlyFailingLogs(_FakeLogs):
         self.results += 1
         kw = self.q[queryId]
         outbound = kw["queryString"] == sg_review.egress_query(_OUT_FMT, [])
-        if self.status and (kw["logGroupNames"] == ["bad"] or (outbound and kw["logGroupNames"] == [self.bad_outbound])):
+        if self.status and (kw["logGroupIdentifiers"] == ["bad"] or (outbound and kw["logGroupIdentifiers"] == [self.bad_outbound])):
             return {"status": self.status, "statistics": {"bytesScanned": 1000.0}, "results": []}
         res = super().get_query_results(queryId)
         cells = {"src": "198.51.100.7", "dst": "10.0.1.1", "eni": "eni-1", "proto": "6", "dport": "22", "port": "22",
@@ -1094,11 +1101,11 @@ def test_a_slice_too_busy_to_split_with_a_failed_query_is_failed_not_kept_as_its
 def test_after_a_failed_query_the_slices_other_queries_are_not_asked_for():
     logs = _PartlyFailingLogs()
     sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [_BAD_SET, _GOOD_SET], [], egress=True)
-    assert {kw["logGroupNames"][0] for kw in logs.q.values()} == {"bad"}, "the good set would be billed and thrown away"
+    assert {kw["logGroupIdentifiers"][0] for kw in logs.q.values()} == {"bad"}, "the good set would be billed and thrown away"
     logs = _PartlyFailingLogs(bad_outbound="g2")
     sg_review.read_chunk(logs, "eu-west-1", _HOUR0, _HOUR0 + 3600, [{**_OUT_SET, "groups": ["g2"]}, _OUT_SET], [],
                          egress=True)  # fmt: skip
-    assert {kw["logGroupNames"][0] for kw in logs.q.values()} == {"g2"}
+    assert {kw["logGroupIdentifiers"][0] for kw in logs.q.values()} == {"g2"}
 
 
 def _run_read(logs, doc, qsets):
@@ -1263,19 +1270,91 @@ def test_reads_saved_before_replies_were_folded_are_folded_once():
     assert sg_review.fold_replies(doc) == 0
 
 
-def test_hours_cut_at_the_row_limit_still_narrow_the_rule():
-    """Owner, 2026-11-25: Remediate shows the least exposure the evidence allows. Hours cut at 10,000 rows used to
-    turn every rule in the region into "incomplete" and leave it as it was (891M addresses kept in one account).
-    Now the rule narrows to the sources read, and is marked cut so the page says so."""
+@pytest.mark.parametrize("one", [True, False], ids=["one hour cut", "every hour cut"])
+def test_no_rule_is_removed_or_narrowed_on_hours_cut_at_the_row_limit(one):
+    """A source in the missing rows is not seen, which is not the same as not there: a rule in use would be called
+    unused. (From 2026-11-25 such rules were narrowed and marked; the limit was 10,000 rows then, not 100,000.)"""
+    import sg_remediate
+
+    def verdicts(cut, wide=False):
+        doc = demo_sg.build_doc(ACCT, time.time(), 90)
+        for g in doc["regions"][demo_sg.REGION]["snapshot"]["groups"].values():
+            for rule in g["rules"]:
+                if wide and rule["proto"] == "6":
+                    rule["from"], rule["to"] = 0, 65535
+        for c in doc["chunks"][-1:] if one else doc["chunks"]:
+            c["st"] = "cut" if cut else c["st"]
+        return [(r, sg_remediate.plan_rule(r)) for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["rules"]]
+
+    for wide in (False, True):  # with every TCP port open, a rule whose sources are all in use is narrowed by port
+        full, cut = verdicts(False, wide), verdicts(True, wide)
+        assert {"tighten", "remove", *(["ports"] if wide else [])} <= {p["action"] for _r, p in full}
+        assert {p["action"] for _r, p in cut} == {"wait", "open", "keep"}
+        assert sorted(r["status"] for r, _p in cut).count("incomplete") == sum(r["status"] in ("tighten", "unused") for r, _p in full)
+        assert all(r["cut"] and "cut at the row limit" in r["note"] for r, p in cut if p["action"] in ("wait", "keep"))
+        assert not any(r.get("suggest") for r, _p in cut)
+
+
+def test_cut_hours_change_nothing_in_another_region():
+    def verdicts():
+        rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
+        return [(r["group"], r["status"]) for r in rep["rules"]], [p["reason"] for p in rep["posture"]]
+
     doc = demo_sg.build_doc(ACCT, time.time(), 90)
     for c in doc["chunks"]:
-        c["st"] = "cut"
-    rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
-    assert not any(r["status"] == "incomplete" for r in rep["rules"])
-    by = {(r["gname"], r["source"]): r for r in rep["rules"]}
-    sftp = by[("partner-sftp", "203.0.113.0/24")]
-    assert sftp["status"] == "tighten" and sftp["suggest"] and sftp["cut"] and "10,000" in sftp["note"]
-    assert by[("payments-db", "172.16.0.0/12")]["status"] == "unused"
+        c["rows"] = []
+    before = verdicts()
+    doc["chunks"].append({**doc["chunks"][-1], "r": "us-east-1", "st": "cut", "rows": []})
+    assert verdicts() == before
+    assert "cut_hours" not in sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]
+
+
+def test_no_text_says_that_nothing_uses_a_rule_on_cut_hours():
+    """Beside a rule left Incomplete, View details and the exposure findings still said it could go."""
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    said = []
+    for cut in (False, True):
+        for c in doc["chunks"]:
+            c["rows"], c["st"] = [], "cut" if cut else c["st"]
+        rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
+        gid = next(r["group"] for r in rep["rules"] if r["status"] == ("incomplete" if cut else "unused"))
+        lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+        said.append((" ".join(sg_review.group_detail(doc, demo_sg.REGION, gid, [], lo, hi)["hints"]), " ".join(p["reason"] for p in rep["posture"])))
+    (details, found), (details_cut, found_cut) = said
+    assert "the rules can be removed" in details and "nothing would notice it closing" in found
+    assert "can be removed" not in details_cut and "row limit" in details_cut
+    assert "nothing would notice" not in found_cut and "row limit" in found_cut
+
+
+def test_a_source_not_seen_for_two_weeks_is_not_called_gone_on_cut_hours():
+    import sg_remediate
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+    for c in doc["chunks"]:
+        c["rows"] = c["rows"] if c["e"] < hi - 20 * 86400 else []
+    rules = [sg_remediate.plan_rule(r) for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["rules"]]
+    for cut in (False, True):
+        doc["chunks"][-1]["st"] = "cut" if cut else "ok"
+        hints = [h for gid in {r["group"] for r in rules}
+                 for h in sg_review.group_detail(doc, demo_sg.REGION, gid, [r for r in rules if r["group"] == gid], lo, hi)["hints"]]  # fmt: skip
+        assert any("narrower still" in h for h in hints) is not cut and any("used this group's rules" in h for h in hints)
+
+
+def test_plan_does_not_take_an_approved_list_with_cut_hours():
+    """`plan` revokes what the list does not hold: the sources in the missing rows would be cut off."""
+    import sg_assets
+    import sg_tightener
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    assert "cut_hours" not in sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]
+    doc["chunks"][-1]["st"] = "cut"
+    listed = sg_review.approved(doc, demo_sg.REGION)
+    assert listed["flow_log_check"]["cut_hours"] > 0 and any("cut at the row limit" in w for w in listed["flow_log_check"]["warnings"])
+    with pytest.raises(SystemExit, match="row limit.*--no-coverage-check"):
+        sg_tightener.plan_from_approved(listed, demo_sg.REGION)
+    with pytest.raises(sg_assets.AssetError, match="row limit"):
+        sg_assets.plan_asset(None, ACCT, demo_sg.REGION, listed, eni="eni-1")
 
 
 def test_open_to_everyone_narrows_except_on_a_public_load_balancers_web_ports(report):
@@ -1506,10 +1585,10 @@ class _Logs:
     def __init__(self):
         self.calls, self.qs = [], {}
 
-    def start_query(self, logGroupNames, **_):
-        self.calls.append(list(logGroupNames))
+    def start_query(self, logGroupIdentifiers, **_):
+        self.calls.append(list(logGroupIdentifiers))
         qid = str(len(self.calls))
-        self.qs[qid] = "vpc-flow-55" in logGroupNames
+        self.qs[qid] = "vpc-flow-55" in logGroupIdentifiers
         return {"queryId": qid}
 
     def get_query_results(self, queryId):

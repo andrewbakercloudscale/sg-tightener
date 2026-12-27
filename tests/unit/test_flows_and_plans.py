@@ -653,6 +653,14 @@ class TestFlowLogCoverage:
         assert "unattributed_destinations" in plan  # the per-group path, not the per-rule one
         assert plan["coverage_checked"] is want
 
+    def test_a_list_with_hours_cut_at_the_row_limit_is_planned_only_when_asked(self, monkeypatch):
+        approved = {"flow_log_check": {"resources": ["vpc-1"], "cut_hours": 2.0}, "ips": []}
+        with pytest.raises(SystemExit, match="2.0 hours .* row limit"):
+            sg_tightener.plan_from_approved(approved, "eu-west-1")
+        for flows in (None, [{"src": "10.1.1.1", "dst": "10.2.0.5", "dstport": 443, "protocol": "6", "interface": "eni-1"}]):
+            self._plan(monkeypatch, ["vpc-1"], flows)  # lists the made-up region
+            assert sg_tightener.plan_from_approved({**approved, "flows": flows}, "eu-west-1", coverage_check=False)["coverage_checked"] is False
+
     def test_unknown_coverage_plans_every_group_when_asked_and_says_so(self, monkeypatch):
         plan = self._plan(monkeypatch, None, coverage_check=False)
         assert sorted(g["group_id"] for g in plan["groups"]) == ["sg-in", "sg-out"]

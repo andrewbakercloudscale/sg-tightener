@@ -72,6 +72,13 @@ def test_a_read_process_keeps_only_unsaved_rows_in_memory():
     assert doc["chunks"] == [{"k": 1}, {"rows": [[2]]}], "saved rows dropped, unsaved kept for the next save"
 
 
+def test_a_read_inside_the_console_drops_its_saved_rows_too(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sg_review, "run_read", lambda *a, **kw: seen.update(kw) or {"done": 0})  # a stand-in is run here
+    sg_console.read_slices("111122228888", "Test", _sess(), [], 1, 1_800_000_000.0, threading.Event())
+    assert seen == {"keep_rows": False}
+
+
 def test_a_second_read_waits_while_the_mac_is_short_of_memory(monkeypatch):
     monkeypatch.setattr(sg_console, "_mem_free_pct", lambda: 10)
     monkeypatch.setattr(sg_console.HEAVY, "used", 1)  # a read (or a report build) running already

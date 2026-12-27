@@ -421,6 +421,7 @@ The graphs are [at the top of this page](#see-it-first).
 | `read --regions eu-west-1,us-east-1` | Regions read; one page covers them all |
 | `read --days 1\|7\|30\|90\|180\|365` | How far back. This decides which **Time window** choices (last 24 hours, week, 1/3/6 months, year) work. Start with `1`, which measures the cost of longer reads; each read asks before spending |
 | `read --profile P` / `--name N` / `--yes` | Credentials, the account name shown on the page, and skipping the `yes` prompt |
+| `read --logs-profile P` (also `watch`, `org`) | Runs the Logs Insights queries in a CloudWatch monitoring account the account is linked to (cross-account observability), reading its flow-log groups by ARN, so one role there reads every linked account's flow logs. The flow-log settings are still read in the account itself; what each side needs is in [docs/permissions.md](docs/permissions.md#reading-through-a-monitoring-account) |
 | `report --onprem "10.200.0.0/16 Johannesburg DC"` | Names your data centres (purple in the graphs) |
 | `report --internal "10.40.0.0/16 Payments prod"` | Counts your other accounts' ranges as internal (blue) |
 | `report --names partners.yaml` | Your own names for partners and other networks, by range or AS number (default `~/.sg-tightener/names.yaml`; `sg_review.py names` writes an example) |

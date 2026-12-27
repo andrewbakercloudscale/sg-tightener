@@ -88,7 +88,7 @@ READ_PROC_GATE = threading.BoundedSemaphore(READ_PROC_MAX)
 REPORT_GATE = threading.BoundedSemaphore(1)  # one parallel report build at a time, whichever report asks
 # A report kind whose rows changed shape since REPORT_CACHE_VERSION: only that kind is rebuilt (a single global bump
 # rebuilt every report of every account at once). 9: own interfaces carry launch time, image and VPC.
-KIND_VERSIONS = {"seen": 9, "macro": 13, "refused": 11}  # refused 11: common issues (hint, resets by cause); 10: how an internet source reached each target; macro 13: open ports and how the internet reaches them; macro 9: connection resets; 10: outbound rules by class; 12: remediated series
+KIND_VERSIONS = {"seen": 9, "macro": 14, "refused": 11}  # macro 14: hours cut at the row limit change no rule; refused 11: common issues (hint, resets by cause); 10: how an internet source reached each target; macro 13: open ports and how the internet reaches them; macro 9: connection resets; 10: outbound rules by class; 12: remediated series
 
 
 def _approve_scan(r: dict, scanners: dict) -> dict:
@@ -273,7 +273,7 @@ def _date_range(frm, to) -> tuple[float | None, float | None]:
     return start, (end + 86400 if end is not None else None)
 
 
-PLAN_FORMAT = 8  # 8: ICMP and portless rules by the ports AWS holds; 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
+PLAN_FORMAT = 9  # 9: ICMP and portless rules by the ports AWS holds; 8: hours cut at the row limit change no rule; 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
 
 
 def _schedule_days() -> tuple:
@@ -4443,7 +4443,7 @@ def read_slices(account: str, name: str, sess, tasks: list, days: int, now: floa
     if not creds:  # in this process (a test's stand-in read, or a session without plain credentials)
         doc = sg_review.load_for_read(account) or sg_review.new_doc(account, name)
         try:
-            return sg_review.run_read(sess, doc, tasks, days, now, stop.is_set, progress)
+            return sg_review.run_read(sess, doc, tasks, days, now, stop.is_set, progress, keep_rows=False)
         finally:
             del doc
 
