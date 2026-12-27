@@ -193,7 +193,8 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
         hand = sorted(set(approved.get("ips") or []) - in_any_flow)  # added by hand: kept wherever a rule admits them
         plan = sg_tightener.build_plan([synthetic], sorted({f["src"] for f in mine}) + hand, flows=mine,
                                        interfaces=[iface], max_rules=max_rules, region=region,
-                                       logged=approved.get("interfaces_logged"))  # fmt: skip
+                                       logged=approved.get("interfaces_logged"), lost=approved.get("records_lost"))  # fmt: skip
+        lost = (approved.get("records_lost") or {}).get(a["eni"])
         final = dict(ingress)
         removed, added = {}, {}
         for pg in plan["groups"]:
@@ -215,7 +216,8 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
                "egress": [sg_db._rule_json(r, d) for r, d in sorted(egress.items())],
                "narrowed": {"removed": [sg_db._rule_json(r, d) for r, d in sorted(removed.items())],
                             "added": [sg_db._rule_json(r, d) for r, d in sorted(added.items())]},
-               "evidence": {"flows": len(mine), "sources": len({f["src"] for f in mine}), "hand_added": len(hand)}}  # fmt: skip
+               "evidence": {"flows": len(mine), "sources": len({f["src"] for f in mine}), "hand_added": len(hand)},
+               **({"records_lost": lost} if lost else {})}  # fmt: skip
         plans.append(sg_tightener.sign(doc, by))
         if plan["logged_by_missing_interface"]:
             LOG.warning("%s: flows to %s were logged by an interface that is not in %s now (deleted, or another "
@@ -239,6 +241,9 @@ def plan_text(p: dict) -> list[str]:
     if p.get("unread_objects"):
         out.append(f"  NOTE: built without {len(p['unread_objects'])} S3 flow-log object(s) that could not be read: a "
                    "source seen only in them looks unused here")
+    if lost := p.get("records_lost"):
+        out.append(f"  NOTE: AWS lost flow-log records (SKIPDATA) of it in {lost * 100:.3g}% of the window: "
+                   + ("its inbound rules are kept" if lost >= sg_tightener.LOST_HELD else "a rule used only then looks unused"))
     kept = len(p["ingress"]) - len(p["narrowed"]["added"])
     out.append(f"  {kept} inbound rule(s) kept as they are, {len(p['egress'])} outbound")
     return out
@@ -252,6 +257,8 @@ def propose(store: sg_db.Store, plan: dict, actor: str, reason: str, ticket: str
     sg_tightener.check_integrity(plan, "asset plan", "", allow_modified=False)
     if not reason.strip():
         raise AssetError("a reason is required: it goes in the audit trail")
+    if plan.get("records_lost"):  # the reason is what the approver reads
+        reason += f" [AWS lost flow-log records of it in {plan['records_lost'] * 100:.3g}% of the window]"
     for c in store.requests("pending", plan["account"], plan["region"]) + store.requests("approved", plan["account"], plan["region"]):
         if c.get("kind") == "asset" and c["changes"].get("eni") == plan["eni"]:
             raise AssetError(f"request #{c['id']} for {plan['eni']} is already {c['status']}")
@@ -259,6 +266,7 @@ def propose(store: sg_db.Store, plan: dict, actor: str, reason: str, ticket: str
                                  "narrowed", "evidence", "generated_at")}  # fmt: skip
     body["logged_by_missing_interface"] = plan.get("logged_by_missing_interface", [])  # absent from an older plan
     body["unread_objects"] = sg_tightener.warn_unread(plan, "this asset plan")  # [] from an older plan
+    body["records_lost"] = plan.get("records_lost")
     body["kind"] = "asset"
     rid = store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING id",

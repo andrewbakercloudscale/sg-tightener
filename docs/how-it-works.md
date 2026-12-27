@@ -519,6 +519,18 @@ review `plan.json` by hand.
   after `sg_diagnose` adds a source for it. An instance stopped part way through the window
   wrote records before, so its group is planned. In both cases traffic logged
   by an interface that is gone is not theirs, even to an address they hold now.
+* **Not where AWS lost the records.** AWS sometimes loses flow-log records, and
+  then writes a line with log status `SKIPDATA` for the interval. A rule used
+  only then looks unused. `analyse` adds up those intervals for each interface
+  (`records_lost`) in the query it already runs, and `plan` leaves a group
+  alone when they cover 1% of the window or more for one of its interfaces,
+  about 3.4 hours in 14 days. With less, the group is planned, and its entry in
+  the plan and the reason of a request made from it have the share. The share is
+  of the whole window, so for an interface that was up for part of it only it is
+  lower than of its own time. What an interface that is
+  gone lost holds no group back, and nor does a log whose format lacks the
+  fields for it (`analyse` says so). The review page does not look at
+  `SKIPDATA` yet.
 * **Not narrowed to replies and scanners.** Security groups are stateful, so
   replies to connections a host opened are accepted whatever its rules say,
   and flow logs record them as inbound traffic to ports from 32768 up. A rule

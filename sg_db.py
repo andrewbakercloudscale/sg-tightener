@@ -1664,6 +1664,9 @@ def cmd_propose(args, store: Store) -> int:
     unread = sg_tightener.warn_unread(plan, "this plan")
     if unread and reason.strip():  # the reason is what whoever approves it reads; none given is still refused
         reason += f" [built without {len(unread)} S3 flow-log object(s) that could not be read]"
+    lost = [g["records_lost"] for g in plan.get("groups", []) if g.get("records_lost")]
+    if lost and reason.strip():
+        reason += f" [AWS lost flow-log records of {len(lost)} group(s), of one in {max(lost) * 100:.3g}% of the window]"
     with store:
         rid = store.propose(account, region, t.actor, reason, args.ticket, plan_changes(plan, account))
     print(_requested(store, rid, region))

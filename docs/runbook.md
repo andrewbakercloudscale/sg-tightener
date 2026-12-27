@@ -82,7 +82,8 @@ a planned tightening, a post-change check, and a live incident.
      (outside the flow logs' coverage, an NLB behind a PrivateLink endpoint
      service, or on no network interface or only on ones attached to
      nothing that saw no traffic, or that logged nothing at all, as a
-     stopped instance's do). Tighten those by other means, for example
+     stopped instance's do, or whose records AWS lost for 1% of the window or
+     more). Tighten those by other means, for example
      from the consumers' own flow logs; a group on no interface, or only on
      unattached or stopped ones, can be planned once something uses it and its traffic has been logged.
    - Is `port_merge_flagged` true? Then several port ranges share sources and

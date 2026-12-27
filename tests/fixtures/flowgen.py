@@ -107,7 +107,16 @@ def generate_records(topo: Topology, start: dt.datetime, end: dt.datetime, seed:
     return out
 
 
+def lost(eni: str, start: int, end: int) -> dict:
+    """The record AWS writes for an interval in which it lost the records of an interface."""
+    return {"interface": eni, "start": start, "end": end, "log-status": "SKIPDATA"}
+
+
 def format_line(rec: dict, fields: Sequence[str]) -> str:
+    if rec.get("log-status") == "SKIPDATA":  # dashes but for these
+        values = {"version": "5", "account-id": ACCOUNT, "interface-id": rec["interface"], "start": str(rec["start"]),
+                  "end": str(rec["end"]), "log-status": "SKIPDATA"}
+        return " ".join(values.get(f, "-") for f in fields)
     values = {
         "version": "5", "account-id": ACCOUNT, "interface-id": rec["interface"],
         "srcaddr": rec.get("srcaddr", rec["src"]), "dstaddr": rec["dst"],
@@ -148,16 +157,22 @@ def put_s3_objects(s3, bucket: str, records: list[dict], fields: Sequence[str],
 _DISCOVERED = {
     "version": "version", "account-id": "accountId", "interface-id": "interfaceId",
     "srcaddr": "srcAddr", "dstaddr": "dstAddr", "srcport": "srcPort", "dstport": "dstPort",
-    "protocol": "protocol", "packets": "packets", "bytes": "bytes", "start": "start",
-    "end": "end", "action": "action", "log-status": "logStatus",
+    "protocol": "protocol", "packets": "packets", "bytes": "bytes", "start": "startTime",
+    "end": "endTime", "action": "action", "log-status": "logStatus",
 }
+
+
+def _double(n: float) -> str:
+    """A number a query worked out: a reader must take it with an exponent too."""
+    return f"{n:.9E}" if n else "0"
 
 
 class FakeLogs:
     """Just enough of Logs Insights for the queries this project builds.
 
-    Understands ``parse @message "* * ..." as f0, f1, ...``, ``filter X = "V"``,
-    ``stats count()/count(*)/sum(x) [as name] by a, b, bin(Ns)`` and
+    Understands ``parse @message "* * ..." as f0, f1, ...``, ``filter X = "V" [or Y = "W"]``,
+    ``fields (strlen(X) - 2) / 6 * Y as name``,
+    ``stats count()/count(*)/sum(x)/max(x) [as name] by a, b, bin(Ns)`` and
     ``limit N`` — and, like the real service, stops at the limit without
     saying so. Records are formatted with ``fields`` and timestamped with
     their ``start``.
@@ -236,8 +251,11 @@ class FakeLogs:
                 for row, parts in rows:
                     row.update({f"f{i}": p for i, p in enumerate(parts)})
             elif stage.startswith("filter "):
-                m = re.match(r'filter (\S+) = "([^"]*)"', stage)
-                rows = [(r, p) for r, p in rows if r.get(m.group(1)) == m.group(2)]
+                tests = [re.fullmatch(r'(\S+) = "([^"]*)"', t).groups() for t in stage[len("filter "):].split(" or ")]
+                rows = [(r, p) for r, p in rows if any(r.get(name) == value for name, value in tests)]
+            elif m := re.fullmatch(r"fields \(strlen\((\S+)\) - 2\) / 6 \* (\S+) as (\S+)", stage):
+                for r, _ in rows:
+                    r[m[3]] = _double((len(r[m[1]]) - 2) / 6 * int(r[m[2]]))
             elif stage.startswith("stats "):
                 out = self._stats(stage, [r for r, _ in rows])
             elif stage.startswith("limit "):
@@ -250,7 +268,7 @@ class FakeLogs:
         by = [b.strip() for b in by_part.split(",")]
         aggs = []
         for a in aggs_part.split(","):
-            m = re.match(r"\s*(count|sum)\(([^)]*)\)(?:\s+as\s+(\S+))?", a)
+            m = re.match(r"\s*(count|sum|max)\(([^)]*)\)(?:\s+as\s+(\S+))?", a)
             aggs.append((m.group(1), m.group(2), m.group(3) or f"{m.group(1)}({m.group(2)})"))
         groups: dict[tuple, list[dict]] = {}
         for r in rows:
@@ -268,7 +286,10 @@ class FakeLogs:
         for key, members in groups.items():
             cells = [{"field": b, "value": v} for b, v in zip(by, key)]
             for fn, arg, name in aggs:
-                val = len(members) if fn == "count" else sum(int(m.get(arg, 0) or 0) for m in members)
+                if fn == "max":
+                    val = _double(max(int(m[arg]) for m in members))
+                else:
+                    val = len(members) if fn == "count" else sum(int(m.get(arg, 0).replace("-", "0")) for m in members)
                 cells.append({"field": name, "value": str(val)})
             out.append(cells)
         return out
@@ -378,7 +399,7 @@ def build_sample() -> dict:
 
 
 __all__ = [
-    "FakeLogs", "Interface", "Talker", "Topology", "RECOMMENDED_FIELDS",
+    "FakeLogs", "lost", "Interface", "Talker", "Topology", "RECOMMENDED_FIELDS",
     "generate_records", "format_line", "format_lines", "put_s3_objects",
     "sample_topology", "sample_window", "build_sample",
 ]

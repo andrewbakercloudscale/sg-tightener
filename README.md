@@ -269,6 +269,7 @@ refers to them by id ([why](#security-groups-live-in-a-local-database-not-in-ter
 | | Groups on a Network Load Balancer behind a PrivateLink endpoint service (consumers' addresses are not in your flow logs) |
 | | Groups whose interfaces are not covered by the flow logs analysed |
 | | Groups on no network interface (launch templates, scaled to zero, standby), or only on interfaces attached to nothing or on stopped instances that saw none: no traffic can reach them, so none seen is not evidence |
+| | Groups on an interface of which AWS lost flow-log records (`SKIPDATA`) in 1% of the window or more |
 
 The `/24` cut-off is configurable with `--prefix-threshold`. Held-back groups
 are listed in the plan under `skipped_groups` with the reason. Replacements

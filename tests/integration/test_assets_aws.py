@@ -258,6 +258,27 @@ def test_an_asset_that_logged_nothing_keeps_the_rules_it_has(estate, logged, rem
     assert len(plan["narrowed"]["removed"]) == removed and len(plan["ingress"]) == 3 - removed
 
 
+@pytest.mark.parametrize("lost, removed, note", [
+    (0.3, 0, "in 30% of the window: its inbound rules are kept"), (0.01, 0, "in 1% of the window: its inbound rules are kept"),
+    (0.00996, 3, "in 0.996% of the window: a rule used only then looks unused"), (0.000008, 3, "in 0.0008% of the window: a rule used only then looks unused"),
+    (None, 3, "")], ids=["much", "just", "just-not", "little", "none"])  # fmt: skip
+def test_an_asset_whose_records_aws_lost_keeps_the_rules_it_has(estate, monkeypatch, capsys, lost, removed, note):
+    """And whoever approves the plan can read it: in the plan, its text and the reason of the request."""
+    _Who(monkeypatch)
+    assert sg_db.main(["import", "--regions", REGION]) == 0
+    eni = estate.enis["10.4.2.10"]
+    approved = {"flows": [], "ips": [], "flow_log_check": {"resources": [estate.vpc_id]}, "records_lost": {eni: lost, "eni-0other": 0.9}}
+    plan = sg_assets.plan_asset(estate.ec2, ACCOUNT_ID, REGION, approved, eni=eni)[0]
+    assert len(plan["narrowed"]["removed"]) == removed and len(plan["ingress"]) == 3 - removed
+    assert plan.get("records_lost") == lost and [x for x in sg_assets.plan_text(plan) if "SKIPDATA" in x] == [
+        f"  NOTE: AWS lost flow-log records (SKIPDATA) of it {note}"] * bool(note)  # fmt: skip
+    with _db() as store:
+        rid = sg_assets.propose(store, plan, "ann", "isolate it")
+    req = _db()._request(rid)
+    assert req["reason"] == "isolate it" + (f" [AWS lost flow-log records of it {note.split(':')[0]}]" if lost else "")
+    assert ("SKIPDATA" in "\n".join(sg_assets.plan_text(req["changes"]))) == bool(lost), "asset-apply prints this before it asks"
+
+
 def test_an_asset_keeps_flows_to_a_prefix_delegated_to_it(estate):
     """Pods get addresses from a prefix delegated to the node's interface. A flow to one of them with no interface
     id, or logged by an interface that is gone, is the asset's, as build_plan already reads it."""
