@@ -637,11 +637,11 @@ def test_an_older_slice_stays_when_the_log_group_no_longer_holds_its_hours(monke
     empty = _PagedLogs(lambda span: 0)  # still held, and nothing in it: read again like any other
     empty.get_query_results = lambda queryId: {"status": "Complete", "statistics": {"bytesScanned": 0.0}, "results": []}
     ((region, s, e, qsets, vpcs),) = _tasks(3600)
-    for held, queries in ((empty, qsets), (logs, [*qsets, {"format": None, "groups": ["another group"]}])):
+    for held, queries, stays in ((empty, qsets, False), (logs, [*qsets, {"format": None, "groups": ["another group"]}], True)):
         doc = sg_review.new_doc("111122223333", "")
         _older(doc, 0, 3600)
         sg_review.run_read(_Sess(held), doc, [(region, s, e, queries, vpcs)], 1, START + DAY)
-        assert _pieces(doc) == [(0, 3600, "ok")]
+        assert _pieces(doc) == [(0, 3600, "cut")] * stays + [(0, 3600, "ok")], "what one of its log groups held is gone"
 
 
 def test_an_hour_two_slices_hold_counts_once():
@@ -671,8 +671,11 @@ def test_no_other_thread_sees_an_older_slice_beside_all_its_pieces(monkeypatch):
     assert [(0, 3600, "cut")] in seen and not [p for p in seen if len(p) == 5]
 
 
-def test_a_day_read_by_the_hour_is_given_up_after_the_first_hour_throttled_to_the_end(monkeypatch):
+@pytest.mark.parametrize("keep_rows", [True, False], ids=["rows kept", "rows dropped once saved"])
+def test_a_day_read_by_the_hour_is_given_up_after_the_first_hour_throttled_to_the_end(keep_rows, monkeypatch):
     """Every hour of it was tried for as long."""
+    monkeypatch.setattr(sg_review, "SAVE_ROWS", 0)
+    monkeypatch.setattr(sg_review, "save", lambda doc: [c.setdefault("k", 1) for c in doc["chunks"]])
     monkeypatch.setattr(sg_review, "with_backoff", lambda fn, **_: fn())  # as after its last try
     monkeypatch.setattr(sg_review, "WORKERS", 1)
     monkeypatch.setattr(sg_review, "ROWS", 100)
@@ -687,7 +690,7 @@ def test_a_day_read_by_the_hour_is_given_up_after_the_first_hour_throttled_to_th
 
     logs, doc = Throttled(lambda span: 100 if span > 900 else 10), sg_review.new_doc("111122223333", "")
     doc["chunks"] = [{"r": "eu-west-1", "s": START + 3600, "e": START + 7200, "st": "failed", "b": 5, "n": 2, "rows": [], "pub": []}]
-    state = sg_review.run_read(_Sess(logs), doc, _tasks(3600, DAY), 1, START + 2 * DAY)
+    state = sg_review.run_read(_Sess(logs), doc, _tasks(3600, DAY), 1, START + 2 * DAY, keep_rows=keep_rows)
     failed = [c for c in doc["chunks"] if c["st"] == "failed"]
     assert len(asked) == 1 and (state["done"], state["failed"]) == (2, 1)
     assert sum(c["e"] - c["s"] for c in failed) == DAY and min(c["s"] for c in failed) == START + 3600

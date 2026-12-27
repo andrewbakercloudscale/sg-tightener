@@ -1458,8 +1458,8 @@ def _failed(region: str, s: int, e: int, exc: Exception) -> dict:
 
 
 def _not_asked(s: int, e: int, c: dict) -> dict:
-    """[s, e) failed as ``c`` did, without a query."""
-    return {**{k: c[k] for k in ("r", "st", "rows", "pub", "pc", "err", "tried")}, "s": s, "e": e, "b": 0}
+    """[s, e) failed as ``c`` did, without a query. ``c`` may be saved by now, and its rows dropped."""
+    return {**{k: c[k] for k in ("r", "st", "pc", "err", "tried")}, "s": s, "e": e, "b": 0, "rows": [], "pub": []}
 
 
 def _halves(logs, region: str, s: int, mid: int, e: int, *rest) -> list[dict]:
@@ -1574,8 +1574,8 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         out["rst"] = rst  # connection resets were counted in this slice (its format has tcp-flags)
     if top:
         out["top"] = 1  # the busiest ROWS rows of a slice no split can fit: not read again finer
-    if gone and not nbytes:
-        out["gone"] = 1  # the log is no longer there to read: an older slice of these hours stays (_drop_read_again)
+    if gone:
+        out["gone"] = 1  # not every log is still there to read: an older slice of these hours stays (_drop_read_again)
     if egress:
         out["egr"] = egr
     return [out]
