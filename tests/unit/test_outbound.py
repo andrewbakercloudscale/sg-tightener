@@ -101,6 +101,25 @@ def test_narrowing_an_outbound_icmp_rule_revokes_the_type_the_group_holds(monkey
     assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=203.0.113.9/32}]'" in add
 
 
+@pytest.mark.parametrize("egr", [[], [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40]]], ids=["unused", "used"])
+@pytest.mark.parametrize("st, why", [("failed", "1.0 hours failed to read"), ("cut", "row limit")])
+def test_an_outbound_rule_stays_while_hours_of_its_region_are_missing(st, why, egr, monkeypatch):
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
+
+    def fix(region):
+        doc["chunks"] = [{**HOUR, "egr": egr}, {**HOUR, "s": 3600, "e": 7200, "st": st, "r": region}, {**HOUR, "s": 7200, "e": 10800, "egr": []}]
+        (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+        return r
+
+    r = fix("eu-west-1")
+    assert r["how"] == "wait" and why in r["fix"] and "remove it" not in r["fix"] and "revoke" not in r["cli"] and "authorize" not in r["cli"]
+    assert fix("us-east-1")["how"] == ("narrow" if egr else "remove"), "another region's hours"
+    doc["chunks"] = [HOUR, {**HOUR, "s": 3600, "e": 7200, "st": st}, {**HOUR, "s": 7200, "e": 10800}]
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "read" and "read --egress" in r["fix"], "never read with outbound: that comes first"
+
+
 def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_region(monkeypatch):
     """Slices read without outbound stay beside those read with it: how much of the read the advice rests on is said."""
     monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})

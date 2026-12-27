@@ -20,6 +20,16 @@ def _css_block(start: str) -> str:
         i += 1
 
 
+def test_no_page_says_that_every_rule_is_supported_while_hours_are_missing():
+    """With an hour missing nothing is proposed, and Remediate said "the flow logs support every rule as it is"."""
+    said = [ln for ln in PAGE.splitlines() if "support every rule as it is" in ln]
+    assert len(said) == 1 and "T.incomplete ?" in said[0] and PAGE.count("NOTHING(T)") == 2
+    assert not [ln for ln in PAGE.splitlines() if "cut at the row limit" in ln and "failed to read" not in ln]
+    some, none = _js(["NOTHING"], ["NOTHING({incomplete: 2})", "NOTHING({})"])
+    assert "2 rules may be in use" in some and "support" not in some and none.endswith("support every rule as it is.")
+    assert "r.days ?? P.have_days" in PAGE.split("function auditWhy", 1)[1][:200], "the days read in the rule's own region"
+
+
 def test_a_hidden_explanation_is_hidden_on_screen_only():
     """Hide explanation must never reach paper: a PDF goes to someone who was not at the screen."""
     rule = '[data-intro-fold="1"] .intro > :not(.intro-toggle) { display: none; }'

@@ -744,7 +744,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (s.cut.length) gaps.push(`Some slices in ${esc(s.cut.join(", "))} filled the row limit even split as far as a slice goes: the rules there are marked Incomplete and should not be changed from this review`);
     if (s.public_cut) gaps.push(`${plural(s.public_cut, "slice")} filled the row limit: the busiest refused internet sources are listed, the count is a floor`);
     if (s.frozen.length) gaps.push(`${plural(s.frozen.length, "group")} had a rule changed by rule id (ModifySecurityGroupRules or a revoke by id): CloudTrail does not record the earlier value, so before that change the group's rules are taken as they were after it`);
-    if (s.failed) gaps.push(`${plural(s.failed, "slice")} failed to read and will be tried again on the next read that reaches back to them. Where they lie between hours that were read, the rules of that region are marked Incomplete${(s.failed_why || []).length ? `: ${esc(s.failed_why.join("; "))}` : ""}`);
+    if (s.failed) gaps.push(`${plural(s.failed, "slice")} failed to read${(s.failed_why || []).length ? ` (${esc(s.failed_why.join("; "))})` : ""} and will be tried again on the next read that reaches back to them. Where they lie between hours that were read, the rules of that region are marked Incomplete`);
     if (s.intel_seed.length) gaps.push(`The public lists that name IP addresses (${esc(s.intel_seed.join(", "))}) were not downloaded when this page was written: a few well-known ranges stand in. Run the report again without --offline`);
     $("#coverage").hidden = !gaps.length;
     $("#coverage").innerHTML = gaps.length ? `<strong>What this review cannot see</strong><ul>${gaps.map((g) => `<li>${g}</li>`).join("")}</ul>` : "";

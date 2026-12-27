@@ -647,6 +647,34 @@ def test_an_older_slice_stays_when_the_log_group_no_longer_holds_its_hours(monke
         assert _pieces(doc) == [(0, 3600, "cut")] * stays + [(0, 3600, "ok")], "what one of its log groups held is gone"
 
 
+def test_a_failed_day_stays_failed_where_the_next_read_did_not_reach(monkeypatch):
+    """Stopped after one hour of it, the whole day lost its mark, and a rule used only then went from Incomplete to Unused."""
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    logs, doc = _PagedLogs(lambda span: 3), sg_review.new_doc("111122223333", "")
+    old = {"r": "eu-west-1", "s": START, "e": START + 4 * 3600, "st": "failed", "b": 5, "rows": [], "pub": [], "pc": False, "err": "Timeout", "at": START, "n": 2}
+    doc["chunks"] = [{**old}, {**old, "r": "us-east-1"}]
+    sg_review.save(doc)
+    task = _tasks(3600, 3600, 3600, 3600)[2]
+    sg_review.run_read(_Sess(logs), doc, [task], 1, START + DAY)
+    doc = sg_review.load("111122223333")
+    mine = sorted((c for c in doc["chunks"] if c["r"] == "eu-west-1"), key=lambda c: c["s"])
+    assert [((c["s"] - START) // 3600, (c["e"] - START) // 3600, c["st"]) for c in mine] == [(0, 2, "failed"), (2, 3, "ok"), (3, 4, "failed")]
+    left = [c for c in mine if c["st"] == "failed"]
+    assert all((c["err"], c["at"], c["n"]) == ("Timeout", START, 2) for c in left)
+    assert sum(c["b"] + c.get("bw", 0) for c in left) == 0 and mine[1]["bw"] == 5, "what it scanned is counted once"
+    assert [(c["s"], c["e"], c["b"]) for c in doc["chunks"] if c["r"] == "us-east-1"] == [(START, START + 4 * 3600, 5)]
+
+
+def test_only_an_answer_past_the_logs_retention_says_that_nothing_was_read(monkeypatch):
+    """S3 answers the same for a quiet hour and a deleted one: that is still an hour read."""
+    ((region, s, e, qsets, vpcs),) = _tasks(3600)
+    monkeypatch.setattr(sg_review, "_athena", lambda *a, **k: ([], 0, ""))
+    monkeypatch.setattr(sg_review, "run_query", lambda *a, **k: ([], 0, sg_review.GONE))
+    for held, want in (({**qsets[0], "s3": "s3://logs"}, [[s, e]]), (qsets[0], [])):
+        chunks = sg_review.read_chunk(None, region, s, e, [held], vpcs)
+        assert chunks[0]["st"] == "ok" and chunks[0]["gone"] and sg_review.held_spans(chunks, region) == want
+
+
 def _plain_account(monkeypatch, logs, *hours):
     """An account read without outbound traffic, saved: slices of an hour that start so many hours after START."""
     account = "111122223355"

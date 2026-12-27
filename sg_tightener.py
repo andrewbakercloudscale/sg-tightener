@@ -2502,7 +2502,7 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     resources = check.get("resources")
     missing = [f"{check[k]:.1f} hours of its flow logs {why}" for k, why in (
         ("cut_hours", "were cut at the row limit (sg_review keeps the busiest rows of an hour that holds more than a query returns)"),
-        ("failed_hours", "failed to read (sg_review read tries them again)")) if check.get(k)]  # fmt: skip
+        ("failed_hours", "failed to read (sg_review read tries them again when its --days reaches back to them)")) if check.get(k)]  # fmt: skip
     if missing:
         if coverage_check:
             raise SystemExit(f"approved.json is missing sources: {' and '.join(missing)}, so plan would revoke rules that "
