@@ -1270,19 +1270,38 @@ def test_reads_saved_before_replies_were_folded_are_folded_once():
     assert sg_review.fold_replies(doc) == 0
 
 
-def test_hours_cut_at_the_row_limit_still_narrow_the_rule():
-    """Owner, 2026-11-25: Remediate shows the least exposure the evidence allows. Hours cut at 10,000 rows used to
-    turn every rule in the region into "incomplete" and leave it as it was (891M addresses kept in one account).
-    Now the rule narrows to the sources read, and is marked cut so the page says so."""
+@pytest.mark.parametrize("one", [True, False], ids=["one hour cut", "every hour cut"])
+def test_no_rule_is_removed_or_narrowed_on_hours_cut_at_the_row_limit(one):
+    """A source in the missing rows is not seen, which is not the same as not there: a rule in use would be called
+    unused. (From 2026-11-25 such rules were narrowed and marked; the limit was 10,000 rows then, not 100,000.)"""
+    import sg_remediate
+
+    def verdicts(cut, wide=False):
+        doc = demo_sg.build_doc(ACCT, time.time(), 90)
+        for g in doc["regions"][demo_sg.REGION]["snapshot"]["groups"].values():
+            for rule in g["rules"]:
+                if wide and rule["proto"] == "6":
+                    rule["from"], rule["to"] = 0, 65535
+        for c in doc["chunks"][-1:] if one else doc["chunks"]:
+            c["st"] = "cut" if cut else c["st"]
+        return [(r, sg_remediate.plan_rule(r)) for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["rules"]]
+
+    for wide in (False, True):  # with every TCP port open, a rule whose sources are all in use is narrowed by port
+        full, cut = verdicts(False, wide), verdicts(True, wide)
+        assert {"tighten", "remove", *(["ports"] if wide else [])} <= {p["action"] for _r, p in full}
+        assert {p["action"] for _r, p in cut} == {"wait", "open", "keep"}
+        assert sorted(r["status"] for r, _p in cut).count("incomplete") == sum(r["status"] in ("tighten", "unused") for r, _p in full)
+        assert all(r["cut"] and "cut at the row limit" in r["note"] for r, p in cut if p["action"] in ("wait", "keep"))
+        assert not any(r.get("suggest") for r, _p in cut)
+
+
+def test_the_approved_list_of_a_region_with_cut_hours_says_so():
+    """`plan` revokes what the list does not hold."""
     doc = demo_sg.build_doc(ACCT, time.time(), 90)
-    for c in doc["chunks"]:
-        c["st"] = "cut"
-    rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
-    assert not any(r["status"] == "incomplete" for r in rep["rules"])
-    by = {(r["gname"], r["source"]): r for r in rep["rules"]}
-    sftp = by[("partner-sftp", "203.0.113.0/24")]
-    assert sftp["status"] == "tighten" and sftp["suggest"] and sftp["cut"] and "cut at the row limit" in sftp["note"]
-    assert by[("payments-db", "172.16.0.0/12")]["status"] == "unused"
+    said = [sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]["warnings"]]
+    doc["chunks"][-1]["st"] = "cut"
+    said.append(sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]["warnings"])
+    assert [any("cut at the row limit" in w for w in ws) for ws in said] == [False, True]
 
 
 def test_open_to_everyone_narrows_except_on_a_public_load_balancers_web_ports(report):

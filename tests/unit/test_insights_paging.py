@@ -529,3 +529,83 @@ def test_watch_does_not_count_a_refused_slice_as_read(monkeypatch):
     monkeypatch.setattr(sg_review, "plan_tail", lambda *a: [])
     monkeypatch.setattr(sg_review, "_read_cost", lambda *a: 0.0)
     assert sg_review.watch_once(sess, argparse.Namespace(regions="eu-west-1", name="", max_cost=1, logs_profile=None))["read"] == 0
+
+
+@pytest.mark.parametrize("status, tries", [(408, 3), (429, 3), (400, 1)])
+def test_a_reply_that_timed_out_is_asked_for_again(status, tries):
+    """One 408 without a body on GetQueryResults lost a whole hour: botocore does not try it again either."""
+    asked = []
+
+    def reply():
+        asked.append(1)
+        if len(asked) < 3:
+            raise ClientError({"Error": {"Code": str(status), "Message": ""}, "ResponseMetadata": {"HTTPStatusCode": status}}, "GetQueryResults")
+        return "rows"
+
+    try:
+        assert sg_review.with_backoff(reply, sleep=lambda s: None) == "rows"
+    except ClientError:
+        assert status == 400
+    assert len(asked) == tries
+
+
+class _RefusesPiece(_PagedLogs):
+    """An hour is read in four pieces; the one that starts at ``bad`` is refused while ``refuse`` is set."""
+
+    def __init__(self, bad, code="InvalidParameterException"):
+        super().__init__(lambda span: 100 if span > 900 else 10)
+        self.bad, self.code, self.refuse = bad, code, True
+
+    def start_query(self, **kw):
+        if self.refuse and kw["startTime"] == self.bad and kw["endTime"] + 1 - kw["startTime"] == 900:
+            raise ClientError({"Error": {"Code": self.code, "Message": "no"}}, "StartQuery")
+        return super().start_query(**kw)
+
+
+def _pieces(doc):
+    return sorted((c["s"] - START, c["e"] - START, c["st"]) for c in doc["chunks"])
+
+
+@pytest.mark.parametrize("bad", [0, 1800, 2700, 4500, 6300])  # the newer hour is split after full queries, the older straight away
+def test_the_finished_pieces_of_an_hour_are_kept_when_one_fails(bad, monkeypatch):
+    """They were thrown away with the one that failed, and billed again."""
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    logs, doc = _RefusesPiece(START + bad), sg_review.new_doc("111122223333", "")
+    state = sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600), 1, START + DAY)
+    want = [(at, at + 900, "failed" if at == bad else "ok") for at in range(0, 7200, 900)]
+    assert _pieces(doc) == want and (state["done"], state["failed"]) == (2, 1)
+    logs.refuse, logs.starts = False, []
+    (task,) = _tasks(900)
+    sg_review.run_read(_Sess(logs), doc, [(task[0], START + bad, START + bad + 900, *task[3:])], 1, START + DAY)
+    assert _pieces(doc) == [(a, b, "ok") for a, b, _st in want] and len(logs.starts) == 1
+
+
+def test_an_older_cut_slice_stays_until_every_piece_of_it_is_read(monkeypatch):
+    """Beside it the finished pieces would count the same connections twice, without it an hour has a hole."""
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    logs, doc = _RefusesPiece(START + 900), sg_review.new_doc("111122223333", "")
+    doc["chunks"].append({"r": "eu-west-1", "s": START, "e": START + 3600, "st": "cut", "b": 1, "rows": [], "pub": [], "pc": False})
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600), 1, START + DAY)
+    assert _pieces(doc) == [(0, 3600, "cut"), (900, 1800, "failed")]
+    logs.refuse = False
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600), 1, START + DAY)
+    assert _pieces(doc) == [(at, at + 900, "ok") for at in range(0, 3600, 900)]
+
+
+@pytest.mark.parametrize("rows, says", [(100, "3.0 of the 3.0 hours"), (2, "")])
+def test_read_says_how_many_hours_were_cut(rows, says, monkeypatch, caplog):
+    """Where even a minute overflows, it ended like a read of everything."""
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    _aws(monkeypatch, _PagedLogs(lambda span: rows))
+    args = argparse.Namespace(**{**vars(READ), "days": 7}, logs_profile=None)
+    with caplog.at_level("INFO"):
+        assert sg_review.cmd_read(args) == 0
+        assert ("NOT COMPLETE" in caplog.text) is bool(says) and says in caplog.text
+        caplog.clear()
+        monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: [])
+        assert sg_review.cmd_read(args) == 0  # nothing left to read, but what is there is still cut
+        assert "nothing to read" in caplog.text and ("NOT COMPLETE" in caplog.text) is bool(says)
+        caplog.clear()
+        assert sg_review.cmd_read(argparse.Namespace(**{**vars(args), "regions": "us-east-1"})) == 0
+    assert "NOT COMPLETE" not in caplog.text, "another region's hours"

@@ -273,7 +273,7 @@ def _date_range(frm, to) -> tuple[float | None, float | None]:
     return start, (end + 86400 if end is not None else None)
 
 
-PLAN_FORMAT = 7  # 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
+PLAN_FORMAT = 8  # 8: hours cut at the row limit change no rule; 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
 
 
 def _schedule_days() -> tuple:

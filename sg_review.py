@@ -91,7 +91,7 @@ def _is_throttle(exc: BaseException) -> bool:
     err = exc.response.get("Error", {})
     code = str(err.get("Code", "")).replace(" ", "").lower()
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-    return status == 429 or any(m in code for m in _THROTTLE_MARKS)
+    return status in (408, 429) or any(m in code for m in _THROTTLE_MARKS)  # botocore does not try a 408 again
 
 
 TRANSIENT = (ReadTimeoutError, ConnectTimeoutError, EndpointConnectionError, ConnectionClosedError)
@@ -1444,6 +1444,19 @@ def _stamp(t: float) -> str:
     return datetime.fromtimestamp(t, timezone.utc).strftime("%d %b %H:%M")
 
 
+def _failed(region: str, s: int, e: int, exc: Exception) -> dict:
+    return {"r": region, "s": s, "e": e, "st": "failed", "b": 0, "rows": [], "pub": [], "pc": False,
+            "err": describe_error(exc)[:300]}  # fmt: skip
+
+
+def _half(logs, region: str, s: int, e: int, *rest) -> list[dict]:
+    """Half of a split slice. One that raises fails alone: the finished pieces beside it are kept."""
+    try:
+        return read_chunk(logs, region, s, e, *rest)
+    except (ClientError, BotoCoreError) as exc:
+        return [_failed(region, s, e, exc)]
+
+
 def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cancelled=lambda: False,
                egress: bool = False, tick=None, hint: dict | None = None) -> list[dict]:
     """One slice read (split in halves, down to a few minutes, while the detail query hits the row limit).
@@ -1457,8 +1470,8 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
     whole = hint is not None and region in hint.get("_whole", ())
     if not whole and hint is not None and hint.get(region) and e - s >= hint[region] and e - s > MIN_SPLIT:
         mid = s + _floor((e - s) // 2, HOUR) if e - s >= 2 * HOUR else (s + e) // 2
-        return [*read_chunk(logs, region, mid, e, qsets, vpcs, cancelled, egress, tick, hint),
-                *read_chunk(logs, region, s, mid, qsets, vpcs, cancelled, egress, tick, hint)]  # fmt: skip
+        return [*_half(logs, region, mid, e, qsets, vpcs, cancelled, egress, tick, hint),
+                *_half(logs, region, s, mid, qsets, vpcs, cancelled, egress, tick, hint)]  # fmt: skip
     rows, pub, egr, nbytes, cut, pub_cut, errors = [], [], [], 0, False, False, []
     rst, has_rst = [], False  # connections reset: [source, target, interface, protocol, port, resets, "in" or "out"]
     for q in slice_sets(qsets, s):
@@ -1491,8 +1504,8 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                 if tick:
                     tick(nbytes, 0)
                 parts = [
-                    *read_chunk(logs, region, mid, e, qsets, vpcs, cancelled, egress, tick, hint),
-                    *read_chunk(logs, region, s, mid, qsets, vpcs, cancelled, egress, tick, hint),
+                    *_half(logs, region, mid, e, qsets, vpcs, cancelled, egress, tick, hint),
+                    *_half(logs, region, s, mid, qsets, vpcs, cancelled, egress, tick, hint),
                 ]
                 if parts:
                     parts[0]["b"] += nbytes  # the full slice's query was billed too
@@ -4403,7 +4416,7 @@ def _rules_table(doc, groups, enis, accepted_rows, seen, seen_iv, lab, region_fi
                     pending.append((row, sorted(set(here) | unattr), within, allowed))
                 out.append(row)
         _suggest_group(g, pending)
-    rank = {"tighten": 0, "unused": 1, "open": 2, "watch": 3, "not logged": 5, "used": 6}
+    rank = {"tighten": 0, "unused": 1, "open": 2, "watch": 3, "incomplete": 4, "not logged": 5, "used": 6}
     out.sort(key=lambda r: (rank.get(r["status"], 9), -r["never"]))
     return out
 
@@ -4567,15 +4580,15 @@ def _rule_row6(g, rule, entry, rows, deleted, own6, seen6, lab, logged, cut_regi
     return row
 
 
-CUT_NOTE = "Some hours read were cut at the row limit: sources only in the missing rows are not kept. If one is refused it shows on Rejected traffic; reading those hours again in shorter slices fills them in"
+CUT_NOTE = "Some hours read were cut at the row limit: a source or port that is missing here may still be in use, so the rule stays as it is. A time range without those hours can be judged"
 
 
 def _mark_cut(row, g, cut_regions) -> None:
-    """Hours cut at the row limit still narrow a rule, to the sources they hold (owner's decision 2026-11-25:
-    Remediate always shows the least exposure the evidence allows, and the person proposing decides when to
-    act). The rule is marked so the page says its evidence was cut."""
+    """Hours cut at the row limit remove and narrow no rule: they hold the busiest rows only, and a source that calls
+    less often is not in them. (Until #108 they did, by the owner's decision of 2026-11-25.)"""
     if g["region"] in cut_regions and row["status"] in ("tighten", "unused", "used"):
         row["cut"] = True
+        row["status"] = "used" if row["status"] == "used" else "incomplete"
         row["note"] = (row["note"] + ". " if row["note"] else "") + CUT_NOTE
 
 
@@ -4644,6 +4657,9 @@ def approved(doc: dict, region: str) -> dict:
             flows.add((src, dst, dport, int(proto) if str(proto).isdigit() else proto, eni))
     if folded:
         warnings.append(f"{folded} records to ports {EPHEMERAL} and up were read folded together and left out")
+    if any(c["r"] == region and c["st"] == "cut" for c in doc["chunks"]):
+        warnings.append("some hours were cut at the row limit: sources that are missing here may still be in use, so do not "
+                        "revoke rules from this list")
     qsets = (doc["regions"].get(region) or {}).get("query_sets") or []
     first = min((c["s"] for c in doc["chunks"] if c["r"] == region), default=None)
     return {
@@ -4883,13 +4899,14 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
         try:
             got = read_chunk(logs, region, s, e, qsets, vpcs, cancelled, bool(doc.get("egress")), tick, hint)
         except (ClientError, BotoCoreError) as exc:  # one slice out of reach must not stop the account's read
-            got = [{"r": region, "s": s, "e": e, "st": "failed", "b": 0, "rows": [], "pub": [], "pc": False,
-                    "err": describe_error(exc)[:300]}]  # fmt: skip
+            got = [_failed(region, s, e, exc)]
         with lock:
-            if any(c["st"] != "failed" for c in got):  # replaces an earlier read of these hours that hit the row limit
-                doc["chunks"] = [c for c in doc["chunks"]
-                                 if not (c["r"] == region and (coarse_cut(c) or missed_groups(doc, c))
-                                         and c["s"] < e and c["e"] > s)]  # fmt: skip
+            older = [c for c in doc["chunks"] if c["r"] == region and (coarse_cut(c) or missed_groups(doc, c))
+                     and c["s"] < e and c["e"] > s]  # fmt: skip
+            if older and any(c["st"] == "failed" for c in got):  # an earlier read of these hours stays until all are read
+                got = [c for c in got if c["st"] == "failed"]
+            elif got:  # replaces an earlier read of these hours that hit the row limit
+                doc["chunks"] = [c for c in doc["chunks"] if not any(c is o for o in older)]
             if region in hint["_whole"] and region in doc["regions"]:
                 doc["regions"][region]["whole"] = 1
                 doc["regions"][region].pop("slice", None)
@@ -5096,6 +5113,17 @@ def _confirm(prompt: str) -> bool:
         return False
 
 
+def _say_cut(doc: dict, regions: list[str], since: float) -> None:
+    """Warn that hours read since then hold only their busiest rows."""
+    read = [c for c in doc["chunks"] if c["r"] in regions and c["e"] > since and c["st"] in ("ok", "cut")]
+    cut = [c for c in read if c["st"] == "cut"]
+    if cut:
+        LOG.warning("NOT COMPLETE: %.1f of the %.1f hours read hold more rows than a query returns, even split as far as a "
+                    "slice goes: only the busiest are kept. A source that is missing may still be in use, so the rules in %s "
+                    "are marked Incomplete, not Unused", *(sum(c["e"] - c["s"] for c in x) / HOUR for x in (cut, read)),
+                    ", ".join(sorted({c["r"] for c in cut})))  # fmt: skip
+
+
 def cmd_read(args) -> int:
     if args.days not in READ_DAYS:
         raise SystemExit(f"--days must be one of {', '.join(map(str, READ_DAYS))}")
@@ -5122,6 +5150,7 @@ def cmd_read(args) -> int:
     save(doc)
     if not tasks:
         LOG.info("nothing to read: the last %d days are already read in %s", args.days, ", ".join(regions))
+        _say_cut(doc, regions, now - args.days * DAY)
         return 0
     est = estimate(doc, account, regions, now)
     hours = sum(t[2] - t[1] for t in tasks) / HOUR
@@ -5151,6 +5180,7 @@ def cmd_read(args) -> int:
         LOG.error("no slice was read in full%s", ": is this account linked to the monitoring account, with its log groups "
                   "shared?" if logs_sess and any("AccessDenied" in w for w in failed_why(doc, now)) else "")  # fmt: skip
         return 130 if stop.is_set() else 1
+    _say_cut(doc, regions, now - args.days * DAY)
     LOG.info("next: python sg_review.py report --account %s", account)
     return 130 if stop.is_set() else 0
 

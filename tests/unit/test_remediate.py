@@ -428,6 +428,16 @@ def test_a_plan_is_built_in_another_process_and_a_second_request_waits_for_the_s
     assert len(got) == 2 and got[0]["totals"] == got[1]["totals"]
 
 
+def test_remediate_waits_and_says_so_where_every_hour_was_cut_at_the_row_limit(world):
+    groups, assets = world["console"]._account_groups(ACCOUNT)
+    full = rem.plan(world["doc"], 30, groups, assets)["totals"]
+    for c in world["doc"]["chunks"]:
+        c.update(st="cut", top=1)
+    T = rem.plan(world["doc"], 30, groups, assets)["totals"]
+    assert (T["narrowed"], T["removed"], T["urgent"]) == (0, 0, 0) and full["incomplete"] == 0
+    assert T["wait"] == T["incomplete"] == full["wait"] + full["narrowed"] + full["removed"] > 10
+
+
 def test_open_to_all_with_no_internet_traffic_is_critical():
     """'if someone has a 0.0.0.0 rule (external) and there is no traffic coming from external make this a
     critical change'."""
@@ -438,8 +448,7 @@ def test_open_to_all_with_no_internet_traffic_is_critical():
     assert inside["urgent"] and inside["external"] == 0
     assert not rem.plan_rule({**base, "source": "0.0.0.0/0", "status": "tighten", "suggest": ["10.1.0.0/24"],
                               "suggest_size": 256, "ext": 5})["urgent"], "the internet uses it"
-    assert rem.plan_rule({**base, "source": "0.0.0.0/0", "status": "tighten", "suggest": ["10.1.0.0/24"],
-                          "suggest_size": 256, "ext": 0, "cut": True})["urgent"], "the user acts on what was seen"
+    assert not rem.plan_rule({**base, "source": "0.0.0.0/0", "status": "incomplete", "ext": 0, "cut": True})["urgent"], "not known"
     assert not rem.plan_rule({**base, "source": "0.0.0.0/0", "status": "open", "ext": 0})["urgent"], "kept: web on a public LB"
     assert not rem.plan_rule({**base, "source": "10.0.0.0/8", "status": "unused", "ext": 0})["urgent"]
     assert rem.plan_rule({**base, "source": "::/0", "status": "unused", "ext": 0})["urgent"]
