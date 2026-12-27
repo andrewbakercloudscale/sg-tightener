@@ -507,9 +507,13 @@ review `plan.json` by hand.
   when unattributed flows (to interfaces since deleted) might have been its
   own: nothing ties them to it. A group whose interfaces are all attached to
   nothing (status `available`) and saw no traffic is left alone for the same
-  reason. One attached interface, or traffic logged before they were detached,
-  is enough to plan it. A stopped instance's interface is still attached
-  (`in-use`), so its group is planned.
+  reason. Traffic logged before they were detached is enough to plan it. A stopped instance's interface is still attached
+  (`in-use`), but writes no flow-log record at all, where a quiet one writes
+  `NODATA`: `analyse` records which interfaces wrote any (`interfaces_logged`),
+  and a group whose attached interfaces wrote none is left alone too, even
+  after `sg_diagnose` adds a source for it. An instance stopped part way through the window
+  wrote records before, so its group is planned. In both cases traffic logged
+  by an interface that is gone is not theirs, even to an address they hold now.
 * **Not narrowed to replies and scanners.** Security groups are stateful, so
   replies to connections a host opened are accepted whatever its rules say,
   and flow logs record them as inbound traffic to ports from 32768 up. A rule
