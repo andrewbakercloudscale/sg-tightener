@@ -1155,7 +1155,7 @@ def _flow_entry(src: str | None, dst: str | None, dstport, protocol: str | None,
 
 
 def _sorted_flows(flows: Iterable[dict]) -> list[dict]:
-    unique = {(f["src"], f["dst"], f["dstport"], f["protocol"], f.get("interface")): f for f in flows}
+    unique = {(f["src"], f["dst"], f["dstport"], f["protocol"], f.get("interface"), f.get("dstport_to")): f for f in flows}
     return [unique[k] for k in sorted(
         unique, key=lambda k: (k[0], k[1] or "", -1 if k[2] is None else k[2], k[3] or "", k[4] or ""))]
 
@@ -1593,7 +1593,9 @@ def flow_matches_rule(flow: dict, protocol, from_port, to_port) -> bool:
     rule's range (for ICMP the rule's "ports" are type and code, which flow
     logs do not record, so only the protocol is compared). A flow with no
     protocol or no port recorded (an old or hand-edited approved.json) is
-    not ruled out on that count.
+    not ruled out on that count. One with ``dstport_to`` went to some port
+    from ``dstport`` to that one, which is not known (sg_review's list has
+    this for the ports from EPHEMERAL up): any port of the rule will do.
     """
     proto = str(protocol).lower()
     if proto == "-1":
@@ -1603,7 +1605,7 @@ def flow_matches_rule(flow: dict, protocol, from_port, to_port) -> bool:
         return False
     port = flow.get("dstport")
     if wanted in ("6", "17") and port is not None and from_port is not None and to_port is not None:
-        return int(from_port) <= int(port) <= int(to_port)
+        return int(from_port) <= int(flow.get("dstport_to") or port) and int(port) <= int(to_port)
     return True
 
 
@@ -2197,15 +2199,16 @@ def build_plan(
         return (port is not None and port >= EPHEMERAL) or (src is not None and any(src in n for n in scanner_nets))
 
     def _by_port(rows: list[dict]) -> dict[tuple, set[str]]:
-        """{(protocol, destination port): sources}: all the planning below reads of a flow. A rule admits a protocol
-        and port or does not (flow_matches_rule), so it is asked once for each, not once for each flow."""
+        """{(protocol, destination port, last port it can have been): sources}: all the planning below reads of a flow. A
+        rule admits a protocol and port or does not (flow_matches_rule), so it is asked once for each, not once for each flow."""
         out: dict[tuple, set[str]] = {}
         for f in rows:
-            out.setdefault((f.get("protocol"), f.get("dstport")), set()).add(f["src"])
+            out.setdefault((f.get("protocol"), f.get("dstport"), f.get("dstport_to")), set()).add(f["src"])
         return out
 
     def _admitted(seen: dict[tuple, set[str]], key: tuple) -> list[tuple]:
-        return [(at, srcs) for at, srcs in seen.items() if flow_matches_rule({"protocol": at[0], "dstport": at[1]}, *key)]
+        return [(at, srcs) for at, srcs in seen.items()
+                if flow_matches_rule({"protocol": at[0], "dstport": at[1], "dstport_to": at[2]}, *key)]
 
     every = _by_port(everywhere)  # these count for every group, so they are gathered once
     plan_groups = []
@@ -2248,7 +2251,7 @@ def build_plan(
                                  if a is not None and a in net})
                 units.append((key, net, [str(a) for a in inside]))
                 if net.version == 4 and narrow_ports:  # the ports seen through it; an approved scanner's are no client's
-                    seen = [at for at, srcs in matching
+                    seen = [at[:2] for at, srcs in matching
                             if any(a is not None and a in net and not any(a in n for n in scanner_nets)
                                    for a in map(_private, srcs))]
                     narrowed = _narrow_ports(*key, seen) if seen else None
