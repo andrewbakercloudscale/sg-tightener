@@ -33,7 +33,7 @@ aws sts assume-role --role-arn arn:aws:iam::ACCOUNT_ID:role/sg-tightener-write \
 
 | Tool | Needs |
 |---|---|
-| `analyse` | `ec2:DescribeFlowLogs`; CloudWatch: `logs:StartQuery`, `logs:GetQueryResults`, `logs:StopQuery`, `logs:DescribeLogGroups`; or S3: `s3:ListBucket`, `s3:GetObject` |
+| `analyse` | `ec2:DescribeFlowLogs`; CloudWatch: `logs:StartQuery`, `logs:GetQueryResults`, `logs:StopQuery`, `logs:DescribeLogGroups`, `logs:DescribeLogStreams` (which interfaces wrote any record; without it `analyse` warns and `plan` does not hold back groups on stopped instances); or S3: `s3:ListBucket`, `s3:GetObject` |
 | `plan` | `ec2:DescribeSecurityGroups`, `ec2:DescribeNetworkInterfaces` (to map each destination to its groups), `ec2:DescribeVpcEndpointServiceConfigurations` and `elasticloadbalancing:DescribeLoadBalancers` (to find NLBs behind PrivateLink endpoint services; without them every group on a load balancer interface is held back) |
 | `apply`, `revert` | `ec2:DescribeSecurityGroups` plus the write statement (every change is also recorded in the database) |
 | `sg_db.py import`, `reconcile`, `show`, `diff`, `log`, `verify` | `sts:GetCallerIdentity`, `ec2:DescribeSecurityGroups`; `reconcile` also `cloudtrail:LookupEvents` to name who made a change (optional: `--no-cloudtrail`). `show`, `diff`, `log` and `verify` make no AWS call |

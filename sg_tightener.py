@@ -294,33 +294,30 @@ def _count_in(xs: list[int], base: int, size: int) -> int:
     return bisect.bisect_left(xs, base + size) - bisect.bisect_left(xs, base)
 
 
-def _widest_block_for(
-    addr: ipaddress.IPv4Address,
-    observed: set[ipaddress.IPv4Address] | None,
-    tolerance: float,
-    xs: list[int] | None = None,
-) -> ipaddress.IPv4Network:
-    """Widest containing CIDR where (block_size - observed_in_block)/block_size <= tolerance.
-
-    Always returns at least the /32 host route, and never widens past the
-    RFC 1918 block the address belongs to. ``xs`` (the observed addresses as
-    sorted integers) makes each count a binary search instead of a scan.
-    """
-    home_block = next((b for b in RFC1918_BLOCKS if addr in b), None)
-    if home_block is None:
-        return ipaddress.ip_network(f"{addr}/32")
-    if xs is None:
-        xs = sorted(int(o) for o in observed or ())
-    a = int(addr)
+def _widen(a: int, home: int, tolerance: float, xs: list[int]) -> tuple[int, int]:
+    """Widest block (base, prefix length) holding address ``a`` where (block_size - observed_in_block)/block_size
+    <= tolerance: at least the /32, and never wider than a /``home``, the RFC 1918 block ``a`` belongs to. ``xs`` is
+    the observed addresses, sorted. Whole numbers, because it runs once for every address of every rule."""
     best = 32
-    for prefix in range(31, home_block.prefixlen - 1, -1):
+    for prefix in range(31, home - 1, -1):
         size = 1 << (32 - prefix)
-        in_block = _count_in(xs, a & ~(size - 1), size)
-        if (size - in_block) / size <= tolerance:
+        if (size - _count_in(xs, a & ~(size - 1), size)) / size <= tolerance:
             best = prefix
         else:
             break
-    return ipaddress.ip_network((a & ~((1 << (32 - best)) - 1), best))
+    return a & ~((1 << (32 - best)) - 1), best
+
+
+def _merge_blocks(blocks: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """ipaddress.collapse_addresses for IPv4 (base, prefix length) pairs."""
+    out: list[tuple[int, int]] = []
+    for base, plen in sorted(blocks):
+        if out and base < out[-1][0] + (1 << (32 - out[-1][1])):
+            continue  # inside the block before it
+        out.append((base, plen))
+        while len(out) > 1 and out[-2][1] == out[-1][1] and out[-2][0] ^ out[-1][0] == 1 << (32 - out[-1][1]):
+            out[-2:] = [(out[-2][0], out[-2][1] - 1)]  # the two halves of the block one wider
+    return out
 
 
 def _tolerance_blocks(
@@ -338,20 +335,18 @@ def _tolerance_blocks(
     These blocks are the finest cover sg-tightener will ever grant: their
     headroom is what ``--tolerance`` buys.
     """
-    nets = set()
+    blocks = set()
+    bound = within and (int(within.network_address), within.prefixlen)
     for a in xs:
-        n = _widest_block_for(ipaddress.IPv4Address(a), None, tolerance, xs)
-        if within is not None:
-            if n.prefixlen > min_prefix:  # only inside a rule: with no bound a floor could leave the RFC 1918 block
-                n = n.supernet(new_prefix=min_prefix)
-            if not n.subnet_of(within):
-                n = within
-        nets.add(n)
-    out = []
-    for n in ipaddress.collapse_addresses(nets):
-        base = int(n.network_address)
-        out.append((base, n.prefixlen, _count_in(xs, base, n.num_addresses)))
-    return out
+        home = _home_of(a, 32)
+        base, plen = _widen(a, RFC1918_BLOCKS[home].prefixlen, tolerance, xs) if home >= 0 else (a, 32)
+        if bound:
+            if plen > min_prefix:  # only inside a rule: with no bound a floor could leave the RFC 1918 block
+                base, plen = base & ~((1 << (32 - min_prefix)) - 1), min_prefix
+            if plen < bound[1] or base & ~((1 << (32 - bound[1])) - 1) != bound[0]:
+                base, plen = bound
+        blocks.add((base, plen))
+    return [(base, plen, _count_in(xs, base, 1 << (32 - plen))) for base, plen in _merge_blocks(blocks)]
 
 
 _INF = float("inf")
@@ -912,6 +907,7 @@ class AnalyseConfig:
     traffic: str | None = None  # "ACCEPT" | "REJECT" | "ALL"; default from accepted_only
     allow_unreadable: int = 0  # S3 objects the read may go on without; their keys land in unread_objects
     unread_objects: list[str] = dataclasses.field(default_factory=list)
+    interfaces_logged: set[str] = dataclasses.field(default_factory=set)  # filled as an S3 analysis reads its lines
 
     def window(self, now: dt.datetime | None = None) -> tuple[dt.datetime, dt.datetime]:
         end = now or dt.datetime.now(dt.timezone.utc)
@@ -1327,6 +1323,13 @@ def iter_s3_flow_log_lines(
             unread.extend(failed)
 
 
+def _note_interfaces(cfg: AnalyseConfig, lines: list[str], fields: list[str]) -> None:
+    """Keep the interface of every record, NODATA and rejected ones too."""
+    if "interface-id" in fields:
+        i = fields.index("interface-id")
+        cfg.interfaces_logged.update(p[i] for p in map(str.split, lines) if len(p) > i and p[i].startswith("eni-"))
+
+
 def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
     if not cfg.s3_bucket:
         return []
@@ -1336,6 +1339,7 @@ def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
     for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
                                               cfg.allow_unreadable, cfg.unread_objects):
         ips |= ips_from_flow_log_lines(lines, fields, cfg.accepted_only)
+        _note_interfaces(cfg, lines, fields)
     return sorted(ips)
 
 
@@ -1345,19 +1349,23 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
         return None
     if not cfg.s3_bucket:
         return []
+    return _sorted_flows(_s3_flows(cfg, fields))
+
+
+def _s3_flows(cfg: AnalyseConfig, fields: list[str]) -> Iterator[dict]:
+    """The flows of a bucket one at a time, as often as its log holds them: _sorted_flows keeps each once."""
     s3 = _client("s3", cfg.region)
     start, end = cfg.window()
     wanted_action = "ACCEPT" if cfg.accepted_only else "REJECT"
-    flows = []
     for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
                                               cfg.allow_unreadable, cfg.unread_objects):
+        _note_interfaces(cfg, lines, fields)
         for r in flow_records(lines, fields):
             if r["action"] != wanted_action or r["direction"] == "egress":
                 continue
             entry = _flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
             if entry:
-                flows.append(entry)
-    return _sorted_flows(flows)
+                yield entry
 
 
 def preflight_flow_logs(cfg: AnalyseConfig) -> FlowLogCheck:
@@ -1424,6 +1432,27 @@ def _days_held(cfg: AnalyseConfig) -> tuple[int, str | None]:
                   f"of the {cfg.days} asked for. A rule used only before that looks unused to plan")
 
 
+def _interfaces_with_records(cfg: AnalyseConfig) -> tuple[list[str] | None, str | None]:
+    """The interfaces that wrote any record in ``cfg``'s window, NODATA too, or None and a warning when that cannot
+    be told. Read from when each interface's log stream last got a record, as a query over records of every kind
+    would be billed for scanning the log a second time. That time can lag by an hour or so, never run ahead."""
+    since, found = cfg.window()[0].timestamp() * 1000, set()
+    try:
+        for page in _client("logs", cfg.region).get_paginator("describe_log_streams").paginate(
+                logGroupName=cfg.log_group, orderBy="LastEventTime", descending=True):  # fmt: skip
+            fresh = [s for s in page["logStreams"] if s.get("lastEventTimestamp", 0) >= since]
+            found.update(m[0] for s in fresh if (m := re.match(r"eni-\w+", s["logStreamName"])))
+            # the last written come first, so only older ones follow. One with no time is new, or was never written to
+            if any(s.get("lastEventTimestamp", since) < since for s in page["logStreams"]):
+                break
+        if not found:
+            raise LookupError("no log stream is named after an interface")
+    except Exception as exc:  # noqa: BLE001 — any failure means "cannot tell": said, not fatal
+        return None, (f"could not tell which interfaces wrote records to {cfg.log_group} (logs:DescribeLogStreams: "
+                      f"{exc}): plan cannot hold back groups on stopped instances, which write none")
+    return sorted(found), None
+
+
 def run_analyse(cfg: AnalyseConfig) -> dict:
     if not cfg.log_group and not cfg.s3_bucket:
         raise ValueError("either --log-group or --s3-bucket is required")
@@ -1432,9 +1461,10 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     # answer "who talks to these instances" before writing any approved list.
     check = preflight_flow_logs(cfg)
     days, short = _days_held(cfg) if cfg.log_group else (cfg.days, None)
-    if short:
-        LOG.warning("%s", short)
-        check.warnings.append(short)
+    logged, untold = _interfaces_with_records(cfg) if cfg.log_group else (None, None)
+    for warning in filter(None, (short, untold)):
+        LOG.warning("%s", warning)
+        check.warnings.append(warning)
 
     # Record which destination (address and port) each source reached, so
     # plan can give each group only the sources that reached its interfaces.
@@ -1479,6 +1509,9 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     }
     if flows is not None:
         payload["flows"] = flows
+    logged = logged or sorted(cfg.interfaces_logged)
+    if logged:  # absent when not known: plan then holds back no group for it
+        payload["interfaces_logged"] = sorted({*logged, *(f["interface"] for f in flows or [] if f["interface"])})
     if cfg.unread_objects:  # read with --allow-unreadable: plan and apply say so
         payload["unread_objects"] = sorted(cfg.unread_objects)
     with open(cfg.out_path, "w", encoding="utf-8") as fh:
@@ -1949,6 +1982,9 @@ NO_INTERFACE_REASON = ("on no network interface: no traffic can reach it, so the
                        "its rules")
 UNATTACHED_REASON = ("only on network interfaces attached to nothing (available), with no flow tied to them: none can "
                      "reach it now, and none seen is not evidence that its rules are unused")
+SILENT_REASON = ("only on network interfaces with no flow-log record at all in the window, not even NODATA (a stopped "
+                 "instance writes none; one created since is not in the window: run analyse again): none seen is not "
+                 "evidence that its rules are unused")
 
 
 def _permission(proto, from_port, to_port, ranges: list[dict], ranges6: list[dict] | None = None) -> dict:
@@ -2021,6 +2057,7 @@ def build_plan(
     narrow_ports: bool = True,
     min_prefix: int = DEFAULT_MIN_PREFIX,
     scanners: Iterable[str] = (),
+    logged: Iterable[str] | None = None,
 ) -> dict:
     """Plan replacements for every eligible rule, scoped to that rule.
 
@@ -2044,8 +2081,13 @@ def build_plan(
     ``interfaces`` carries (launch templates, groups scaled to zero, standby):
     nothing could reach it, so no traffic is not evidence that its rules are
     unused. The same goes for a group whose interfaces are all attached to
-    nothing (Status ``available``) and saw no traffic in ``flows``. Without
-    ``interfaces`` neither can be known and no group is held back for it.
+    nothing (Status ``available``) and saw no traffic in ``flows``. With
+    ``logged`` (the ids of the interfaces that wrote any flow-log record,
+    NODATA too: approved.json's ``interfaces_logged``), so is a group none of
+    whose attached interfaces is in it, as a stopped instance's is not,
+    whatever flows were added for it since. Traffic logged by an interface that is
+    gone does not count as theirs, even to an address they hold now. Without
+    ``interfaces`` none of this can be known and no group is held back for it.
 
     ``min_prefix`` is the narrowest IPv4 replacement to write: a source is
     granted as its /``min_prefix`` block (still inside the original rule, and
@@ -2119,11 +2161,20 @@ def build_plan(
         [str(a) for a in _normalise_ips(approved_ips)] + [str(a) for a in _normalise_ips6(approved_ips)],
         flows, interfaces)
     if interfaces is not None:
-        attached = {g.get("GroupId") for eni in interfaces if eni.get("Status") != "available"
-                    for g in eni.get("Groups", [])}
-        for sg in sgs:  # one detached since its traffic was logged has evidence, and is planned on it
-            if sg["GroupId"] not in attached and not by_group.get(sg["GroupId"]):
-                skip.setdefault(sg["GroupId"], UNATTACHED_REASON)
+        logged = None if logged is None else set(logged)
+        attached, wrote = set(), set()
+        for eni in interfaces:
+            if eni.get("Status") != "available":
+                gids = {g.get("GroupId") for g in eni.get("Groups", [])}
+                attached |= gids
+                if logged is None or eni.get("NetworkInterfaceId") in logged:
+                    wrote |= gids
+        for gid in (sg["GroupId"] for sg in sgs):
+            if gid not in attached:
+                if not by_group.get(gid):  # one detached since its traffic was logged has evidence, and is planned on it
+                    skip.setdefault(gid, UNATTACHED_REASON)
+            elif gid not in wrote:  # a flow tied to it was added by hand or by sg_diagnose: no word on its other rules
+                skip.setdefault(gid, SILENT_REASON)
 
     private_cache: dict[str, ipaddress.IPv4Address | None] = {}
 
@@ -2145,6 +2196,18 @@ def build_plan(
         port, src = f.get("dstport"), _private(f["src"])
         return (port is not None and port >= EPHEMERAL) or (src is not None and any(src in n for n in scanner_nets))
 
+    def _by_port(rows: list[dict]) -> dict[tuple, set[str]]:
+        """{(protocol, destination port): sources}: all the planning below reads of a flow. A rule admits a protocol
+        and port or does not (flow_matches_rule), so it is asked once for each, not once for each flow."""
+        out: dict[tuple, set[str]] = {}
+        for f in rows:
+            out.setdefault((f.get("protocol"), f.get("dstport")), set()).add(f["src"])
+        return out
+
+    def _admitted(seen: dict[tuple, set[str]], key: tuple) -> list[tuple]:
+        return [(at, srcs) for at, srcs in seen.items() if flow_matches_rule({"protocol": at[0], "dstport": at[1]}, *key)]
+
+    every = _by_port(everywhere)  # these count for every group, so they are gathered once
     plan_groups = []
     for sg in sgs:
         eligible = _eligible_rules(sg, prefix_threshold)
@@ -2171,29 +2234,32 @@ def build_plan(
         # One unit per eligible rule: the observed private sources inside it
         # that reached this group (or cannot be tied to any interface) on a
         # protocol and port the rule admits.
-        tied = by_group.get(sg["GroupId"], [])
-        evidence = tied + everywhere
+        tied = _by_port(by_group.get(sg["GroupId"], []))
         units = []
-        counted = []  # flows to this group's own interfaces that are evidence for one of its eligible rules
+        reached = client = False  # did a flow to the group's own interfaces count for an eligible rule, and was one a client's
         ports_wanted: dict[tuple, list[tuple]] = {}  # (key, IPv4 rule) -> the narrower keys its replacements get
         for key, rules in revokes_per_proto_port.items():
-            matching = [f for f in evidence if flow_matches_rule(f, *key)]
+            own = _admitted(tied, key)
+            matching = own + _admitted(every, key)
             for r in rules:
                 net = ipaddress.ip_network(r["cidr"], strict=False)
                 pick = _v6 if net.version == 6 else _private
-                inside = sorted({a for a in (pick(f["src"]) for f in matching)
+                inside = sorted({a for _at, srcs in matching for a in map(pick, srcs)
                                  if a is not None and a in net})
                 units.append((key, net, [str(a) for a in inside]))
                 if net.version == 4 and narrow_ports:  # the ports seen through it; an approved scanner's are no client's
-                    seen = [(f.get("protocol"), f.get("dstport")) for f in matching
-                            if _private(f["src"]) is not None and _private(f["src"]) in net
-                            and not any(_private(f["src"]) in n for n in scanner_nets)]
+                    seen = [at for at, srcs in matching
+                            if any(a is not None and a in net and not any(a in n for n in scanner_nets)
+                                   for a in map(_private, srcs))]
                     narrowed = _narrow_ports(*key, seen) if seen else None
                     if narrowed:
                         ports_wanted[(key, net)] = [({"6": "tcp", "17": "udp", "1": "icmp"}[p], a, b) for p, a, b in narrowed]
-                counted += [f for f in tied if pick(f["src"]) is not None and pick(f["src"]) in net
-                            and flow_matches_rule(f, *key)]
-        if counted and all(_reply_or_scanner(f) for f in counted):
+                for s, port in () if client else ((s, at[1]) for at, srcs in own for s in srcs):
+                    if (a := pick(s)) is not None and a in net:  # kept as two answers: a busy group has millions of these
+                        reached, client = True, not _reply_or_scanner({"src": s, "dstport": port})
+                        if client:
+                            break
+        if reached and not client:
             skipped.append({"group_id": sg["GroupId"], "group_name": sg.get("GroupName"), "reason": REPLIES_ONLY_REASON})
             LOG.warning("%s: not planned: %s", sg["GroupId"], REPLIES_ONLY_REASON)
             continue
@@ -2423,8 +2489,9 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     Four kinds of group are never planned (see ``skipped_groups``): groups the
     analysed flow logs do not cover, groups on NLBs behind PrivateLink
     endpoint services, whose consumers no flow log here can show, groups
-    on no network interface or only on ones attached to nothing that saw no
-    traffic, and groups reached only by replies and approved scanners (see
+    on no network interface, only on ones attached to nothing that saw no
+    traffic, or on none that wrote a flow-log record (``interfaces_logged``),
+    and groups reached only by replies and approved scanners (see
     build_plan).
 
     When approved.json does not record that coverage, planning would revoke
@@ -2451,6 +2518,7 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     skip = groups_outside_flow_log_coverage(sgs, interfaces, resources)
     skip.update(privatelink_provider_groups(interfaces, *_list_privatelink_services(region)))
     kw.setdefault("own_v6", _list_vpc_ipv6(region))
+    kw.setdefault("logged", approved.get("interfaces_logged"))
 
     flows = approved.get("flows")
     if flows is None:

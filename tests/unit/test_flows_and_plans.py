@@ -7,6 +7,7 @@ import gzip
 import ipaddress
 import random
 import re
+import tracemalloc
 
 import pytest
 from botocore.exceptions import ClientError
@@ -385,6 +386,12 @@ class TestPerGroupPlan:
         flows = [_flow("10.4.9.50", "10.4.2.10", 9100), _flow("10.4.9.51", "10.4.2.10", 443)]
         plan = build_plan(sgs, ["10.4.9.50", "10.4.9.51"], flows=flows, interfaces=enis)
         assert _granted(plan, "sg-api") == {(9100, "10.4.9.50/32"), (443, "10.4.9.51/32")}
+
+    def test_protocol_must_match_the_rule(self):
+        flows = [_flow("10.1.0.5", "10.4.2.10", 443), {**_flow("10.2.0.9", "10.4.2.10", 443), "protocol": "17"}]
+        plan = build_plan([_group("sg-api", _rule(443, "10.0.0.0/8"))], ["10.1.0.5", "10.2.0.9"], flows=flows,
+                          interfaces=[_eni("10.4.2.10", "sg-api")])
+        assert _granted(plan, "sg-api") == {(443, "10.1.0.5/32")}
 
     def test_a_rule_reached_on_no_matching_port_is_removed_without_evidence(self):
         sgs = [_group("sg-api", _rule(443, "10.0.0.0/8"), _rule(22, "10.0.0.0/8"))]
@@ -1122,6 +1129,21 @@ def _sources_in_s3(s3) -> list[str]:
     return sorted(ips)
 
 
+def test_a_rule_is_asked_once_for_a_port_however_many_flows_reached_it(monkeypatch):
+    asked = []
+    match = sg_tightener.flow_matches_rule
+    monkeypatch.setattr(sg_tightener, "flow_matches_rule", lambda f, *key: asked.append(f) or match(f, *key))
+    eni = {"NetworkInterfaceId": "eni-1", "PrivateIpAddress": "10.9.0.1", "VpcId": "vpc-1", "InterfaceType": "interface",
+           "Status": "in-use", "Groups": [{"GroupId": "sg-1"}]}
+    flows = [{"src": f"10.1.{i // 200}.{i % 200 + 1}", "dst": "10.9.0.1", "dstport": 443, "protocol": "6", "interface": "eni-1"}
+             for i in range(1000)]
+    plan = build_plan([{"GroupId": "sg-1", "GroupName": "a", "VpcId": "vpc-1", "IpPermissions": [
+        {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}]}],
+        [f["src"] for f in flows], flows=flows, interfaces=[eni])
+    assert plan["groups"][0]["authorise"]
+    assert len(asked) == 1, f"asked {len(asked)} times"
+
+
 def _analyse_s3(monkeypatch, tmp_path, flow_log: dict, objects: dict, **cfg) -> dict:
     """approved.json as ``analyse`` writes it for a bucket holding ``objects`` (key: body, or an exception to
     raise), with ``flow_log`` the one flow log delivering there and two groups, sg-1 in vpc-1 and sg-2 in vpc-2."""
@@ -1162,6 +1184,15 @@ def test_text_in_a_bucket_whose_only_flow_log_writes_parquet_tightens_no_group(m
     assert plan["groups"] == [] and sorted(g["group_id"] for g in plan["skipped_groups"]) == ["sg-1", "sg-2"]
 
 
+@pytest.mark.parametrize("fmt, lines", [
+    ({}, _FLOW_LINE + b"2 111122223333 eni-0quiet - - - - - - - 1790000000 1790000060 - NODATA\nversion account-id interface-id\n"),
+    ({"LogFormat": "${srcaddr} ${interface-id} ${action}"}, b"10.0.0.9 eni-0a ACCEPT\n- eni-0quiet -\nsrcaddr interface-id action\n"),
+], ids=["flows", "sources-only"])
+def test_an_analysis_of_a_bucket_records_every_interface_with_a_record_of_any_kind(monkeypatch, tmp_path, fmt, lines):
+    out = _analyse_s3(monkeypatch, tmp_path, fmt, {"p/x.log": lines})
+    assert out["interfaces_logged"] == ["eni-0a", "eni-0quiet"] and ("flows" in out) is not bool(fmt)
+
+
 def _read_s3(s3, allow: int) -> tuple[list[str], list[str]]:
     """The sources read from the bucket with ``allow`` objects allowed unread, and the keys left unread."""
     hour, ips, unread = dt.timedelta(hours=1), set(), []
@@ -1196,6 +1227,37 @@ def test_more_unreadable_objects_than_allowed_still_fail_the_read(allow, told):
     with pytest.raises(RuntimeError, match=rf"^2 of 3 .* s3://b/a\.log\.gz \(AccessDenied\): refusing.*{told}"):
         list(sg_tightener.iter_s3_flow_log_lines(s3, "b", "", _S3_TIME - hour, _S3_TIME + hour, allow, unread))
     assert unread == [], "a read that failed left nothing to record"
+
+
+def test_a_bucket_is_read_holding_each_flow_once(monkeypatch):
+    alive = most = 0
+
+    class Row(dict):  # counts the rows alive at one time
+        def __init__(self, entry):
+            nonlocal alive, most
+            super().__init__(entry)
+            alive += 1
+            most = max(most, alive)
+
+        def __del__(self):
+            nonlocal alive
+            alive -= 1
+
+    entry = sg_tightener._flow_entry
+    monkeypatch.setattr(sg_tightener, "_flow_entry", lambda *a: Row(entry(*a)))
+    line = _FLOW_LINE.replace(b"\n", b" ingress\n")
+    others = [line.replace(*x) for x in (
+        (b"198.51.100.7", b"198.51.100.8"), (b"eni-0a", b"eni-0b"), (b"10.0.0.5", b"10.0.0.6"), (b" 443 6 ", b" 444 6 "), (b" 443 6 ", b" 443 17 "))]
+    sent = _FLOW_LINE.replace(b"198.51.100.7 10.0.0.5", b"10.0.0.5 198.51.100.9").replace(b"\n", b" egress\n")  # no client
+    monkeypatch.setattr(sg_tightener, "_client", lambda *a: _OneBucket({"a.log": line * 500, "b.log": b"".join(others) * 100 + sent}))
+    monkeypatch.setattr(AnalyseConfig, "window", lambda self: (_S3_TIME, _S3_TIME))
+    cfg = AnalyseConfig(region="eu-west-1", days=1, log_group=None, s3_bucket="b", s3_prefix="", out_path="x")
+    flows = sg_tightener._analyse_flows_from_s3(cfg, [*DEFAULT_LOG_FORMAT_FIELDS, "flow-direction"])
+    assert [tuple(f.values()) for f in flows] == [  # one for each that differs in one thing
+        ("198.51.100.7", "10.0.0.5", 443, "17", "eni-0a"), ("198.51.100.7", "10.0.0.5", 443, "6", "eni-0a"),
+        ("198.51.100.7", "10.0.0.5", 443, "6", "eni-0b"), ("198.51.100.7", "10.0.0.5", 444, "6", "eni-0a"),
+        ("198.51.100.7", "10.0.0.6", 443, "6", "eni-0a"), ("198.51.100.8", "10.0.0.5", 443, "6", "eni-0a")]
+    assert most <= 10, f"{most} rows were held for six flows"
 
 
 def test_allow_unreadable_never_lets_a_parquet_object_pass():
@@ -1512,6 +1574,104 @@ class TestGroupsOnInterfacesAttachedToNothing:
         assert [g["reason"] for g in self._plan()["skipped_groups"]] == [sg_tightener.NO_INTERFACE_REASON]
 
 
+class TestGroupsOnInterfacesThatLoggedNothing:
+    """The interface of a stopped instance is in-use, but writes no record at all, not even the NODATA of a quiet
+    one: a group with only such interfaces is held back, as nothing could reach it."""
+
+    SGS = [_group("sg-on", _rule(443, "10.0.0.0/8")), _group("sg-off", _rule(443, "10.0.0.0/8"))]
+    ON, OFF, OFF2 = ({**_eni(ip, gid), "NetworkInterfaceId": eni, "Status": "in-use"} for ip, gid, eni in (
+        ("10.9.9.9", "sg-on", "eni-0a"), ("10.0.0.12", "sg-off", "eni-0b"), ("10.0.0.13", "sg-off", "eni-0c")))  # fmt: skip
+    FLOWS = [_flow("10.1.2.3", "10.9.9.9", 443)]
+
+    def _plan(self, logged, *enis, flows=()):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=[*self.FLOWS, *flows], logged=logged,
+                          interfaces=[self.ON, *(enis or (self.OFF, self.OFF2))])  # fmt: skip
+        return [g["group_id"] for g in plan["groups"]], {g["group_id"]: g["reason"] for g in plan["skipped_groups"]}
+
+    def test_it_is_skipped_with_its_own_reason(self):
+        assert self._plan(["eni-0a"]) == (["sg-on"], {"sg-off": sg_tightener.SILENT_REASON})
+        assert "no flow-log record at all" in sg_tightener.SILENT_REASON
+
+    def test_one_interface_with_a_record_is_enough_to_plan_it_traffic_or_not(self):
+        assert self._plan(["eni-0a", "eni-0c"]) == (["sg-on", "sg-off"], {})
+
+    def test_an_approved_json_that_does_not_say_plans_it_as_before(self):
+        assert self._plan(None) == (["sg-on", "sg-off"], {})
+
+    def test_one_flow_added_to_approved_json_does_not_plan_it(self):
+        """sg_diagnose adds the source it found: planned on that alone, the group would lose its other rules."""
+        assert self._plan(["eni-0a"], flows=[_flow("10.1.2.3", "10.0.0.12", 443)]) == (
+            ["sg-on"], {"sg-off": sg_tightener.SILENT_REASON})  # fmt: skip
+
+    def test_a_group_detached_since_its_traffic_was_logged_is_still_planned_on_it(self):
+        off = {**self.OFF, "Status": "available"}
+        assert self._plan(["eni-0a"], off, flows=[_flow("10.1.2.3", "10.0.0.12", 443)]) == (["sg-on", "sg-off"], {})
+
+    def test_a_record_of_an_interface_detached_since_does_not_speak_for_a_stopped_instance(self):
+        assert self._plan(["eni-0a", "eni-0b"], {**self.OFF, "Status": "available"}, self.OFF2) == (
+            ["sg-on"], {"sg-off": sg_tightener.SILENT_REASON})  # fmt: skip
+
+    def test_an_interface_attached_to_nothing_keeps_its_own_reason(self):
+        assert self._plan(["eni-0a"], {**self.OFF, "Status": "available"})[1] == {"sg-off": sg_tightener.UNATTACHED_REASON}
+
+    @pytest.mark.parametrize("flows", [None, FLOWS], ids=["approved-v1", "approved-v2"])
+    @pytest.mark.parametrize("logged, skipped", [({"interfaces_logged": ["eni-0a"]}, ["sg-off"]), ({}, [])], ids=["said", "not-said"])
+    def test_plan_reads_it_from_either_approved_format(self, monkeypatch, flows, logged, skipped):
+        monkeypatch.setattr(sg_tightener, "_list_security_groups", lambda region: self.SGS)
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda region: [self.ON, self.OFF])
+        monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda region: ([], []))
+        monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda region: [])
+        approved = {"ips": ["10.1.2.3"], "flow_log_check": {"resources": ["vpc-1"]}, **logged,
+                    **({} if flows is None else {"flows": flows})}  # fmt: skip
+        plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+        assert [g["group_id"] for g in plan["skipped_groups"]] == skipped
+
+
+class TestAnalyseRecordsWhichInterfacesLoggedAnything:
+    @staticmethod
+    def _analyse(monkeypatch, tmp_path, logs, fields=RECOMMENDED_FIELDS):
+        monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: logs)
+        monkeypatch.setattr(sg_tightener, "preflight_flow_logs", lambda cfg: sg_tightener.FlowLogCheck(
+            fields=fields, warnings=[], errors=[], verified=True, resources=["vpc-1"]))  # fmt: skip
+        return sg_tightener.run_analyse(AnalyseConfig(region="eu-west-1", days=2, log_group="flow", s3_bucket=None,
+                                                      s3_prefix=None, out_path=str(tmp_path / "approved.json")))  # fmt: skip
+
+    @staticmethod
+    def _records(**days_ago):
+        now = int(dt.datetime.now(UTC).timestamp())
+        return [{"src": "10.1.0.1", "dst": "10.0.0.10", "srcport": 40000, "dstport": 5432, "protocol": "6", "packets": 1,
+                 "bytes": 60, "start": now - int(d * 86400), "end": now, "action": "ACCEPT", "interface": f"eni-{eni}"}
+                for eni, d in days_ago.items()]  # fmt: skip
+
+    def test_a_quiet_one_counts_and_one_that_stopped_before_the_window_does_not(self, monkeypatch, tmp_path):
+        logs = FakeLogs(self._records(busy=0.1, stopped_inside=1.9, stopped_before=2.1, long_gone=3), RECOMMENDED_FIELDS,
+                        quiet=["eni-quiet"])  # fmt: skip
+        out = self._analyse(monkeypatch, tmp_path, logs)
+        assert out["interfaces_logged"] == ["eni-busy", "eni-quiet", "eni-stopped_inside"]
+        assert out["flow_log_check"]["warnings"] == [] and len(logs.queries) == 1, "no second scan of the log is billed"
+        assert logs.stream_pages == 3, "a group keeps the stream of every interface it ever had: only the fresh are listed"
+
+    def test_an_interface_with_a_flow_counts_though_its_stream_lags(self, monkeypatch, tmp_path):
+        logs = FakeLogs(self._records(busy=0.1), RECOMMENDED_FIELDS)
+        logs.paginate = lambda **_: [{"logStreams": [{"logStreamName": "eni-0other-all", "lastEventTimestamp": 9 * 10**12}]}]
+        assert self._analyse(monkeypatch, tmp_path, logs)["interfaces_logged"] == ["eni-0other", "eni-busy"]
+
+    def test_streams_that_cannot_be_listed_are_said_and_nothing_is_recorded(self, monkeypatch, tmp_path, caplog):
+        logs = FakeLogs(self._records(busy=0.1), RECOMMENDED_FIELDS)
+        logs.paginate = lambda **_: (_ for _ in ()).throw(ConnectionError("AccessDenied"))
+        out = self._analyse(monkeypatch, tmp_path, logs)
+        (warning,) = out["flow_log_check"]["warnings"]
+        assert "logs:DescribeLogStreams" in warning and "AccessDenied" in warning and warning in caplog.text
+        assert "interfaces_logged" not in out, "an empty list would hold back every group"
+
+    def test_streams_not_named_after_interfaces_record_nothing(self, monkeypatch, tmp_path):
+        """A group that central logging copies records into can name its streams after the account."""
+        logs = FakeLogs(self._records(busy=0.1), RECOMMENDED_FIELDS)
+        logs.paginate = lambda **_: [{"logStreams": [{"logStreamName": "111122223333_flow", "lastEventTimestamp": 9 * 10**12}]}]
+        out = self._analyse(monkeypatch, tmp_path, logs)
+        assert "interfaces_logged" not in out and "no log stream" in out["flow_log_check"]["warnings"][0]
+
+
 class TestMinPrefix:
     """An optional floor on how narrow an IPv4 replacement may be: never past the rule it replaces."""
 
@@ -1747,6 +1907,40 @@ class TestRepliesAndScanners:
         plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), flows, scanners=["10.9.9.0/24"])
         assert plan["skipped_groups"] == []
         assert (5432, "10.5.0.7/32") in _granted(plan, "sg-db")
+
+    def test_a_client_of_an_interface_that_is_gone_does_not_stop_the_group_being_held_back(self):
+        """It may have been any group's client, so it says nothing about who reaches this one."""
+        plan = self._plan(_rule(0, "10.0.0.0/8", to_port=65535), [*self.REPLIES, _flow("10.5.0.7", "10.2.0.99", 5432)])
+        assert plan["groups"] == [] and [s["group_id"] for s in plan["skipped_groups"]] == ["sg-db"]
+
+    @pytest.mark.parametrize("port", [5432, 50000])
+    def test_looking_for_a_client_keeps_no_row_for_each_flow(self, port):
+        """A row for each source, port and rule took more memory than all the rest of the plan. Three rules
+        admit these 20,000 flows: 13 MB with those rows, about 1 MB without, whether the first is a client's or none is."""
+        flows = [_flow(f"10.1.{i // 250}.{i % 250}", "10.2.0.10", port + p) for i in range(1000) for p in range(20)]
+        ips = sorted({f["src"] for f in flows})
+        sg = _group("sg-db", *(_rule(0, "10.0.0.0/8", to_port=to) for to in (65533, 65534, 65535)))
+        tracemalloc.start()
+        try:
+            plan = build_plan([sg], ips, flows=flows, interfaces=[_eni("10.2.0.10", "sg-db")])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert len(plan["groups"]) == (port == 5432)
+        assert peak < 6e6, f"{peak / 1e6:.0f} MB for 20,000 flows: a row is kept for each"
+
+    def test_an_ipv6_client_is_a_client(self):
+        perm = {**_rule(0, "10.0.0.0/8", to_port=65535), "Ipv6Ranges": [{"CidrIpv6": "fd00::/8"}]}
+        plan = self._plan(perm, [*self.REPLIES, _flow("fd00::7", "10.2.0.10", 5432)])
+        assert plan["skipped_groups"] == [] and [g["group_id"] for g in plan["groups"]] == ["sg-db"]
+
+    def test_a_client_of_one_rule_is_enough_when_the_next_rule_saw_only_replies(self):
+        """Which rule comes first must not matter: the group has a client, so it is planned."""
+        rules = [_rule(5432, "10.0.0.0/8"), _rule(32768, "10.0.0.0/8", to_port=65535)]
+        flows = [*self.REPLIES, _flow("10.5.0.7", "10.2.0.10", 5432)]
+        for perms in (rules, rules[::-1]):
+            plan = build_plan([_group("sg-db", *perms)], sorted({f["src"] for f in flows}), flows=flows, interfaces=self.ENIS)
+            assert plan["skipped_groups"] == [] and [g["group_id"] for g in plan["groups"]] == ["sg-db"]
 
     def test_replies_no_rule_admits_leave_a_group_without_evidence_as_before(self):
         """Replies reach every host that opens connections. Only flows that count for an eligible rule decide:
