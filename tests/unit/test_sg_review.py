@@ -1690,7 +1690,8 @@ def test_a_failed_hour_on_the_windows_edge_holds_back_the_window():
     are in it, and one of those failed."""
     import sg_remediate
 
-    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    noon = 1798372800  # 2026-12-27. Late in a day the hour that failed is the first of the window, or before it, and holds nothing back
+    doc = demo_sg.build_doc(ACCT, noon, 90)
     end = max(c["e"] for c in doc["chunks"])
     old = next(c for c in doc["chunks"] if c["s"] < end - 30 * 86400 < c["e"])
     old["st"], bad = "cut", old["e"] - 7200

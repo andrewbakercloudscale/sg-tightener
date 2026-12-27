@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
+import io
 import ipaddress
 import json
 import random
@@ -24,14 +25,17 @@ from sg_tightener import (
     resolve_apply_region,
     run_insights_query,
 )
+from tests.fixtures import flowgen
 from tests.fixtures.flowgen import (
     RECOMMENDED_FIELDS,
     FakeLogs,
     Talker,
     Topology,
     build_sample,
+    format_line,
     format_lines,
     generate_records,
+    lost,
     sample_topology,
     sample_window,
 )
@@ -1703,6 +1707,217 @@ class TestAnalyseRecordsWhichInterfacesLoggedAnything:
         logs.paginate = lambda **_: [{"logStreams": [{"logStreamName": "111122223333_flow", "lastEventTimestamp": 9 * 10**12}]}]
         out = self._analyse(monkeypatch, tmp_path, logs)
         assert "interfaces_logged" not in out and "no log stream" in out["flow_log_check"]["warnings"][0]
+
+
+class TestRecordsThatAwsLost:
+    """AWS writes a SKIPDATA line for an interval in which it lost records of an interface. A rule used only then looks
+    unused, so analyse records that share of the window, and plan holds a group back from 1% of it."""
+
+    NOW = int(dt.datetime.now(UTC).timestamp())
+    HOUR = 3600
+
+    def _analyse(self, monkeypatch, tmp_path, lines, source="log-group", fields=RECOMMENDED_FIELDS, **group):
+        """Two days, read from a log group or a bucket. Returns approved.json and the queries that were billed."""
+        flow = {"src": "10.1.0.1", "dst": "10.0.0.10", "srcport": 40000, "dstport": 5432, "protocol": "6", "packets": 1,
+                "bytes": 60, "start": self.NOW - 100, "end": self.NOW - 40, "action": "ACCEPT", "interface": "eni-0db"}  # fmt: skip
+        logs = FakeLogs([flow, *lines], fields, **group)
+        text = gzip.compress("\n".join(format_lines([flow, *lines], fields)).encode())
+        objects = {"list_objects_v2": [{"Contents": [{"Key": "x.gz", "LastModified": dt.datetime.now(UTC)}]}]}
+        bucket = type("S3", (), {"get_paginator": lambda self, op: type("P", (), {"paginate": lambda self, **kw: objects[op]})(),
+                                 "get_object": lambda self, **kw: {"Body": io.BytesIO(text)}})()  # fmt: skip
+        monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: bucket if service == "s3" else logs)
+        monkeypatch.setattr(sg_tightener, "preflight_flow_logs", lambda cfg: sg_tightener.FlowLogCheck(
+            fields=list(fields), warnings=[], errors=[], verified=True, resources=["vpc-1"]))  # fmt: skip
+        where = {"log_group": "flow", "s3_bucket": None} if source == "log-group" else {"log_group": None, "s3_bucket": "b"}
+        out = sg_tightener.run_analyse(AnalyseConfig(region="eu-west-1", days=2, s3_prefix=None,
+                                                     out_path=str(tmp_path / "approved.json"), **where))  # fmt: skip
+        return out, logs.queries
+
+    @pytest.mark.parametrize("fields", [DEFAULT_LOG_FORMAT_FIELDS, RECOMMENDED_FIELDS], ids=["default", "custom"])
+    @pytest.mark.parametrize("source", ["log-group", "bucket"])
+    def test_analyse_records_the_share_of_the_window_lost(self, monkeypatch, tmp_path, caplog, source, fields):
+        """Nine lines for twelve hours of the 48: intervals that overlap count once, and so does a repeat."""
+        ago = lambda h: self.NOW - int(h * self.HOUR)
+        spans = [(40, 34), (39, 35), (38, 33), (33, 32), (32, 31), (32, 31), (30, 28), (29, 28), (20, 19)]
+        out, queries = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", ago(a), ago(b)) for a, b in spans]
+                                     + [lost("eni-0web", ago(3), ago(2.9))], source, fields)
+        assert out["records_lost"] == {"eni-0db": pytest.approx(12 / 48, abs=1e-5), "eni-0web": pytest.approx(0.1 / 48, abs=1e-5)}
+        assert [(f["src"], f["dstport"]) for f in out["flows"]] == [("10.1.0.1", 5432)], "a lost interval is no flow"
+        (warning,) = out["flow_log_check"]["warnings"]
+        assert "2 interface(s)" in warning and "eni-0db: in 25%" in warning and warning in caplog.text
+        assert len(queries) == (source == "log-group"), "no second scan of the log is billed"
+
+    @pytest.mark.parametrize("source", ["log-group", "bucket"])
+    def test_a_log_without_a_lost_interval_says_nothing(self, monkeypatch, tmp_path, source):
+        out, _ = self._analyse(monkeypatch, tmp_path, [], source)
+        assert "records_lost" not in out and out["flow_log_check"]["warnings"] == []
+
+    @pytest.mark.parametrize("source", ["log-group", "bucket"])
+    def test_a_read_that_takes_an_hour_still_counts_what_was_lost_first(self, monkeypatch, tmp_path, source):
+        """The window ends now, whenever that is asked: what the read saw must not have left it by the time it is added up."""
+        asked, window = [], AnalyseConfig.window
+        monkeypatch.setattr(AnalyseConfig, "window", lambda cfg: window(cfg, dt.datetime.now(UTC) + dt.timedelta(minutes=len(asked))))
+        run, unzip = FakeLogs._run, gzip.decompress
+        monkeypatch.setattr(FakeLogs, "_run", lambda self, *a: (asked.extend(range(60)), run(self, *a))[1])
+        monkeypatch.setattr(gzip, "decompress", lambda body: (asked.extend(range(60)), unzip(body))[1])
+        first = int(dt.datetime.now(UTC).timestamp()) - 48 * self.HOUR + 60
+        lines = [lost("eni-0db", first + i * 600, first + (i + 1) * 600) for i in range(5)]
+        out, _ = self._analyse(monkeypatch, tmp_path, lines, source)
+        assert asked and out["records_lost"] == {"eni-0db": pytest.approx(50 / 60 / 48, abs=1e-5)}
+
+    @pytest.mark.parametrize("length", [0, -3600], ids=["none", "ends-before-it-starts"])
+    def test_an_interval_of_no_length_is_a_second(self, monkeypatch, tmp_path, length):
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", self.NOW - 60, self.NOW - 60 + length)], "bucket")
+        assert out["records_lost"] == {"eni-0db": round(1 / 172800, 6)}
+
+    def test_the_share_is_of_the_days_the_log_group_holds(self, monkeypatch, tmp_path):
+        """A group that keeps one day holds nothing of the first of two: six hours lost are a quarter of its log."""
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", self.NOW - 8 * self.HOUR, self.NOW - 2 * self.HOUR)], retention_days=1)
+        assert out["records_lost"] == {"eni-0db": pytest.approx(0.25, abs=1e-5)}
+
+    def test_a_log_group_younger_than_a_day_counts_the_hours_it_holds(self, monkeypatch, tmp_path):
+        """It holds 0 whole days, which approved.json says; the share is of the ten hours it does hold."""
+        now = dt.datetime.now(UTC).timestamp()
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", int(now) - 2 * self.HOUR, int(now) - self.HOUR)], created=now - 10 * self.HOUR)
+        assert out["records_lost"] == {"eni-0db": pytest.approx(0.1, abs=1e-4)} and out["days"] == 0
+
+    @pytest.mark.parametrize("held", [dt.timedelta(minutes=30), dt.timedelta(0)], ids=str)
+    def test_a_share_is_never_more_than_all(self, monkeypatch, tmp_path, held):
+        monkeypatch.setattr(sg_tightener, "_time_held", lambda cfg: (held, "it was created then"))
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", self.NOW - 2 * self.HOUR, self.NOW - self.HOUR)])
+        assert out["records_lost"] == {"eni-0db": 1.0}
+
+    def test_an_answer_at_the_row_limit_is_split_and_loses_no_interval(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sg_tightener, "INSIGHTS_ROW_LIMIT", 5)
+        lines = [lost("eni-0db", self.NOW - h * self.HOUR, self.NOW - h * self.HOUR + 1800) for h in range(1, 25)]
+        out, queries = self._analyse(monkeypatch, tmp_path, lines)
+        assert out["records_lost"] == {"eni-0db": pytest.approx(12 / 48, abs=1e-5)} and len(queries) > 1
+
+    @pytest.mark.parametrize("missing", ["interface-id", "log-status", "start", "end"])
+    @pytest.mark.parametrize("source", ["log-group", "bucket"])
+    def test_a_format_that_cannot_tell_says_so(self, monkeypatch, tmp_path, caplog, source, missing):
+        fields = [f for f in RECOMMENDED_FIELDS if f != missing]
+        monkeypatch.setattr(sg_tightener, "_interfaces_with_records", lambda cfg: (None, None))
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", self.NOW - 9999, self.NOW - 60)], source, fields)
+        (warning,) = out["flow_log_check"]["warnings"]
+        assert "SKIPDATA" in warning and "cannot be told" in warning and warning in caplog.text and "records_lost" not in out
+
+    def test_a_log_group_read_for_sources_only_says_that_it_cannot_tell(self, monkeypatch, tmp_path):
+        """Its format has no destination, so another query reads it, which does not ask for lost intervals."""
+        fields = [f for f in RECOMMENDED_FIELDS if f not in ("dstaddr", "pkt-dstaddr")]
+        line = lost("eni-0db", self.NOW - 9999, self.NOW - 60)
+        for source, told in (("log-group", False), ("bucket", True)):
+            out, _ = self._analyse(monkeypatch, tmp_path, [line], source, fields)
+            assert ("records_lost" in out) is told and "flows" not in out
+            assert ("cannot be told" in out["flow_log_check"]["warnings"][0]) is not told
+
+    @pytest.mark.parametrize("field", ["lost_from", "lost_to"])
+    @pytest.mark.parametrize("cell", [None, {}, {"value": ""}, {"value": "NaN"}, {"value": "Infinity"}, {"value": "-"}],
+                             ids=["no-cell", "no-value", "empty", "nan", "infinity", "dash"])  # fmt: skip
+    def test_an_answer_that_cannot_be_read_is_not_read_as_nothing_lost(self, monkeypatch, tmp_path, field, cell):
+        """Insights can leave out a value it could not work out. That must not look like a log that lost nothing, or stop
+        an analysis that worked before."""
+        run = FakeLogs._run
+        monkeypatch.setattr(FakeLogs, "_run", lambda self, *a: [
+            [c if c["field"] != field else {"field": field, **cell} for c in row if c["field"] != field or cell is not None]
+            for row in run(self, *a)])  # fmt: skip
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", self.NOW - 9999, self.NOW - 60)])
+        (warning,) = out["flow_log_check"]["warnings"]
+        assert f"{2 if field == 'lost_from' else 1} line(s)" in warning and "could not be read" in warning
+        assert "records_lost" not in out and [f["src"] for f in out["flows"]] == ["10.1.0.1"]
+
+    @pytest.mark.parametrize("source", ["log-group", "bucket"])
+    def test_what_can_be_read_counts_beside_what_cannot(self, monkeypatch, tmp_path, caplog, source):
+        run = FakeLogs._run
+        monkeypatch.setattr(FakeLogs, "_run", lambda self, *a: [
+            [c for c in row if c["field"] != "lost_to" or {"field": "f2", "value": "eni-0web"} not in row] for row in run(self, *a)])  # fmt: skip
+        out, _ = self._analyse(monkeypatch, tmp_path, [
+            lost("eni-0db", self.NOW - 8 * self.HOUR, self.NOW - 2 * self.HOUR),
+            lost("eni-0web", self.NOW - 700, self.NOW - 100 if source == "log-group" else "-")], source)  # fmt: skip
+        told, untold = out["flow_log_check"]["warnings"]
+        assert out["records_lost"] == {"eni-0db": pytest.approx(6 / 48, abs=1e-5)} and "12.5%" in told
+        assert "1 line(s)" in untold and "could not be read" in untold and untold in caplog.text
+
+    @pytest.mark.parametrize("source", ["log-group", "bucket"])
+    def test_a_flow_in_a_line_that_says_skipdata_is_kept(self, monkeypatch, tmp_path, source):
+        """AWS shows dashes there. If it ever names a client, that client is one."""
+        line = format_line({**generate_records(sample_topology(), T0, T0 + dt.timedelta(hours=1))[0], "src": "10.1.0.9", "start": self.NOW - 700,
+                            "end": self.NOW - 100, "interface": "eni-0db", "action": "ACCEPT"}, RECOMMENDED_FIELDS)  # fmt: skip
+        monkeypatch.setattr(flowgen, "format_line", lambda rec, fields, real=format_line: (
+            line.replace(" OK ", " SKIPDATA ") if rec.get("log-status") else real(rec, fields)))  # fmt: skip
+        out, _ = self._analyse(monkeypatch, tmp_path, [lost("eni-0db", self.NOW - 700, self.NOW - 100)], source)
+        assert "10.1.0.9" in [f["src"] for f in out["flows"]] and out["records_lost"] == {"eni-0db": pytest.approx(600 / 172800, abs=1e-5)}
+
+    def test_sg_diagnose_does_not_ask_for_it(self, monkeypatch):
+        """It reads refused flows through the same reader, and has no use for what was lost."""
+        logs = FakeLogs([], DEFAULT_LOG_FORMAT_FIELDS)
+        monkeypatch.setattr(sg_tightener, "_client", lambda service, region=None: logs)
+        cfg = AnalyseConfig(region="x", days=1, log_group="flow", s3_bucket=None, s3_prefix=None, out_path="", accepted_only=False)
+        assert sg_tightener._analyse_flows_from_cloudwatch(cfg, DEFAULT_LOG_FORMAT_FIELDS) == []
+        assert "SKIPDATA" not in logs.queries[0][0] and "REJECT" in logs.queries[0][0]
+
+    def test_a_damaged_line_does_not_stop_the_analysis_and_every_file_counts(self):
+        cfg = AnalyseConfig(region="eu-west-1", days=2, log_group=None, s3_bucket="b", s3_prefix=None, out_path="")
+        line = "2 123456789012 eni-0db - - - - - - - {} - SKIPDATA".format
+        bad = [line("- -"), line("x y"), line("- 1790000060"), line("1790000000 -"), "eni-0db SKIPDATA",
+               "2 123456789012 eni-0db - - - - - - - 1790000000 1790000060 SKIPDATA -"]  # the last in another format
+        sg_tightener._note_interfaces(cfg, bad, DEFAULT_LOG_FORMAT_FIELDS)
+        assert cfg.records_lost == {} and cfg.lost_unread == 4, "told, and what it lost cannot be read; the others say nothing"
+        for times in ("1790000000 1790000060", "1790000600 1790000660"):
+            sg_tightener._note_interfaces(cfg, [line(times)], DEFAULT_LOG_FORMAT_FIELDS)
+        assert cfg.records_lost == {"eni-0db": [(1790000000, 1790000060), (1790000600, 1790000660)]}
+
+    def test_the_query_names_the_fields_as_aws_does(self):
+        """Written out, as the stand-in for Logs Insights would take any name both sides agree on."""
+        q, _ = build_flow_stats_query(DEFAULT_LOG_FORMAT_FIELDS, by=("src", "interface"), action="ACCEPT", lost=True)
+        assert q == ('fields @timestamp | filter action = "ACCEPT" or logStatus = "SKIPDATA"'
+                     ' | fields (strlen(logStatus) - 2) / 6 * startTime as lost_from'
+                     " | stats count(*) as records, sum(packets) as packets_sum, sum(bytes) as bytes_sum, max(endTime) as lost_to"
+                     " by srcAddr, interfaceId, lost_from | limit 10000")  # fmt: skip
+
+    SGS = [_group("sg-db", _rule(5432, "10.0.0.0/8"), _rule(9999, "10.0.0.0/8")), _group("sg-web", _rule(443, "10.0.0.0/8"))]
+    ENIS = [{**_eni(ip, gid), "NetworkInterfaceId": eni, "Status": "in-use"} for ip, gid, eni in (
+        ("10.0.0.10", "sg-db", "eni-0db"), ("10.0.0.11", "sg-db", "eni-0db2"), ("10.0.0.12", "sg-web", "eni-0web"))]  # fmt: skip
+    FLOWS = [_flow("10.1.2.3", "10.0.0.10", 5432), _flow("10.1.2.3", "10.0.0.12", 443)]
+
+    def _plan(self, lost, enis=None):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=enis or self.ENIS, lost=lost)
+        return {g["group_id"]: g.get("records_lost") for g in plan["groups"]}, {g["group_id"]: g["reason"] for g in plan["skipped_groups"]}
+
+    @pytest.mark.parametrize("lost", [{"eni-0db": 0.01}, {"eni-0db2": 0.5}, {"eni-0db": 0.2, "eni-0db2": 0.001},
+                                      {"eni-0db": 0.001, "eni-0db2": 0.2}])  # fmt: skip
+    def test_one_interface_that_lost_one_percent_holds_its_group_back(self, lost):
+        assert self._plan(lost) == ({"sg-web": None}, {"sg-db": sg_tightener.LOST_REASON})
+        assert "SKIPDATA" in sg_tightener.LOST_REASON and "1%" in sg_tightener.LOST_REASON
+
+    def test_a_group_that_lost_less_is_planned_and_shows_it(self, caplog):
+        assert self._plan({"eni-0db": 0.0099, "eni-0db2": 0.002}) == ({"sg-db": 0.0099, "sg-web": None}, {})
+        assert "sg-db" in caplog.text and "0.99%" in caplog.text
+
+    @pytest.mark.parametrize("lost", [None, {}, {"eni-0gone": 0.9}], ids=["not-said", "none", "another-interface"])
+    def test_nothing_lost_plans_as_before(self, lost, caplog):
+        assert self._plan(lost) == ({"sg-db": None, "sg-web": None}, {}) and "SKIPDATA" not in caplog.text
+
+    def test_a_group_held_back_for_another_reason_keeps_that_reason(self):
+        plan = build_plan(self.SGS, ["10.1.2.3"], flows=self.FLOWS, interfaces=self.ENIS, lost={"eni-0db": 0.5}, logged=["eni-0web"])
+        assert {g["group_id"]: g["reason"] for g in plan["skipped_groups"]} == {"sg-db": sg_tightener.SILENT_REASON}
+
+    def test_an_interface_detached_since_counts_too(self):
+        """Its group is planned on the traffic it logged before, so what was lost before matters as well."""
+        off = [{**self.ENIS[0], "Status": "available"}, *self.ENIS[1:]]
+        assert self._plan({"eni-0db": 0.3}, off)[1] == {"sg-db": sg_tightener.LOST_REASON}
+
+    @pytest.mark.parametrize("flows", [None, FLOWS], ids=["approved-v1", "approved-v2"])
+    @pytest.mark.parametrize("said, skipped", [({"records_lost": {"eni-0db": 0.3}}, ["sg-db"]), ({}, [])], ids=["said", "not-said"])
+    def test_plan_reads_it_from_either_approved_format(self, monkeypatch, flows, said, skipped):
+        monkeypatch.setattr(sg_tightener, "_list_security_groups", lambda region: self.SGS)
+        monkeypatch.setattr(sg_tightener, "_list_network_interfaces", lambda region: self.ENIS)
+        monkeypatch.setattr(sg_tightener, "_list_privatelink_services", lambda region: ([], []))
+        monkeypatch.setattr(sg_tightener, "_list_vpc_ipv6", lambda region: [])
+        approved = {"ips": ["10.1.2.3"], "flow_log_check": {"resources": ["vpc-1"]}, **said,
+                    **({} if flows is None else {"flows": flows})}  # fmt: skip
+        plan = sg_tightener.plan_from_approved(approved, "eu-west-1")
+        assert [g["group_id"] for g in plan["skipped_groups"]] == skipped
 
 
 class TestMinPrefix:

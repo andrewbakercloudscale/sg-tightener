@@ -908,6 +908,9 @@ class AnalyseConfig:
     allow_unreadable: int = 0  # S3 objects the read may go on without; their keys land in unread_objects
     unread_objects: list[str] = dataclasses.field(default_factory=list)
     interfaces_logged: set[str] = dataclasses.field(default_factory=set)  # filled as an S3 analysis reads its lines
+    # interface -> the (start, end) of each interval AWS lost records in: set as the flows are read, None if untold
+    records_lost: dict[str, list[tuple[int, int]]] | None = None
+    lost_unread: int = 0  # the lines that may be such an interval, and whose times could not be read
 
     def window(self, now: dt.datetime | None = None) -> tuple[dt.datetime, dt.datetime]:
         end = now or dt.datetime.now(dt.timezone.utc)
@@ -952,7 +955,7 @@ _DISCOVERED_FIELD = {
     "version": "version", "account-id": "accountId", "interface-id": "interfaceId",
     "srcaddr": "srcAddr", "dstaddr": "dstAddr", "srcport": "srcPort",
     "dstport": "dstPort", "protocol": "protocol", "packets": "packets",
-    "bytes": "bytes", "start": "start", "end": "end", "action": "action",
+    "bytes": "bytes", "start": "startTime", "end": "endTime", "action": "action",
     "log-status": "logStatus",
 }
 
@@ -967,7 +970,14 @@ _LOGICAL_FIELDS = {
     "packets": ("packets",),
     "bytes": ("bytes",),
     "interface": ("interface-id",),
+    "start": ("start",),
+    "end": ("end",),
+    "status": ("log-status",),
 }
+
+# What a format needs to tell which interface lost records, and when: AWS then writes a line with log-status
+# SKIPDATA for the interval, and "-" for all but these.
+_LOST_FIELDS = ("interface-id", "log-status", "start", "end")
 
 
 def build_flow_stats_query(
@@ -977,6 +987,7 @@ def build_flow_stats_query(
     action: str | None = None,
     ingress_only: bool = True,
     bin_seconds: int | None = None,
+    lost: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """Logs Insights ``stats`` query over flow-log records, grouped by
     logical keys (``src``, ``dst``, ``dstport``, ``protocol``, ``action`` ...).
@@ -986,6 +997,12 @@ def build_flow_stats_query(
     name the result rows carry. Like build_cloudwatch_query, the query reads
     discovered field names for the default format and splits @message
     positionally for any custom one, and prefers pkt-srcaddr/pkt-dstaddr.
+
+    With ``lost`` (the format must have _LOST_FIELDS) the answer also has a row
+    for each interval AWS lost records in, whatever ``action`` and
+    ``ingress_only`` ask: ``lost_from`` is its start, and 0 in the row of a
+    flow, and ``lost_to`` its end. Asked for here and not in a query of its
+    own, which would be billed for scanning the log a second time.
     """
     default = list(fields) == DEFAULT_LOG_FORMAT_FIELDS
     idx = {f: i for i, f in enumerate(fields)}
@@ -1002,10 +1019,11 @@ def build_flow_stats_query(
         pattern = " ".join("*" for _ in fields)
         aliases = ", ".join(f"f{i}" for i in range(len(fields)))
         query = f"fields @message | parse @message \"{pattern}\" as {aliases}"
+    or_lost = f" or {ref('status')} = \"SKIPDATA\"" if lost else ""
     if action:
-        query += f" | filter {ref('action')} = \"{action}\""
+        query += f" | filter {ref('action')} = \"{action}\"{or_lost}"
     if ingress_only and "flow-direction" in idx and not default:
-        query += f" | filter f{idx['flow-direction']} = \"ingress\""
+        query += f" | filter f{idx['flow-direction']} = \"ingress\"{or_lost}"
 
     columns = {key: ref(key) for key in by}
     group = [columns[key] for key in by]
@@ -1018,6 +1036,13 @@ def build_flow_stats_query(
     if bin_seconds:
         group.append(f"bin({int(bin_seconds)}s)")
         columns["bucket"] = f"bin({int(bin_seconds)}s)"
+    if lost:  # 1 for the 8 letters of SKIPDATA and 0 for the OK of a flow, times the start: only strlen() and arithmetic
+        # shortcut: a row for each interval lost, so a log that lost thousands is split into more queries; group them by
+        # the hour if that is ever seen. Where the status is the last field, a line of an older, longer format has more
+        # than OK in it and reads as a lost interval of its own: put a field after it if that is ever seen
+        query += f" | fields (strlen({ref('status')}) - 2) / 6 * {ref('start')} as lost_from"
+        stats.append(f"max({ref('end')}) as lost_to")
+        group.append("lost_from")
     query += f" | stats {', '.join(stats)} by {', '.join(group)} | limit {INSIGHTS_ROW_LIMIT}"
     return query, columns
 
@@ -1160,17 +1185,34 @@ def _sorted_flows(flows: Iterable[dict]) -> list[dict]:
         unique, key=lambda k: (k[0], k[1] or "", -1 if k[2] is None else k[2], k[3], k[4] or ""))]
 
 
-def _analyse_flows_from_cloudwatch(cfg: AnalyseConfig, fields: list[str]) -> list[dict] | None:
+def _note_lost(cfg: AnalyseConfig, interface: str, since: str | None, until: str | None) -> None:
+    """Keep an interval AWS lost records in, or count it when its times cannot be read: Insights can leave out what it
+    cannot work out. From 0 is the row of a flow (build_flow_stats_query)."""
+    try:  # float: Insights may write a number it worked out as 1.7664E9
+        start = int(float(since))
+        if start:
+            span = start, int(float(until))
+            cfg.records_lost.setdefault(interface, []).append(span)
+    except (TypeError, ValueError, OverflowError):
+        cfg.lost_unread += 1
+
+
+def _analyse_flows_from_cloudwatch(cfg: AnalyseConfig, fields: list[str], lost: bool = False) -> list[dict] | None:
     """Accepted ingress flows as (src, dst, dstport, protocol), or None when
-    the log format records no destination (the caller falls back to IPs)."""
+    the log format records no destination (the caller falls back to IPs).
+    With ``lost``, the same query fills ``cfg.records_lost``."""
     keys = flow_keys_for(fields)
     if keys is None:
         return None
     logs = _client("logs", cfg.region)
     start, end = cfg.window()
     query, columns = build_flow_stats_query(
-        fields, by=keys, action="ACCEPT" if cfg.accepted_only else "REJECT", ingress_only=True)
+        fields, by=keys, action="ACCEPT" if cfg.accepted_only else "REJECT", ingress_only=True, lost=lost)
     rows = run_insights_query(logs, cfg.log_group, query, start, end)
+    if lost:
+        cfg.records_lost = {}
+        for row in rows:
+            _note_lost(cfg, row[columns["interface"]], row.get("lost_from"), row.get("lost_to"))
     flows = []
     for row in rows:
         entry = _flow_entry(*(row.get(columns[k]) if k in columns else None for k in _FLOW_KEYS))
@@ -1323,8 +1365,18 @@ def iter_s3_flow_log_lines(
             unread.extend(failed)
 
 
+def _tells_lost(fields: Sequence[str]) -> bool:
+    return set(_LOST_FIELDS) <= set(fields)
+
+
 def _note_interfaces(cfg: AnalyseConfig, lines: list[str], fields: list[str]) -> None:
-    """Keep the interface of every record, NODATA and rejected ones too."""
+    """Keep the interface of every record, NODATA and rejected ones too, and the intervals AWS lost records in."""
+    if _tells_lost(fields):
+        cfg.records_lost = cfg.records_lost or {}
+        eni, status, *times = map(fields.index, _LOST_FIELDS)
+        for p in (line.split() for line in lines if "SKIPDATA" in line):
+            if len(p) >= len(fields) and p[status] == "SKIPDATA":
+                _note_lost(cfg, p[eni], *(p[t] for t in times))
     if "interface-id" in fields:
         i = fields.index("interface-id")
         cfg.interfaces_logged.update(p[i] for p in map(str.split, lines) if len(p) > i and p[i].startswith("eni-"))
@@ -1407,9 +1459,9 @@ def preflight_flow_logs(cfg: AnalyseConfig) -> FlowLogCheck:
     return check
 
 
-def _days_held(cfg: AnalyseConfig) -> tuple[int, str | None]:
-    """How many whole days of ``cfg``'s window its log group can hold, and a warning when that is not all of
-    them or cannot be told. Not noticed: a flow log started later than its group, and what had expired before a
+def _time_held(cfg: AnalyseConfig) -> tuple[dt.timedelta, str | None]:
+    """How much of ``cfg``'s window its log group can hold, and a warning when that is not all of
+    it or cannot be told. Not noticed: a flow log started later than its group, and what had expired before a
     retention was raised."""
     start, end = cfg.window()
     try:  # by prefix: a lookup by pattern leaves retentionInDays out. The exact name sorts first
@@ -1418,17 +1470,18 @@ def _days_held(cfg: AnalyseConfig) -> tuple[int, str | None]:
         if group is None:
             raise LookupError(f"no log group {cfg.log_group}")
     except Exception as exc:  # noqa: BLE001 — any failure means "cannot tell": said, not fatal
-        return cfg.days, (f"could not check how long {cfg.log_group} keeps its records (logs:DescribeLogGroups: "
-                          f"{exc}): it may hold fewer than {cfg.days} days")
+        return dt.timedelta(days=cfg.days), (
+            f"could not check how long {cfg.log_group} keeps its records (logs:DescribeLogGroups: {exc}): it may hold "
+            f"fewer than {cfg.days} days")
     since = dt.datetime.fromtimestamp(group.get("creationTime", 0) / 1000, dt.timezone.utc)
     why = "it was created then"
     kept = group.get("retentionInDays")  # absent when it keeps them for good
     if kept and end - dt.timedelta(days=kept) > since:
         since, why = end - dt.timedelta(days=kept), f"it keeps {kept} days"
     if since <= start:
-        return cfg.days, None
-    days = (end - since).days
-    return days, (f"{cfg.log_group} can hold records from {since:%Y-%m-%d %H:%M} UTC only ({why}): {days} whole days "
+        return dt.timedelta(days=cfg.days), None
+    held = end - since
+    return held, (f"{cfg.log_group} can hold records from {since:%Y-%m-%d %H:%M} UTC only ({why}): {held.days} whole days "
                   f"of the {cfg.days} asked for. A rule used only before that looks unused to plan")
 
 
@@ -1453,6 +1506,17 @@ def _interfaces_with_records(cfg: AnalyseConfig) -> tuple[list[str] | None, str 
     return sorted(found), None
 
 
+def _share_lost(cfg: AnalyseConfig, held: dt.timedelta) -> dict[str, float]:
+    """The share of ``held``, what the log can hold of the window, in which AWS lost records, for each interface that lost
+    any. Intervals overlap, so each second counts once. None is left out for its time: the window has moved on since the
+    read, by as long as that took."""
+    out = {}
+    for eni, spans in sorted((cfg.records_lost or {}).items()):  # both ends counted: an interval of no length is a second
+        seconds = sum(b - a + 1 for a, b in merge_port_ranges((a, max(a, b - 1)) for a, b in spans))
+        out[eni] = min(1.0, round(seconds / max(1, held.total_seconds()), 6))
+    return out
+
+
 def run_analyse(cfg: AnalyseConfig) -> dict:
     if not cfg.log_group and not cfg.s3_bucket:
         raise ValueError("either --log-group or --s3-bucket is required")
@@ -1460,7 +1524,7 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     # Preflight: verify the flow logs feeding this destination can actually
     # answer "who talks to these instances" before writing any approved list.
     check = preflight_flow_logs(cfg)
-    days, short = _days_held(cfg) if cfg.log_group else (cfg.days, None)
+    held, short = _time_held(cfg) if cfg.log_group else (dt.timedelta(days=cfg.days), None)
     logged, untold = _interfaces_with_records(cfg) if cfg.log_group else (None, None)
     for warning in filter(None, (short, untold)):
         LOG.warning("%s", warning)
@@ -1469,7 +1533,7 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     # Record which destination (address and port) each source reached, so
     # plan can give each group only the sources that reached its interfaces.
     if cfg.log_group:
-        flows = _analyse_flows_from_cloudwatch(cfg, check.fields)
+        flows = _analyse_flows_from_cloudwatch(cfg, check.fields, lost=_tells_lost(check.fields))
     else:
         flows = _analyse_flows_from_s3(cfg, check.fields)
     if flows is None:
@@ -1493,10 +1557,27 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
             "Verify that flow logs are enabled and the analysis window contains traffic."
         )
 
+    lost, told = _share_lost(cfg, held), []
+    if lost:
+        worst = max(lost, key=lost.get)
+        told.append(f"AWS lost flow-log records (SKIPDATA) of {len(lost)} interface(s), the most of {worst}: in "
+                    f"{lost[worst] * 100:.3g}% of the window. A rule used only then looks unused. plan holds back every group on "
+                    f"an interface with {LOST_HELD:.0%} or more (records_lost in approved.json has each interface's share)")
+    if cfg.lost_unread:
+        told.append(f"{cfg.lost_unread} line(s) that may say when AWS lost flow-log records (SKIPDATA) could not be read and "
+                    "are not in records_lost: a rule used only then looks unused to plan")
+    if cfg.records_lost is None:
+        told.append("records that AWS lost (SKIPDATA) cannot be told from this log, so a rule seen only in them looks "
+                    f"unused to plan. The log format needs {', '.join(f'${{{f}}}' for f in _LOST_FIELDS)} and, in a log "
+                    "group, a destination address and port")
+    for warning in told:
+        LOG.warning("%s", warning)
+        check.warnings.append(warning)
+
     payload = {
         "schema": APPROVED_SCHEMA_V2 if flows is not None else APPROVED_SCHEMA_V1,
         "region": cfg.region,
-        "days": days,
+        "days": held.days,
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "source": "cloudwatch" if cfg.log_group else "s3",
         "flow_log_check": {
@@ -1512,6 +1593,8 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     logged = logged or sorted(cfg.interfaces_logged)
     if logged:  # absent when not known: plan then holds back no group for it
         payload["interfaces_logged"] = sorted({*logged, *(f["interface"] for f in flows or [] if f["interface"])})
+    if lost:
+        payload["records_lost"] = lost
     if cfg.unread_objects:  # read with --allow-unreadable: plan and apply say so
         payload["unread_objects"] = sorted(cfg.unread_objects)
     with open(cfg.out_path, "w", encoding="utf-8") as fh:
@@ -1987,6 +2070,9 @@ UNATTACHED_REASON = ("only on network interfaces attached to nothing (available)
 SILENT_REASON = ("only on network interfaces with no flow-log record at all in the window, not even NODATA (a stopped "
                  "instance writes none; one created since is not in the window: run analyse again): none seen is not "
                  "evidence that its rules are unused")
+LOST_HELD = 0.01  # the share of the window from which a group is held back (docs/org-scale-evidence.md)
+LOST_REASON = (f"AWS lost flow-log records (SKIPDATA) of one of its network interfaces in {LOST_HELD:.0%} of the window "
+               "or more: none seen is not evidence that its rules are unused")
 
 
 def _permission(proto, from_port, to_port, ranges: list[dict], ranges6: list[dict] | None = None) -> dict:
@@ -2060,6 +2146,7 @@ def build_plan(
     min_prefix: int = DEFAULT_MIN_PREFIX,
     scanners: Iterable[str] = (),
     logged: Iterable[str] | None = None,
+    lost: dict[str, float] | None = None,
 ) -> dict:
     """Plan replacements for every eligible rule, scoped to that rule.
 
@@ -2088,7 +2175,11 @@ def build_plan(
     NODATA too: approved.json's ``interfaces_logged``), so is a group none of
     whose attached interfaces is in it, as a stopped instance's is not,
     whatever flows were added for it since. Traffic logged by an interface that is
-    gone does not count as theirs, even to an address they hold now. Without
+    gone does not count as theirs, even to an address they hold now. With ``lost``
+    ({interface id: share of the window, 0 to 1, in which AWS lost records of it}:
+    approved.json's ``records_lost``), so is a group with an interface at
+    LOST_HELD or more; one with less is planned, and its entry has
+    the largest share under ``records_lost``. Without
     ``interfaces`` none of this can be known and no group is held back for it.
 
     ``min_prefix`` is the narrowest IPv4 replacement to write: a source is
@@ -2162,12 +2253,15 @@ def build_plan(
     by_group, everywhere, attribution = _attribute_flows(
         [str(a) for a in _normalise_ips(approved_ips)] + [str(a) for a in _normalise_ips6(approved_ips)],
         flows, interfaces)
+    share_lost: dict[str, float] = {}  # group -> the most that one of its interfaces lost
     if interfaces is not None:
         logged = None if logged is None else set(logged)
         attached, wrote = set(), set()
         for eni in interfaces:
+            gids = {g.get("GroupId") for g in eni.get("Groups", [])}
+            if share := (lost or {}).get(eni.get("NetworkInterfaceId")):  # one detached since logged traffic before
+                share_lost.update({gid: max(share, share_lost.get(gid, 0)) for gid in gids})
             if eni.get("Status") != "available":
-                gids = {g.get("GroupId") for g in eni.get("Groups", [])}
                 attached |= gids
                 if logged is None or eni.get("NetworkInterfaceId") in logged:
                     wrote |= gids
@@ -2177,6 +2271,8 @@ def build_plan(
                     skip.setdefault(gid, UNATTACHED_REASON)
             elif gid not in wrote:  # a flow tied to it was added by hand or by sg_diagnose: no word on its other rules
                 skip.setdefault(gid, SILENT_REASON)
+            if share_lost.get(gid, 0) >= LOST_HELD:
+                skip.setdefault(gid, LOST_REASON)
 
     private_cache: dict[str, ipaddress.IPv4Address | None] = {}
 
@@ -2390,6 +2486,9 @@ def build_plan(
 
         if not revoke_perms:  # nothing to narrow: every eligible rule is its own replacement
             continue
+        if sg["GroupId"] in share_lost:
+            LOG.warning("%s: AWS lost flow-log records (SKIPDATA) of one of its interfaces in %.3g%% of the window: a rule "
+                        "used only then looks unused", sg["GroupId"], share_lost[sg["GroupId"]] * 100)
         plan_groups.append({
             "group_id": sg["GroupId"],
             "group_name": sg.get("GroupName"),
@@ -2400,6 +2499,7 @@ def build_plan(
             "removed_without_evidence": removed,
             "port_merge_flagged": port_merge_flagged,
             **({"ports_kept": ports_kept} if ports_kept else {}),  # absent when ports were narrowed or nothing to narrow
+            **({"records_lost": share_lost[sg["GroupId"]]} if sg["GroupId"] in share_lost else {}),
             "budget": budget,
             "current_rule_count": existing_total,
         })
@@ -2489,13 +2589,14 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     reads the region's network interfaces. A v1 file has no destinations and
     is planned per rule, with a warning.
 
-    Four kinds of group are never planned (see ``skipped_groups``): groups the
+    Five kinds of group are never planned (see ``skipped_groups``): groups the
     analysed flow logs do not cover, groups on NLBs behind PrivateLink
     endpoint services, whose consumers no flow log here can show, groups
     on no network interface, only on ones attached to nothing that saw no
     traffic, or on none that wrote a flow-log record (``interfaces_logged``),
-    and groups reached only by replies and approved scanners (see
-    build_plan).
+    groups on an interface AWS lost records of in LOST_HELD of the window or
+    more (``records_lost``), and groups reached only by replies and approved
+    scanners (see build_plan).
 
     When approved.json does not record that coverage, planning would revoke
     rules on groups no flow log saw, so it is refused unless ``coverage_check``
@@ -2532,6 +2633,7 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     skip.update(privatelink_provider_groups(interfaces, *_list_privatelink_services(region)))
     kw.setdefault("own_v6", _list_vpc_ipv6(region))
     kw.setdefault("logged", approved.get("interfaces_logged"))
+    kw.setdefault("lost", approved.get("records_lost"))
 
     flows = approved.get("flows")
     if flows is None:

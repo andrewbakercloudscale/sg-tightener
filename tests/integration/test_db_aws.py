@@ -269,6 +269,19 @@ def test_a_request_from_a_plan_built_without_some_s3_objects_says_so_in_its_reas
     assert len(_db().requests()) == 1
 
 
+def test_a_request_from_a_plan_with_lost_records_says_so_in_its_reason(estate, monkeypatch, tmp_path):
+    _Who(monkeypatch)
+    perm = {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+    group = {"group_id": estate.groups["api"], "authorise": [], "revoke": [perm]}
+    others = [{"group_id": "sg-0a", "authorise": [], "revoke": [], "records_lost": 0.002}, {"group_id": "sg-0b", "authorise": [], "revoke": []}]
+    plan = {"schema": "sg-tightener.plan/v1", "region": REGION, "groups": [{**group, "records_lost": 0.0099}, *others]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    assert sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", "90 days"]) == 0
+    assert _db().requests()[0]["reason"] == "90 days [AWS lost flow-log records of 2 group(s), of one in 0.99% of the window]"
+    with pytest.raises(SystemExit, match="a reason is required"):  # the note is not a reason
+        sg_db.main(["propose", "--plan", str(tmp_path / "plan.json"), "--reason", " "])
+
+
 def test_a_plan_becomes_one_change_request(estate, monkeypatch, tmp_path):
     ec2, api = estate.ec2, estate.groups["api"]
     _Who(monkeypatch)
