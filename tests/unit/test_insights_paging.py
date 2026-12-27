@@ -407,6 +407,102 @@ def test_outbound_rows_count_towards_a_save_and_are_dropped_after_it(monkeypatch
     assert [len(c["egr"]) for c in sg_review.load("111122223333")["chunks"][-2:]] == [12, 12], "not saved"
 
 
+OUT_FORMAT = "${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${action} ${flow-direction}"
+
+
+@pytest.mark.parametrize("s3, limit", [(False, 100), (True, 50)], ids=["Logs Insights", "Athena"])
+@pytest.mark.parametrize("short, full", [(1, 0), (0, 1)])
+def test_a_full_outbound_query_is_marked_and_changes_nothing_inbound(s3, limit, short, full, monkeypatch):
+    """It was kept as a whole one: a destination past the limit looked unused."""
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    monkeypatch.setattr(sg_review, "_athena_cap", lambda: 50)
+    row = {f["field"]: f["value"] for f in ROW}
+    asked = []
+
+    def query(*a, egress=False, **_):
+        asked.append(a)
+        outbound = egress or sg_review.egress_query(OUT_FORMAT, []) in a
+        return [row] * (limit - short if outbound else 2), 0, "Complete"
+
+    monkeypatch.setattr(sg_review, "_athena", query)
+    monkeypatch.setattr(sg_review, "run_query", query)
+    qset = {"format": OUT_FORMAT, **({"s3": "x", "since": 0} if s3 else {"groups": ["g"]})}
+    (c,) = sg_review.read_chunk(None, "eu-west-1", START, START + DAY, [qset], [], egress=True, hint={})
+    assert (c["st"], len(c["rows"]), len(c["egr"]), c["ecut"], len(asked)) == ("ok", 2, limit - short, full, 2)
+    (c,) = sg_review.read_chunk(None, "eu-west-1", START, START + DAY, [qset], [], hint={})
+    assert "ecut" not in c and "egr" not in c
+
+
+def test_a_failed_slice_is_not_also_marked_as_full(monkeypatch):
+    """None of it is kept, so what was missing is that it failed: the next read asks again."""
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    row = {f["field"]: f["value"] for f in ROW}
+    answers = [([row] * 2, 0, "Complete"), ([row] * 100, 0, "Complete")]  # the first format's two queries, the outbound one full
+
+    monkeypatch.setattr(sg_review, "run_query", lambda *a, **k: answers.pop(0) if answers else (None, 0, "Timeout"))
+    qsets = [{"format": OUT_FORMAT, "groups": [g]} for g in ("g1", "g2")]
+    (c,) = sg_review.read_chunk(None, "eu-west-1", START, START + DAY, qsets, [], egress=True, hint={})
+    assert (c["st"], c["egr"], c["ecut"]) == ("failed", [], 0)
+
+
+@pytest.mark.parametrize("sizes, marked", [((100, 3), 1), ((3, 100), 1), ((60, 60), 0)])
+def test_one_full_outbound_query_of_several_marks_the_slice(sizes, marked, monkeypatch):
+    """Each query (one per format, one per 50 log groups) has its own limit: any one can be full, their sum says nothing."""
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    row, left = {f["field"]: f["value"] for f in ROW}, list(sizes)
+
+    def query(_logs, _groups, text, *_, **__):
+        return [row] * (left.pop(0) if text == sg_review.egress_query(OUT_FORMAT, []) else 2), 0, "Complete"
+
+    monkeypatch.setattr(sg_review, "run_query", query)
+    qsets = [{"format": OUT_FORMAT, "groups": [g]} for g in ("g1", "g2")]
+    (c,) = sg_review.read_chunk(None, "eu-west-1", START, START + DAY, qsets, [], egress=True, hint={})
+    assert (left, len(c["egr"]), c["ecut"]) == ([], sum(sizes), marked)
+
+
+@pytest.mark.parametrize("still", [0, 1], ids=["fits now", "still full"])
+@pytest.mark.parametrize("rows, groups, again", [
+    (9_999, 1, False), (10_000, 1, True), (50_000, 1, True), (100_000, 1, True), (100_001, 1, False),
+    (9_999, 51, False), (10_123, 51, True)])  # 51 log groups are two queries: a full one and what the other gave
+def test_a_full_outbound_slice_kept_before_is_marked_and_read_again_once(rows, groups, again, still, monkeypatch):
+    """Nothing said so then: it is known by its size, exactly what Logs Insights or Athena could return, or for a
+    slice of several queries at least that."""
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    doc = sg_review.new_doc("111122223333", "")
+    doc["egress"] = True
+    doc["regions"]["eu-west-1"] = {"query_sets": [{"format": OUT_FORMAT, "groups": [f"g{n}" for n in range(groups)]}]}
+    out = [["10.0.0.5", "10.0.1.1", "eni-1", "6", 443, 1]] * rows
+    slice_ = {"r": "eu-west-1", "s": START, "e": START + 3600, "st": "ok", "b": 0, "rows": [], "pub": [], "g50": 1, "q1": 1, "egr": out}
+    doc["chunks"] = [dict(slice_)]
+    sg_review.save(doc)
+    for load in (sg_review.load, sg_review.load_for_read):
+        doc = load("111122223333")
+        (c,) = doc["chunks"]
+        assert (c.get("ecut"), sg_review.read_again(doc, c)) == ((2, True) if again else (None, False))
+    sg_review._shed_rows(doc)  # as a read does with the rows it has saved
+    monkeypatch.setattr(sg_review, "read_chunk", lambda *a, **k: [{**slice_, "ecut": still}])  # the same rows
+    sg_review.run_read(_Sess(None), doc, _tasks(3600), 1, START + 9 * 3600)
+    doc = sg_review.load("111122223333")
+    assert [c.get("ecut") for c in doc["chunks"]] == ([still] if again else [None, still])
+    assert not any(sg_review.read_again(doc, c) for c in doc["chunks"])
+
+
+@pytest.mark.parametrize("full, says", [(1, "in 1.0 of the 2.0 hours read the outbound query"), (0, "")])
+def test_read_says_when_outbound_is_not_complete(full, says, monkeypatch, caplog):
+    _aws(monkeypatch, _PagedLogs())
+    now = START + DAY
+    monkeypatch.setattr(sg_review.time, "time", lambda: now)
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: [])
+    doc = sg_review.new_doc("111122223344", "x")
+    doc["chunks"] = [{"r": "eu-west-1", "s": now - n * 3600, "e": now - (n - 1) * 3600, "st": "ok", "b": 0, "rows": [], "pub": [], "egr": [],
+                      "ecut": int(full and n == 3)} for n in (3, 4)]
+    monkeypatch.setattr(sg_review, "load_for_read", lambda account: doc)
+    with caplog.at_level("INFO"):
+        assert sg_review.cmd_read(READ) == 0
+    assert ("OUTBOUND NOT COMPLETE" in caplog.text) is bool(says) and says in caplog.text
+    assert "marked Incomplete" not in caplog.text, "inbound is whole"
+
+
 def test_the_repeated_values_of_a_slice_are_held_once():
     """Rows repeat the same interfaces, addresses and ports: as separate strings a busy hour took 390 bytes a row."""
     logs = _sdk_client(_PagedLogs(lambda span: 1000))

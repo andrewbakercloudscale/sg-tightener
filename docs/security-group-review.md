@@ -236,7 +236,7 @@ The sixth section checks the configuration itself, whatever traffic flowed. Filt
 | Exposure | **Open, not reachable today**: the same rule, but no interface is reachable (private subnets, no public address). One change away | Low |
 | IPv6 | **Wide IPv6 range**: a global range of `/32` or wider (`::/0` is treated as `0.0.0.0/0` throughout) | Medium; low when no interface has an IPv6 address |
 | Outbound | **Connected to Tor, a VPN or a scanner**: an interface connected out to one (needs `read --egress`) | High |
-| Outbound | **Fit outbound rules**: a group may connect anywhere, but used a few destinations and ports. Gives the `authorize-security-group-egress` commands for what was used, then the revoke of the open rule. More than 10 public destinations on 80/443 keep `0.0.0.0/0` on those ports | Medium when 15 rules or fewer, low otherwise |
+| Outbound | **Fit outbound rules**: a group may connect anywhere, but used a few destinations and ports. Gives the `authorize-security-group-egress` commands for what was used, then the revoke of the open rule. More than 10 public destinations on 80/443 keep `0.0.0.0/0` on those ports. No commands while hours of its region are cut, failed or have a full outbound query: the finding then says which | Medium when 15 rules or fewer, low otherwise and without commands |
 | Outbound | **Open outbound on a database** (no outbound data read) | Low |
 | Hygiene | **Default group in use**: interfaces use a VPC's default security group (CIS AWS Foundations 5.4) | Medium |
 | Hygiene | **Trusts another account**: a rule lets in a security group from another account (or through peering) | Medium |
@@ -249,7 +249,8 @@ twice as much, so it is off by default: `read --egress` turns it on for that acc
 no to the cost. The hours of its `--days` already read are read again with outbound added. Each stays until all of it
 has been read again, so after a read that stopped or failed part way some connections count twice, until a `read` that
 still reaches those hours finishes it. The same holds for hours that only some of a region's log groups still hold.
-Hours older than `--days`, or that no log holds any more, stay without outbound.
+Hours older than `--days`, or that no log holds any more, stay without outbound. Hours an earlier version kept with a
+full outbound query, without saying so, are read again in the same way, once.
 
 ### Who each address is
 

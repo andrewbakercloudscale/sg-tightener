@@ -147,6 +147,16 @@ def test_egress_fit_from_observed_destinations_and_tor_reported_on_its_own():
     assert bad["dests"] == ["185.220.101.33"] and "Tor exit" in bad["reason"]
 
 
+@pytest.mark.parametrize("st, more, why", [("ok", {"ecut": 1}, "row limit"), ("cut", {}, "row limit"), ("failed", {}, "1.0 hours failed to read"), ("ok", {}, "")])
+def test_outbound_is_not_fitted_while_destinations_can_be_missing(st, more, why):
+    """The Outbound page left such a rule as it is, but this finding still came with the commands, and went to Security Hub."""
+    d = doc({"sg-a": {"name": "app", "rules": []}}, {"eni-1": eni(["sg-a"], subnet="subnet-app")})
+    d["chunks"] = [{"r": "eu-west-1", "s": n * 3600, "e": (n + 1) * 3600, "st": st if n == 1 else "ok", "egr": [], **(more if n == 1 else {})} for n in range(3)]
+    (it,) = posture_findings(d, egress_seen={"eni-1": {("6", 5432): {"10.0.4.20": 100}}}, lab=lambda ip: {"cat": "internal"})
+    assert it["key"] == "egress-fit" and it["sev"] == ("low" if why else "medium") and bool(it["cli"]) is not bool(why)
+    assert why in it["action"] and ("Left as it is" in it["action"]) is bool(why) and bool(it["fit"]) is not bool(why)
+
+
 def test_many_web_destinations_keep_443_open():
     groups = {"sg-a": {"name": "app", "rules": []}}
     seen = {"eni-1": {("6", 443): {f"52.0.0.{i}": 1 for i in range(20)}}}
@@ -190,7 +200,10 @@ def test_the_report_says_how_many_of_its_hours_were_read_with_outbound():
         del c["egr"]
     chunks[-5]["gone"] = chunks[-4]["noegr"] = 1  # no outbound query answered for these
     got = sg_review.build(doc, "7d", internal=sg_review_demo.INTERNAL, names=None)["egress_read"]
-    assert got["slices"] == 3 and got["hours"] == sg_review._hours(chunks[-3:]) < got["of"] / 10
+    assert got["slices"] == 3 and got["hours"] == sg_review._hours(chunks[-3:]) < got["of"] / 10 and got["full"] == 0
+    chunks[-1]["ecut"] = chunks[-2]["ecut"] = 1
+    got = sg_review.build(doc, "7d", internal=sg_review_demo.INTERNAL, names=None)["egress_read"]
+    assert got["slices"] == 3 and got["full"] == sg_review._hours(chunks[-2:]), "said to be read, and nothing of what is missing"
 
 
 def test_egress_query_uses_flow_direction_or_the_vpc_ranges():

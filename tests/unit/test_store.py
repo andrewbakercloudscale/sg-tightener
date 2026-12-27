@@ -226,7 +226,7 @@ PART = {"err": "detail query Failed"}  # one of the slice's queries failed: it h
 
 @pytest.mark.parametrize("account, there, here", [
     ("210987654329", {"st": "failed"}, {}),  # it failed there
-    ("210987654330", {"egr": 1}, {}),  # read with outbound traffic there, without it here
+    ("210987654330", {"egr": []}, {}),  # read with outbound traffic there, without it here
     ("210987654331", {"tail": True}, {}),  # an unfinished last hour there
     ("210987654332", {"st": "cut", "top": 1}, {"st": "cut"}),  # cut at the row limit there: the same state here
     ("210987654333", {"pc": True}, {}),  # its internet rows were cut there
