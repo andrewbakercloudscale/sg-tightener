@@ -561,7 +561,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     if (f.recent) parts.push(`sources not seen in ${f.recent} days dropped`);
     return `sg_review: rules fitted to what was used (${parts.join("; ")})`.replace(/'/g, "");
   }
-  const permOf = (r, cidrs, desc) => { const p = { IpProtocol: String(r.proto) }; if (String(r.proto) !== "-1") { p.FromPort = r.from; p.ToPort = r.to; } p.IpRanges = cidrs.map((c) => ({ CidrIp: c, ...(desc ? { Description: desc } : {}) })); return p; };
+  const permOf = (r, cidrs, desc) => { const pr = String(r.proto), p = { IpProtocol: pr }; if (["1", "58", "6", "17"].includes(pr)) [p.FromPort, p.ToPort] = r.icmp || [r.from, r.to]; p.IpRanges = cidrs.map((c) => ({ CidrIp: c, ...(desc ? { Description: desc } : {}) })); return p; };
   function fitPlans(res) {
     const byRegion = {};
     for (const x of res.changed) {

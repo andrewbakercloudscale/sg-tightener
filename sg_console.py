@@ -273,7 +273,7 @@ def _date_range(frm, to) -> tuple[float | None, float | None]:
     return start, (end + 86400 if end is not None else None)
 
 
-PLAN_FORMAT = 7  # 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
+PLAN_FORMAT = 8  # 8: ICMP and portless rules by the ports AWS holds; 7: a group a rule names is in no merge; 6: totals count every group, those on no interface too; 5: suggestions share the group's rule budget, as plan does; raised when a plan gains fields, so plans kept on disk are built again (2: critical rules)
 
 
 def _schedule_days() -> tuple:
@@ -490,7 +490,7 @@ class Console:
                 for r in sorted(set(want) | set(have)):
                     state = "both" if r in want and r in have else "want" if r in want else "have"
                     rules.append({**sg_db._rule_json(r, want.get(r) or have.get(r, "")), "state": state,
-                                  "text": sg_db.rule_text(r)})  # fmt: skip
+                                  "text": sg_db.rule_text(r), "key": sg_db.rule_key(region, gid, r)})  # fmt: skip
                 out.append({"id": gid, **g, "rules": rules, "enis": None if used is None else used.get(gid, 0)})
             return out
         finally:
@@ -3427,16 +3427,9 @@ class Console:
             raise ConsoleError(400, "nothing to change: the flow logs support every rule chosen as it is")
         changes = []
         for r in chosen:
-            old = {"direction": "in", "proto": r["proto"], "from": r["from"], "to": r["to"], "source": r["source"],
-                   "description": r["desc"]}  # fmt: skip
-            span = {}
-            if sg_db._proto(r["proto"]) in ("icmp", "icmpv6") and (r["from"], r["to"]) == (0, 65535):
-                kind = self._icmp_kind(account, region, r["group"], (sg_db.IN, sg_db._proto(r["proto"]), 0, 65535, r["source"]),
-                                       exact=True)  # decided by the rule this verdict is about, and its new rules follow it
-                span = {"from": kind, "to": -1}
-            changes.append({"group": r["group"], "op": "remove", "rule": {**old, **span}})
-            for n in r["new"]:
-                changes.append({"group": r["group"], "op": "add", "rule": {"direction": "in", **n, **span, "description": r["desc"]}})
+            old = {"proto": r["proto"], "from": r["from"], "to": r["to"], "source": r["source"]}
+            changes += [{"group": r["group"], "op": op, "rule": {"direction": "in", **x, "description": r["desc"]}}
+                        for op, x in (("remove", old), *(("add", n) for n in r["new"]))]  # fmt: skip
         cut = sum(r["cut_addresses"] for r in chosen)
         reason = str(body.get("reason") or "").strip() or (
             f"Tighten {len(chosen)} rule(s) to what {plan['days'] or '?'} days of VPC flow logs show in use "
@@ -3608,7 +3601,8 @@ class Console:
         finally:
             st.close()
         try:
-            plan = {r["key"]: r for r in self.verdicts(account, region)["rules"]}
+            plan = {sg_db.hit_key(r["group"], (sg_db.IN, r["proto"], r["from"], r["to"], r["source"])): r
+                    for r in self.verdicts(account, region)["rules"]}
         except Exception as exc:  # noqa: BLE001 - the preview still lists the changes without the evidence
             LOG.warning("no flow-log evidence for the apply preview of %s: %s", account, exc)
             plan = {}
@@ -3620,7 +3614,7 @@ class Console:
                  "instances": sorted({a["instance"] or a["eni"] for a in on.get(gid, [])})[:8],
                  "requests": [{"id": q["id"], "reason": q["reason"], "ticket": q.get("ticket") or ""} for q in asked
                               if _asks(q, gid, op, rule)]}  # fmt: skip
-            ev = plan.get(f"{region}|{sg_db.hit_key(gid, rule)}") if op == "remove" and d == sg_db.IN else None
+            ev = plan.get(sg_db.hit_key(gid, rule)) if op == "remove" and d == sg_db.IN else None
             if ev:
                 left = wanted.get(gid) or {}
                 lost = [x for x in ev.get("top") or [] if x and not any(_covers(r, x, proto, lo, hi) for r in left)]
@@ -3653,6 +3647,8 @@ class Console:
             port = int(body.get("port"))
         except (TypeError, ValueError):
             raise ConsoleError(400, "port is a number")
+        # flow logs record no ICMP type: only a rule for every type is sure to let it in
+        at, what = (port, f"{proto} {port}") if proto in ("tcp", "udp") else (-1, f"all {proto}")
         flags = {k: bool(body.get(k)) for k in ("scan", "threat", "tor", "internal")}
         by = str(body.get("by") or "")
         st = self.store()
@@ -3670,15 +3666,15 @@ class Console:
             info = []
             for g in gids:
                 have = st.rules(account, region, g, "synced")
-                serving = sorted({r[4] for r in have if r[0] == sg_db.IN and _port_in(r, proto, port)})
+                serving = sorted({r[4] for r in have if r[0] == sg_db.IN and _port_in(r, proto, at)})
                 info.append({"id": g, "name": (groups.get(g) or {}).get("name", ""), "vpc": (groups.get(g) or {}).get("vpc", ""),
                              "description": (groups.get(g) or {}).get("description", ""), "interfaces": used.get(g, 0),
                              "serves_port": bool(serving), "sources": serving[:12],
-                             "lets_in": any(_covers(r, src, proto, port, port) for r in have)})  # fmt: skip
-            broke = _broken_by(st, account, region, gids, src, proto, port)
+                             "lets_in": any(_covers(r, src, proto, at, at) for r in have)})  # fmt: skip
+            broke = _broken_by(st, account, region, gids, src, proto, at)
             mine = next((a for a in assets if src.split("/")[0] in (a.get("ips") or [])), None)
             waiting = [q["id"] for q in st.requests("pending", account, region) + st.requests("approved", account, region)
-                       if any(_asks(q, g, "add", None, src=src, proto=proto, port=port) for g in gids)]  # fmt: skip
+                       if any(_asks(q, g, "add", None, src=src, proto=proto, port=at) for g in gids)]  # fmt: skip
         finally:
             st.close()
         same_vpc = mine and asset and mine.get("vpc_id") == asset.get("vpc_id") and mine.get("groups")
@@ -3688,12 +3684,12 @@ class Console:
         else:
             source = src if "/" in src else src + ("/128" if ":" in src else "/32")
             source_why = f"just {src}, not its whole network"
-        rule = {"direction": "in", "proto": proto, "from": port, "to": port, "source": source,
+        rule = {"direction": "in", "proto": proto, "from": at, "to": at, "source": source,
                 "description": str(body.get("name") or src)[:200]}  # fmt: skip
         alts = [{"group": g["id"], "name": g["name"], "interfaces": g["interfaces"], "serves_port": g["serves_port"]}
                 for g in sorted(info, key=lambda g: (not g["serves_port"], g["interfaces"]))]  # fmt: skip
-        rec = _recommend(info, flags, by, broke, waiting, asset, proto, port, eni)
-        return {"account": account, "region": region, "eni": eni, "src": src, "proto": proto, "port": port,
+        rec = _recommend(info, flags, by, broke, waiting, asset, what, eni)
+        return {"account": account, "region": region, "eni": eni, "src": src, "proto": proto, "port": port, "what": what,
                 "asset": asset, "groups": info, "broken_by": broke, "source_interface": mine, "rule": rule,
                 "source_why": source_why, "recommend": rec, "alternatives": alts, "waiting": waiting}  # fmt: skip
 
@@ -4706,12 +4702,14 @@ def _port_in(rule, proto: str, port: int) -> bool:
 
 
 def _covers(rule, src: str, proto: str, lo: int, hi: int) -> bool:
-    """Does an inbound ``rule`` let ``src`` (an address or CIDR) in on every port from lo to hi? A rule naming a
-    security group or prefix list cannot be checked from an address, so it is not counted as covering."""
+    """Does an inbound ``rule`` let ``src`` (an address or CIDR) in on every port from lo to hi (ICMP: on type lo
+    and code hi, -1 for any)? A rule naming a security group or prefix list cannot be checked from an address, so
+    it is not counted as covering."""
     import ipaddress
 
     d, p, rlo, rhi, source = rule
-    if d != sg_db.IN or not (p == "-1" or (p == proto and (rlo == -1 or (rlo <= lo and hi <= rhi)))):
+    inside = rlo == lo and rhi in (-1, hi) if p in ("icmp", "icmpv6") else rlo <= lo and hi <= rhi
+    if d != sg_db.IN or not (p == "-1" or (p == proto and (rlo == -1 or inside))):
         return False
     try:
         net, ip = ipaddress.ip_network(source, strict=False), ipaddress.ip_network(src, strict=False)
@@ -4759,7 +4757,7 @@ def _broken_by(st, account: str, region: str, gids: list[str], src: str, proto: 
     return sorted(out, key=lambda x: x["at"], reverse=True)[:5]
 
 
-def _recommend(info, flags, by, broke, waiting, asset, proto, port, eni) -> dict:
+def _recommend(info, flags, by, broke, waiting, asset, what, eni) -> dict:
     """Where a rule letting this source in belongs, in words: ``kind`` is keep (leave it refused), nacl, done,
     waiting, add (to ``group``) or own (a group of its own for the interface)."""
     if flags["threat"] or flags["tor"]:
@@ -4791,7 +4789,7 @@ def _recommend(info, flags, by, broke, waiting, asset, proto, port, eni) -> dict
     serving = sorted((g for g in info if g["serves_port"]), key=lambda g: g["interfaces"])
     if serving:
         g = serving[0]
-        return {"kind": "add", "group": g["id"], "why": f"{g['name'] or g['id']} already lets others in on {proto} {port}"
+        return {"kind": "add", "group": g["id"], "why": f"{g['name'] or g['id']} already lets others in on {what}"
                                                         f" to this interface: it is the group for that service"
                                                         + (f" (on {g['interfaces']} interfaces, which all serve it)" if g["interfaces"] > 1 else "")
                                                         + "."}  # fmt: skip
@@ -4810,7 +4808,7 @@ def _recommend(info, flags, by, broke, waiting, asset, proto, port, eni) -> dict
                                                              f"{fewest['interfaces']} interfaces, which all get the rule."}  # fmt: skip
     return {"kind": "own", "group": fewest["id"],
             "why": f"Every group on this interface is shared (the least by {fewest['interfaces']} interfaces) and none lets "
-                   f"anything in on {proto} {port}: adding it to one would open {proto} {port} on all of them. Give this "
+                   f"anything in on {what}: adding it to one would open {what} on all of them. Give this "
                    f"interface a group of its own for it.",
             "command": f"python sg_db.py asset-plan --eni {eni} --approved approved.json, then asset-propose; once it is "
                        f"applied, add this rule to its new group (sgt-{eni}-…)"}

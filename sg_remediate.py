@@ -78,9 +78,18 @@ def _internal(source: str, total: int) -> int:
     return min(n, total)
 
 
+def _own_ports(r: dict) -> tuple[int, int]:
+    """A rule's ports (ICMP: its type and code) as AWS and the database hold them, -1 for any: the review holds any
+    as 0 to 65535, so a change asked for in its spelling names a rule the group does not hold."""
+    if str(r["proto"]) in ("6", "17", "-1"):
+        return int(r["from"]), int(r["to"])
+    return sg_review._icmp_type_code(r)
+
+
 def plan_rule(r: dict, ports: bool = True) -> dict:
     """One rule of the review's table: the old rule, the new rules (None to leave it, [] to remove it) and what
     goes. Without ``ports`` it is narrowed by source only, its protocol and ports kept."""
+    lo, hi = _own_ports(r)
     span = 1 if str(r["proto"]) == "1" else int(r["to"]) - int(r["from"]) + 1  # all traffic: as many as TCP 0-65535
     status = r.get("status", "")
     cidrs = list(r.get("suggest") or [])
@@ -89,14 +98,17 @@ def plan_rule(r: dict, ports: bool = True) -> dict:
         action, new = "remove", []
     elif status == "tighten" and cidrs:
         action = "tighten"
-        new = [{"proto": p, "from": a, "to": b, "source": c}
-               for c in cidrs for p, a, b in (ranges or [[str(r["proto"]), int(r["from"]), int(r["to"])]])]  # fmt: skip
+        new = [{"proto": p, "from": a, "to": b, "source": c} for c in cidrs for p, a, b in (ranges or [[str(r["proto"]), lo, hi]])]
     elif status == "used" and ranges:
         action = "ports"
         new = [{"proto": p, "from": a, "to": b, "source": r["source"]} for p, a, b in ranges]
     else:
         action = "keep" if status == "used" else "open" if status == "open" else "wait"
         new = None
+    note = r.get("note", "")
+    if new is not None and str(r["proto"]) in ("1", "58") and not r.get("icmp") and lo == -1:
+        action, new = "wait", None  # a read saved before 5.69.0 holds type 0 with any code and every type alike
+        note = "Read the account again: this read was saved before the ICMP type was."
     allowed = int(r.get("allowed") or 0)
     new_addr = 0 if new == [] else int(r.get("suggest_size") or allowed) if action == "tighten" else allowed
     new_ports = 0 if new == [] else sum(b - a + 1 for p, a, b in ranges if p in ("6", "17")) if ranges else span  # ICMP: no ports
@@ -109,11 +121,11 @@ def plan_rule(r: dict, ports: bool = True) -> dict:
         new_internal = min(new_addr, sum(_internal(c, _cidr_size(c)) for c in dict.fromkeys(cidrs)))
     else:
         new_internal = internal
-    return {"key": f"{r['region']}|{r['group']}|{r['proto']}|{r['from']}|{r['to']}|{r['source']}",
+    return {"key": sg_db.rule_key(r["region"], r["group"], _tup(sg_db.IN, r["proto"], lo, hi, r["source"])),
             "region": r["region"], "group": r["group"], "gname": r.get("gname", ""), "proto": str(r["proto"]),
-            "from": int(r["from"]), "to": int(r["to"]), "ports": r.get("ports", ""), "source": r["source"],
+            "from": lo, "to": hi, "ports": r.get("ports", ""), "source": r["source"],
             "v6": ":" in r["source"], "open": sg_review.open_source(r["source"]), "desc": r.get("desc", ""),
-            "status": status, "note": r.get("note", ""),
+            "status": status, "note": note,
             "action": action, "new": new, "addresses": allowed,
             "new_addresses": allowed if new is None else new_addr,
             "internal": internal, "new_internal": new_internal,

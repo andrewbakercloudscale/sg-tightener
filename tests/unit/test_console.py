@@ -1100,7 +1100,7 @@ def _tightened(con, v):
 def test_tightening_an_icmp_type_0_rule_keeps_it_type_0(tmp_path, monkeypatch, _data_dir):
     perm = {"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
     con = _console(tmp_path, perm)
-    v = _verdict(perm)  # the review keys it 1|0|65535, as it keys every ICMP type
+    v = _verdict(perm)
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
     assert _tightened(con, v) == [("add", 0, -1, "10.1.0.0/24"), ("remove", 0, -1, "10.0.0.0/8")]
 
@@ -1110,16 +1110,16 @@ def _icmp(lo, cidr, proto="icmp", hi=-1):
     return {"IpProtocol": proto, "FromPort": lo, "ToPort": hi, **rng}
 
 
-@pytest.mark.parametrize("proto, num, a, a_fit, b, b_fit", [
-    ("icmp", "1", "10.0.0.0/8", "10.1.0.0/24", "172.16.0.0/12", "172.16.1.0/24"),
-    ("icmpv6", "58", "2001:db8:a::/48", "2001:db8:a:1::/64", "2001:db8:b::/48", "2001:db8:b:1::/64"),
+@pytest.mark.parametrize("proto, a, a_fit, b, b_fit", [
+    ("icmp", "10.0.0.0/8", "10.1.0.0/24", "172.16.0.0/12", "172.16.1.0/24"),
+    ("icmpv6", "2001:db8:a::/48", "2001:db8:a:1::/64", "2001:db8:b::/48", "2001:db8:b:1::/64"),
 ])  # fmt: skip
 def test_each_icmp_rule_is_decided_by_what_the_group_holds_from_its_own_source(tmp_path, monkeypatch, _data_dir, proto,
-                                                                              num, a, a_fit, b, b_fit):
+                                                                              a, a_fit, b, b_fit):
     type0, every = _icmp(0, a, proto), _icmp(-1, b, proto)  # one group, both kinds, two sources
     con = _console(tmp_path, type0, every)
     vs = [_verdict(type0, source=a, suggest=[a_fit]), _verdict(every, source=b, suggest=[b_fit])]
-    assert vs[0]["key"].split("|")[2:5] == vs[1]["key"].split("|")[2:5] == [num, "0", "65535"]  # the review cannot tell
+    assert [v["key"].split("|")[2:5] for v in vs] == [[proto, "0", "-1"], [proto, "-1", "-1"]]
     monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": vs})
     res = con.tighten({"account": ACCOUNT, "region": REGION})
     st = con.store()
@@ -1134,14 +1134,13 @@ def test_each_icmp_rule_is_decided_by_what_the_group_holds_from_its_own_source(t
     [_icmp(0, "10.0.0.0/8"), _icmp(-1, "10.0.0.0/8")],  # both from the verdict's source
     [_icmp(-1, "172.16.0.0/12")],  # neither: the group changed since the review saw it
 ])  # fmt: skip
-def test_an_icmp_rule_its_source_does_not_decide_is_not_guessed(tmp_path, monkeypatch, _data_dir, held):
+def test_an_icmp_rule_its_source_does_not_decide_is_not_guessed(tmp_path, _data_dir, held):
     import sg_console
 
     con = _console(tmp_path, *held)
-    v = _verdict(_icmp(0, "10.0.0.0/8"))
-    monkeypatch.setattr(con, "verdicts", lambda a, r="": {"read": True, "days": 30, "rules": [v]})
+    rule = {"direction": "in", "proto": "1", "from": 0, "to": 65535, "source": "10.0.0.0/8"}  # from a read older than 5.69.0
     with pytest.raises(sg_console.ConsoleError, match=f"{WEB}: cannot tell whether icmp 0-65535 from 10.0.0.0/8"):
-        con.tighten({"account": ACCOUNT, "region": REGION, "keys": [v["key"]]})
+        con.propose({"account": ACCOUNT, "region": REGION, "reason": "fitted", "changes": [{"group": WEB, "op": "remove", "rule": rule}]})
     st = con.store()
     try:
         assert st.requests() == []
@@ -1212,7 +1211,8 @@ def test_tighten_spells_an_icmpv6_rule_as_the_database_holds_it(tmp_path, monkey
     {"IpProtocol": "icmpv6", "FromPort": 128, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]},
     {"IpProtocol": "icmpv6", "FromPort": -1, "ToPort": -1, "Ipv6Ranges": [{"CidrIpv6": "2001:db8::/32"}]},
 ])  # fmt: skip
-def test_hit_key_spells_a_database_rule_as_the_review_keys_it(perm):
+def test_a_database_rule_and_its_verdict_share_both_keys(perm):
     (rule,) = sg_db.rules_from_permissions([perm], sg_db.IN)
-    src = rule[4]  # the review keys the rule by its own source
-    assert f"{REGION}|{sg_db.hit_key(WEB, rule)}" == _verdict(perm, source=src)["key"]
+    assert sg_db.rule_key(REGION, WEB, rule) == _verdict(perm, source=rule[4])["key"]
+    r = sg_review._rule(perm)
+    assert sg_db.hit_key(WEB, rule) == sg_db.hit_key(WEB, (sg_db.IN, r["proto"], r["from"], r["to"], rule[4]))

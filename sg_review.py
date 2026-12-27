@@ -4348,7 +4348,7 @@ def _rules_table(doc, groups, enis, accepted_rows, seen, seen_iv, lab, region_fi
                 never_ext = {k: sg_ipintel.size(sg_ipintel.intersect(never_iv, iv)) for k, iv in ext_iv.items()}
                 row = {"region": g["region"], "group": g["id"], "gname": g["name"], "vpc": g["vpc"],
                        "enis": len(g["enis"]), "ports": ports_label(rule), "proto": rule["proto"],
-                       "from": rule["from"], "to": rule["to"], "source": entry,
+                       "from": rule["from"], "to": rule["to"], "icmp": rule.get("icmp"), "source": entry,
                        "desc": (rule.get("descs") or {}).get(entry, ""), "allowed": allowed, "here": len(here),
                        "elsewhere": max(0, n_seen - len(here) - len(unattr - set(here))),
                        "unattributed": len(unattr - set(here)), "never": never,
@@ -4391,7 +4391,7 @@ def fit_model(rules: list[dict], lab) -> dict:
         keep, ok = r.pop("keep_src", None), r.pop("fit_ok", False)
         if keep is None or not ok or r["status"] not in FIT_STATUSES:
             continue
-        base = {k: r[k] for k in ("region", "group", "gname", "proto", "from", "to", "ports", "source", "desc",
+        base = {k: r[k] for k in ("region", "group", "gname", "proto", "from", "to", "icmp", "ports", "source", "desc",
                                   "allowed", "never", "status")}  # fmt: skip
         net = r["source"].split("/")[0]
         base["kind"] = "open" if sg_tightener.wide_public_v4(r["source"]) else lab(net)["cat"]
@@ -4497,7 +4497,8 @@ def _rule_row6(g, rule, entry, rows, deleted, own6, seen6, lab, logged, cut_regi
     inside = {a for a in seen6 if a in net}
     seen_nets = _subnets(inside)
     row = {"region": g["region"], "group": g["id"], "gname": g["name"], "vpc": g["vpc"], "enis": len(g["enis"]),
-           "ports": ports_label(rule), "proto": rule["proto"], "from": rule["from"], "to": rule["to"], "source": entry,
+           "ports": ports_label(rule), "proto": rule["proto"], "from": rule["from"], "to": rule["to"],
+           "icmp": rule.get("icmp"), "source": entry,
            "desc": (rule.get("descs") or {}).get(entry, ""), "v6": True, "unit": "/64", "allowed": allowed,
            "here": len(here), "elsewhere": max(0, len(inside) - len(here) - len(unattr - set(here))),
            "unattributed": len(unattr - set(here)), "never": max(0, allowed - len(seen_nets)),
@@ -6978,7 +6979,7 @@ def group_detail(doc: dict, region: str, gid: str, rules: list, start: float, en
         for nn, niv, _nr in rr["new_ivs"]:
             inside = [x for x in rr["srcs"] if (n := _ip(x)) is not None and any(a <= n <= b for a, b in niv)]
             ranges.append({"source": nn["source"], "ports": f"{nn['from']}" if nn["from"] == nn["to"] else f"{nn['from']}-{nn['to']}",
-                           "proto": nn["proto"], "size": sg_ipintel.size(niv) if niv else 0, "sources": len(inside),
+                           "proto": nn["proto"], "from": nn["from"], "to": nn["to"], "size": sg_ipintel.size(niv) if niv else 0, "sources": len(inside),
                            "flows": sum(rr["srcs"][x] for x in inside), "examples": sorted(inside, key=lambda x: -rr["srcs"][x])[:8]})  # fmt: skip
         out_rules.append({"i": rr["i"], "source": rr["source"], "action": rr["action"], "sources": len(rr["srcs"]),
                           "flows": rr["flows"], "size": sg_ipintel.size(rr["ivs"]) if rr["ivs"] else None,
