@@ -3447,7 +3447,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <table class="au-t"><thead><tr><th style="width:24%">Before</th><th style="width:24%">After</th><th style="width:9%">Change</th><th>Why</th></tr></thead><tbody>
       ${xs.map(({r, after, act, ext, next}) => `<tr><td class="was"><code>${esc(r.source)}</code> ${esc(r.ports)}<div class="muted small">${r.v6 ? "IPv6" : `${fmtN(r.addresses)} address${r.addresses === 1 ? "" : "es"}${ext ? ` · <span class="au-ext">${fmtN(ext)} internet</span>` : ""}`}${r.desc ? ` · ${esc(r.desc)}` : ""}</div></td>
         <td class="now">${after === "removed" ? "Removed" : after === "unchanged" ? '<span class="muted">Unchanged</span>' : auditAfter(r)}${after !== "removed" && after !== "unchanged" && !r.v6 ? `<div class="muted small">${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"}${ext ? ` · ${fmtN(next)} internet` : ""}</div>` : ""}</td>
-        <td><span class="au-act ${act}">${act === "off" ? "Unticked" : AU_ACT[act] || esc(act)}</span>${r.cut ? '<div class="muted small" title="Some hours of evidence hit the row limit">cut hours</div>' : ""}</td>
+        <td><span class="au-act ${act}">${act === "off" ? "Unticked" : AU_ACT[act] || esc(act)}</span>${r.cut ? '<div class="muted small" title="Some hours of evidence hit the row limit or failed to read">hours missing</div>' : ""}</td>
         <td>${esc(act === "off" ? "Its group is unticked, so this rule is not part of the proposal." : auditWhy(r, P))}${r.top && r.top.length && r.action !== "remove" ? `<div class="muted small">Seen: ${r.top.map((t) => `<code>${esc(t)}</code>`).join(" ")}${r.seen > r.top.length ? ` and ${(r.seen - r.top.length).toLocaleString(LOC)} more` : ""}</div>` : ""}</td></tr>`).join("")}
       </tbody></table></div>`; }).join("") : '<p class="muted" style="padding:16px 0">No rule matches.</p>'}</div>`;
     pagerAfter($("auditBody").querySelector(".au-list"), pg.bar);
@@ -5667,7 +5667,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   function extFix(x) {
     if (x.status === "tighten" && x.suggest.length) return `Tighten to ${x.suggest.map((c) => `<code>${esc(c)}</code>`).join(", ")}`;
     if (x.status === "unused") return "Remove: nothing used it";
-    if (x.status === "incomplete") return "Some hours were cut at the row limit: check who uses it before you change it";
+    if (x.status === "incomplete") return "Some hours were cut at the row limit or failed to read: check who uses it before you change it";
     const inside = (x.seen_from || []).length && x.seen_from.every((t) => ["internal", "datacentre"].includes(t.cat));
     if (x.open && inside) return "Only your own network uses it: restrict it to your VPC or private ranges";
     if (x.open) return x.here ? `Restrict to the ${x.here.toLocaleString(LOC)} IP address${x.here === 1 ? "" : "es"} that used it, or put it behind a load balancer or Session Manager` : "Remove, or restrict to known IP addresses";

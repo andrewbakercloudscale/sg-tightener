@@ -158,9 +158,10 @@ def _merged_rules(groups: dict[str, dict], account: str, direction: str) -> dict
 def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", instance: str = "",
                max_rules: int = sg_tightener.DEFAULT_MAX_RULES, by: str = "") -> list[dict]:  # fmt: skip
     """One plan per interface of the asset: the group it should have on its own, from its own flows."""
-    if (approved.get("flow_log_check") or {}).get("cut_hours"):
-        raise AssetError("approved.json is missing sources: some of its hours were cut at the row limit, so the new group "
-                         "could cut off a client in use")
+    check = approved.get("flow_log_check") or {}
+    if check.get("cut_hours") or check.get("failed_hours"):
+        raise AssetError("approved.json is missing sources: some of its hours were cut at the row limit or failed to read, so "
+                         "the new group could cut off a client in use")
     everyone = describe_assets(ec2)
     here = {a["eni"] for a in everyone}
     assets = [a for a in everyone if (eni and a["eni"] == eni) or (instance and a["instance"] == instance)]

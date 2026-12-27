@@ -1357,6 +1357,138 @@ def test_plan_does_not_take_an_approved_list_with_cut_hours():
         sg_assets.plan_asset(None, ACCT, demo_sg.REGION, listed, eni="eni-1")
 
 
+def _no_answer(doc, *at, st="failed"):
+    """The demo read with these slices failed, counted from the oldest (or, without ``st``, never asked for)."""
+    chunks = sorted(doc["chunks"], key=lambda c: c["s"])
+    bad = [chunks[i] for i in at]
+    doc["chunks"] = [{**c, "st": "failed", "err": "Timeout", "rows": [], "pub": []} if c in bad else c for c in chunks if st or c not in bad]
+    return sum(c["e"] - c["s"] for c in bad) / 3600
+
+
+def _statuses(doc):
+    return {(r["group"], r["source"], r["ports"]): r for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["rules"]}
+
+
+def test_no_rule_is_removed_or_narrowed_while_hours_failed_to_read():
+    """A rule used only in those hours was "Unused", and Remediate removed it: "No connection matched this rule in 90
+    days", a third of which was never seen."""
+    import sg_remediate
+
+    now = time.time()
+    full, doc = demo_sg.build_doc(ACCT, now, 90), demo_sg.build_doc(ACCT, now, 90)
+    _no_answer(doc, *range(20, 50))
+    before, after = _statuses(full), _statuses(doc)
+    assert {"tighten", "unused"} <= {r["status"] for r in before.values()}
+    assert not {"tighten", "unused"} & {r["status"] for r in after.values()} and any(r["v6"] for r in before.values())
+    assert {sg_remediate.plan_rule(r)["action"] for r in after.values()} <= {"wait", "open", "keep"}
+    held = [r for r in after.values() if r["status"] == "incomplete"]
+    assert held and all("failed to read" in r["note"] and "row limit" not in r["note"] and r["days"] < 61 for r in held)
+    region = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
+    assert region["summary"]["cut"] == [] and region["summary"]["failed"] == 30, "not cut at the row limit"
+    doc["chunks"][60]["st"] = "cut"
+    assert all("failed to read" in r["note"] and "row limit" in r["note"] for r in _statuses(doc).values() if r["status"] == "incomplete")
+
+
+@pytest.mark.parametrize("why", ["the oldest", "the newest", "held by an older slice", "another region"])
+def test_failed_hours_that_no_text_counts_hold_back_no_rule(why):
+    """What was not reached at either end is not in the days a rule is said to be unused, as if it was not asked for."""
+    now = time.time()
+    doc = demo_sg.build_doc(ACCT, now, 90)
+    if why in ("the oldest", "the newest"):
+        _no_answer(doc, *([0, 1] if why == "the oldest" else [-1, -2]))
+    else:
+        c = sorted(doc["chunks"], key=lambda c: c["s"])[30]
+        doc["chunks"].append({**c, "st": "failed", "rows": [], "pub": [], "r": "us-east-1" if why == "another region" else c["r"],
+                              "s": c["s"] + 3600, "e": c["s"] + 7200})
+    assert {r["status"] for r in _statuses(doc).values()} >= {"tighten", "unused"}
+    assert "failed_hours" not in sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]
+
+
+def test_a_region_is_held_back_by_its_own_failed_hours_only():
+    def at(region, st, *days):
+        return [{"r": region, "s": d * 86400, "e": (d + 1) * 86400, "st": st} for d in days]
+
+    read = at("eu-west-1", "ok", 0, 1, 4, 5) + at("us-east-1", "ok", 0, 5)
+    assert sg_review.missing_why(read) == {}, "hours that no read asked for"
+    assert sg_review.missing_why(read + at("us-east-1", "failed", 2, 3)) == {"us-east-1": "48.0 hours failed to read"}
+    assert sg_review.missing_why(read + at("us-east-1", "failed", 2, 3) + at("eu-west-1", "ok", 2, 3)) == {"us-east-1": "48.0 hours failed to read"}
+
+
+def test_the_details_of_a_group_do_not_speak_of_another_regions_hours():
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    doc["chunks"] = [{**c, "rows": [], "r": r, "st": "failed" if r == "us-east-1" and i == 40 else c["st"]}
+                     for r in (demo_sg.REGION, "us-east-1") for i, c in enumerate(sorted(doc["chunks"], key=lambda c: c["s"]))]
+    gid = next(r["group"] for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["rules"] if r["status"] == "unused")
+    lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+    got = sg_review.group_detail(doc, demo_sg.REGION, gid, [], lo, hi)
+    assert not got["cut"] and "can be removed" in " ".join(got["hints"])
+
+
+def test_days_before_a_flow_log_existed_are_not_days_without_a_connection():
+    now = time.time()
+    doc = demo_sg.build_doc(ACCT, now, 90)
+    for f in doc["regions"][demo_sg.REGION]["snapshot"]["flow_logs"]:
+        f["created"] = now - 10 * 86400
+    unused = [r for r in _statuses(doc).values() if r["status"] == "unused"]
+    assert unused and all(9 < r["days"] < 11 for r in unused)
+
+
+def test_days_never_read_are_not_days_without_a_connection():
+    """Read for a week in spring and a week in summer, it was unused "in 90 days"."""
+    import sg_remediate
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    _no_answer(doc, *range(20, 50), st="")
+    unused = [r for r in _statuses(doc).values() if r["status"] == "unused"]
+    assert unused and all(59 < r["days"] < 62 and r["note"] == f"No connection matched this rule in {r['days']:.0f} days" for r in unused)
+    kept, days = sg_remediate.window(doc, 90)
+    assert len(kept["chunks"]) > 30 and 58 < days < 62
+    assert sg_review.approved(doc, demo_sg.REGION)["days"] in (60, 61)
+
+
+def test_no_text_says_that_nothing_uses_a_rule_while_hours_failed_to_read():
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    _no_answer(doc, 40)
+    for c in doc["chunks"]:
+        c["rows"] = []
+    rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
+    gid = next(r["group"] for r in rep["rules"] if r["status"] == "incomplete")
+    lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+    details = " ".join(sg_review.group_detail(doc, demo_sg.REGION, gid, [], lo, hi)["hints"])
+    found = " ".join(p["reason"] for p in rep["posture"])
+    assert "can be removed" not in details and "failed to read" in details
+    assert "nothing would notice" not in found and "failed to read" in found
+
+
+def test_plan_does_not_take_an_approved_list_with_failed_hours():
+    import sg_assets
+    import sg_tightener
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    hours = _no_answer(doc, 40, 41)
+    listed = sg_review.approved(doc, demo_sg.REGION)
+    assert listed["flow_log_check"]["failed_hours"] == hours == 48 and any("48.0 hours failed to read" in w for w in listed["flow_log_check"]["warnings"])
+    with pytest.raises(SystemExit, match="48.0 hours.*failed to read.*--no-coverage-check"):
+        sg_tightener.plan_from_approved(listed, demo_sg.REGION)
+    with pytest.raises(sg_assets.AssetError, match="failed to read"):
+        sg_assets.plan_asset(None, ACCT, demo_sg.REGION, listed, eni="eni-1")
+
+
+def test_a_failed_hour_on_the_windows_edge_holds_back_the_window():
+    """The older slice, cut, lies across the start of the window and is left out of it with its mark; the hours read again
+    are in it, and one of those failed."""
+    import sg_remediate
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    end = max(c["e"] for c in doc["chunks"])
+    old = next(c for c in doc["chunks"] if c["s"] < end - 30 * 86400 < c["e"])
+    old["st"], bad = "cut", old["e"] - 7200
+    doc["chunks"] += [{**old, "s": s, "e": s + 3600, "rows": [], "pub": [], "st": "failed" if s == bad else "ok"} for s in range(old["s"], old["e"], 3600)]
+    w, _days = sg_remediate.window(doc, 30)
+    assert old not in w["chunks"]
+    assert not {"tighten", "unused"} & {r["status"] for r in sg_review.build(w, "24h", "", demo_sg.INTERNAL)["rules"]}
+
+
 def test_open_to_everyone_narrows_except_on_a_public_load_balancers_web_ports(report):
     """Owner, 2026-11-25: 0.0.0.0/0 narrows to the sources seen, like any public range, except on an internet-facing
     load balancer's 80/443, whose users cannot be listed (a VPC endpoint's group was left open)."""

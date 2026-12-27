@@ -2499,15 +2499,16 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     is False. The plan records which in ``coverage_checked``.
     """
     check = approved.get("flow_log_check") or {}
-    resources, cut = check.get("resources"), check.get("cut_hours")
-    if cut:
+    resources = check.get("resources")
+    missing = [f"{check[k]:.1f} hours of its flow logs {why}" for k, why in (
+        ("cut_hours", "were cut at the row limit (sg_review keeps the busiest rows of an hour that holds more than a query returns)"),
+        ("failed_hours", "failed to read (sg_review read tries them again)")) if check.get(k)]  # fmt: skip
+    if missing:
         if coverage_check:
-            raise SystemExit(
-                f"approved.json is missing sources: {cut:.1f} hours of its flow logs were cut at the row limit (sg_review "
-                "keeps the busiest rows of an hour that holds more than a query returns), so plan would revoke rules that "
-                "may be in use. Pass --no-coverage-check to plan with it anyway.")
-        LOG.warning("--no-coverage-check: %.1f hours of approved.json's flow logs were cut at the row limit, so a rule in "
-                    "use may be planned as unused. Review removed_without_evidence closely.", cut)
+            raise SystemExit(f"approved.json is missing sources: {' and '.join(missing)}, so plan would revoke rules that "
+                             "may be in use. Pass --no-coverage-check to plan with it anyway.")
+        LOG.warning("--no-coverage-check: approved.json is missing sources: %s, so a rule in use may be planned as unused. "
+                    "Review removed_without_evidence closely.", " and ".join(missing))
     if resources is None:
         if coverage_check:
             raise SystemExit(
@@ -2539,12 +2540,12 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
         )
         plan = build_plan(sgs, approved["ips"], interfaces=interfaces, region=region, skip=skip, **kw)
         plan["unread_objects"] = warn_unread(approved, "approved.json")
-        plan["coverage_checked"] = resources is not None and not cut
+        plan["coverage_checked"] = resources is not None and not missing
         return plan
     plan = build_plan(sgs, approved["ips"], flows=flows,
                       interfaces=interfaces, region=region, skip=skip, **kw)
     plan["unread_objects"] = warn_unread(approved, "approved.json")
-    plan["coverage_checked"] = resources is not None and not cut
+    plan["coverage_checked"] = resources is not None and not missing
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "

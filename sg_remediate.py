@@ -189,7 +189,7 @@ def window(doc: dict, days: int, start: float | None = None, end: float | None =
     ok = [c for c in kept if c.get("st") in ("ok", "cut")]
     if not ok:
         return {**doc, "chunks": kept}, 0.0
-    return {**doc, "chunks": kept}, round((max(c["e"] for c in ok) - min(c["s"] for c in ok)) / DAY, 1)
+    return {**doc, "chunks": kept}, round(sum(b - a for a, b in sg_review._span_union([(c["s"], c["e"]) for c in ok])) / DAY, 1)
 
 
 def plan(doc: dict, days: int, groups: dict, assets: dict, start: float | None = None,

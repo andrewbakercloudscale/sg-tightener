@@ -666,7 +666,10 @@ Each rule gets one of these statuses:
   An IPv6 range is counted in **/64 subnets** (one client network each, since a client's own IPv6
   address changes within its /64): it is to tighten when wider than a /64 with subnets never seen,
   and the suggestion keeps the /64 of every address seen. `::/0` is listed as open to all.
-- **Unused**: nothing matched the rule in the evidence window.
+- **Unused**: nothing matched the rule in the evidence window. The note says in how many days: those that were
+  read, without the time between two reads that no read asked for.
+- **Incomplete**: hours in the region were cut at the row limit or failed to read, so a source can be missing. The
+  rule is left as it is. Hours that failed are tried again by the next `read` whose `--days` reaches back to them.
 - **Open to all**
 - **In use**
 - **Not logged**: some of the group's interfaces have no flow log.
@@ -678,7 +681,8 @@ the suggestions straight into the usual sg-tightener flow:
 python sg_tightener.py plan --region eu-west-1 --approved approved.json --out plan.json
 ```
 
-`plan` does not take a file with hours cut at the row limit (`flow_log_check.cut_hours`): sources can be missing from it.
+`plan` does not take a file with hours cut at the row limit (`flow_log_check.cut_hours`) or that failed to read
+(`flow_log_check.failed_hours`): sources can be missing from it.
 
 ### Extract rule
 
