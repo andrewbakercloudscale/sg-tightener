@@ -94,14 +94,14 @@ Four more kinds need a rule of their own:
 
 ## When there is no suggestion
 
-`build_plan` holds back a group that is on no interface, that is only on unattached interfaces and saw no traffic, or that only scanners or answers reached, if you pass `flows`, `interfaces` and `scanners`. It also accepts `flows=None` and `interfaces=None`, and then plans without those checks. The refusals about flow-log coverage and PrivateLink belong to the CLI's `plan` command. A platform that calls `build_plan` gets none of them, so put them in one wrapper that every plan goes through, and refuse a call without flows or interfaces there.
+`build_plan` holds back a group that is on no interface, that is only on unattached interfaces and saw no traffic, that has attached interfaces of which none wrote a flow-log record, or that only scanners or answers reached, if you pass `flows`, `interfaces`, `logged` and `scanners`. `logged` is the ids of the interfaces that wrote any record in the window, `NODATA` included. It also accepts `None` for `flows`, `interfaces` and `logged`, and then plans without those checks. The refusals about flow-log coverage and PrivateLink belong to the CLI's `plan` command. A platform that calls `build_plan` gets none of them, so put them in one wrapper that every plan goes through, and refuse a call without `flows`, `interfaces` or `logged` there.
 
 **Refuse the whole account and Region when** interface or flow-log coverage data is missing, an input is too old (example: 48 hours), or a day of the window is missing for one of its VPCs. When the PrivateLink endpoint services cannot be read, hold back every group on a Network Load Balancer.
 
 **Hold a group back, with its reason, when:**
 
 - it is on no interface, or only on interfaces attached to nothing. Its rules start to work when something attaches it, so still show it to the owner;
-- no client was seen: no traffic at all, or only scanners or answers. `build_plan` holds back only the second kind. For the first it plans to remove every wide rule;
+- no client was seen: no traffic at all, or only scanners or answers. `build_plan` holds back only the second kind. For the first it plans to remove every wide rule, unless none of the group's attached interfaces wrote a record;
 - one of its interfaces is not covered by a flow log, or lost too many records;
 - none of its interfaces wrote anything at all in the window. Give this as the reason, and not "no traffic was seen": its machines may be stopped;
 - it is on a load balancer behind a PrivateLink endpoint service. The provider's flow log doesn't show the consumers;
