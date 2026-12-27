@@ -1246,7 +1246,7 @@ details.xr-fold > summary { margin: 0 0 10px; }
     const rep = state.rep;
     const all = rep.posture || [];
     const er = rep.egress_read || {};
-    const egressNote = er.slices ? `<p class="small muted">Outbound read in ${plural(er.slices, "slice")} of this range.</p>` : `<p class="small muted">Outbound connections were not read: run <code>sg_review.py read --egress</code> to fit outbound rules and catch connections out to Tor or scanners.</p>`;
+    const egressNote = er.slices ? `<p class="small muted">Outbound read for ${er.hours} of the ${er.of} hours read in this range.</p>` : `<p class="small muted">Outbound connections were not read: run <code>sg_review.py read --egress</code> to fit outbound rules and catch connections out to Tor or scanners.</p>`;
     if (!all.length) {
       $("#postureFilter").innerHTML = "";
       $("#posture").innerHTML = `<p class="muted">Nothing found: no open rule reachable from the internet, no wide IPv6 rule, no default group in use, no trust in another account's group and no stale reference.</p>${egressNote}`;

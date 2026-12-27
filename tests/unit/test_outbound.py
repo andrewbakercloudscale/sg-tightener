@@ -16,6 +16,9 @@ def _env(tmp_path, monkeypatch):
     ipintel.set_data_dir(old)
 
 
+HOUR = {"r": "eu-west-1", "s": 0, "e": 3600, "st": "ok"}
+
+
 def _rule(proto="-1", lo=0, hi=65535, cidrs=(), refs=(), xrefs=(), pls=()):
     return {"proto": proto, "from": lo, "to": hi, "cidrs": list(cidrs), "cidrs6": [], "refs": list(refs),
             "xrefs": list(xrefs), "pls": list(pls)}
@@ -75,7 +78,7 @@ def test_outbound_fixes_name_the_group_assets_and_what_the_rule_should_be(monkey
     allow = next(r for r in g["rules"] if r["dest"] == "0.0.0.0/0")
     assert allow["how"] == "read" and "every protocol" in allow["why"] and allow["allow_all"]
     # once outbound flow logs are read, the fix is the rules actually used, with the commands
-    doc["chunks"] = [{"egr": [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40], ["10.1.0.5", "10.20.0.4", "eni-a", "6", 1433, 5]]}]
+    doc["chunks"] = [{**HOUR, "egr": [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40], ["10.1.0.5", "10.20.0.4", "eni-a", "6", 1433, 5]]}]
     f = sg_review.egress_fixes(doc)
     rules = {r["dest"]: r for r in f["groups"][0]["rules"]}
     assert rules["0.0.0.0/0"]["how"] == "narrow"
@@ -89,10 +92,27 @@ def test_narrowing_an_outbound_icmp_rule_revokes_the_type_the_group_holds(monkey
     # type 0 with any code is saved as 0-65535, as all ICMP is: only the rule's own "icmp" tells them apart
     reply = sg_review._rule({"IpProtocol": "icmp", "FromPort": 0, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]})
     doc = _doc([{**_rule(), **reply}])
-    doc["chunks"] = [{"egr": [["10.1.0.5", "203.0.113.9", "eni-a", "1", 0, 40]]}]
+    doc["chunks"] = [{**HOUR, "egr": [["10.1.0.5", "203.0.113.9", "eni-a", "1", 0, 40]]}]
     (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
     revoke = next(ln for ln in r["cli"].splitlines() if "revoke-security-group-egress" in ln)
     assert "'IpProtocol=icmp,FromPort=0,ToPort=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'" in revoke
     # what is added back is fitted to flow logs, which do not record the type: all ICMP to what was reached
     (add,) = [ln for ln in r["cli"].splitlines() if "authorize-security-group-egress" in ln]
     assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=203.0.113.9/32}]'" in add
+
+
+def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_region(monkeypatch):
+    """Slices read without outbound stay beside those read with it: how much of the read the advice rests on is said."""
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
+
+    def fix(*chunks):
+        doc["chunks"] = [{**HOUR, **c} for c in chunks]
+        (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+        return r["how"], r["fix"]
+
+    plain, two = {"e": 90 * 86400}, {"e": 7200, "egr": []}
+    how, text = fix(plain, two)
+    assert how == "remove" and "2 hours of outbound flow logs" in text
+    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}):
+        assert fix(plain, other)[0] == "read", "no outbound was read there: nothing says the rule is unused"

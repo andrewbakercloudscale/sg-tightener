@@ -245,8 +245,9 @@ The sixth section checks the configuration itself, whatever traffic flowed. Filt
 | Hygiene | **Unused open group**: a group open to the internet that no interface uses | Low |
 
 Critical, high and medium findings join **Needs attention**. Outbound data costs about half as much
-again per read, so it is off by default: `read --egress` turns it on for that account, and the next
-`read` reads the slices it already has again with outbound added.
+again per read, so it is off by default: `read --egress` turns it on for that account once you accept the
+cost. The hours of its `--days` already read are read again with outbound added, and stay as they are until
+then. Older hours stay, without outbound.
 
 ### Who each address is
 

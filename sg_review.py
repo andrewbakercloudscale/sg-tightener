@@ -1691,9 +1691,12 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
     # bytes without its hours would raise the price of every read. The higher of the two rates, so that a failure
     # that scanned little does not make every read look cheap to --max-cost.
     read = [c for c in doc["chunks"] if c["st"] in ("ok", "cut")]
+    outbound = doc.get("egress") and any("egr" in c and c["b"] for c in doc["chunks"])
+    if outbound:  # not measured on the slices read before, without the outbound query
+        read = [c for c in read if "egr" in c]
     rates = [rate_of(read), rate_of(read + [c for c in doc["chunks"] if c["st"] == "failed" and c["b"]])]
     rate = max([r for r in rates if r is not None], default=None)
-    if rate is not None and doc.get("egress") and not any("egr" in c for c in doc["chunks"]):
+    if rate is not None and doc.get("egress") and not outbound:
         rate *= 1.5  # measured without the outbound query, which scans the same log again
     out = []
     regions = [r for r, x in doc["regions"].items() if x.get("query_sets")] or list(regions)
@@ -1701,7 +1704,7 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
         missing = 0
         for r in regions:
             have = [(c["s"], c["e"]) for c in doc["chunks"] if c["r"] == r and c["st"] in ("ok", "cut")
-                    and not coarse_cut(c) and not missed_groups(doc, c)]  # cut hours are read again
+                    and not read_again(doc, c)]
             missing += sum(e - s for s, e in plan(now, days, have))
         est = rate * missing if rate is not None else None
         out.append({"days": days, "missing_hours": round(missing / HOUR, 1), "bytes": est,
@@ -2758,7 +2761,8 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
         "pl_inventory": pl_inventory,
         "posture": posture,
         "drift": drift,
-        "egress_read": {"slices": egress_read, "on": bool(doc.get("egress"))},
+        "egress_read": {"slices": egress_read, "on": bool(doc.get("egress")), "of": _hours([c for _, c, _ in view]),
+                        "hours": _hours([c for _, c, _ in view if "egr" in c])},  # fmt: skip
         "summary": {
             "privatelink": {k: sum(1 for p in privatelink if p["sev"] == k) for k in SEVERITIES},
             "posture": {k: sum(1 for p in posture if p["sev"] == k) for k in SEVERITIES},
@@ -4142,7 +4146,7 @@ def _egress_items(region, gid, g, mine, enis, groups, egress_seen, lab) -> list[
         + (f" Its interfaces are also in {', '.join(also)}, whose outbound is open too: outbound rules add up, so "
            "narrow those as well." if also else ""),
         f"Replace the open outbound rule with these {n} rule(s), after checking a full business cycle was read "
-        "(month-end jobs, backups).", region, gname, cli, group=gid,
+        "with outbound (month-end jobs, backups).", region, gname, cli, group=gid,
         extra={"fit": [{"proto": str(p), "port": port, "cidrs": c, "note": note} for p, port, c, note in rules]}))
     return out
 
@@ -4748,7 +4752,7 @@ def each_region(fn, regions: Sequence[str], workers: int = REGION_WORKERS) -> li
 def plan_read(sess, doc: dict, regions: Sequence[str], days: int, now: float, say=LOG.info,
               regroup: bool = True) -> list[tuple]:
     """Take each region's snapshot and rule history into ``doc`` (the regions at once) and return the
-    slices still to read. ``regroup`` False leaves hours that missed log groups (missed_groups) to a later read."""
+    slices still to read. ``regroup`` False leaves hours read without some log groups or outbound traffic to a later read."""
     safe = SafeSession(sess)
 
     def fetch(region):
@@ -4780,11 +4784,9 @@ def plan_read(sess, doc: dict, regions: Sequence[str], days: int, now: float, sa
         if not qsets:
             LOG.warning("%s: no VPC flow log in CloudWatch Logs with source, target, port, action and interface", region)
             continue
-        if doc.get("egress"):  # slices read before outbound was asked for are read again, with it
-            doc["chunks"] = [c for c in doc["chunks"] if c["r"] != region or "egr" in c]
         drop_stale_tails(doc, region, now)
         have = [(c["s"], c["e"]) for c in doc["chunks"] if c["r"] == region and c["st"] in ("ok", "cut")
-                and not c.get("tail") and not coarse_cut(c) and not (regroup and missed_groups(doc, c))]  # fmt: skip
+                and not c.get("tail") and not (read_again(doc, c) if regroup else coarse_cut(c))]  # fmt: skip
         vpcs = _vpc_ranges(entry["snapshot"])
         span = None if _whole(entry) else entry.get("slice")  # how short slices had to be to fit the row limit
         tasks += [(region, a, b, qsets, vpcs) for s, e in plan(now, days, have) for a, b in _pieces(s, e, span)]
@@ -4837,6 +4839,12 @@ def missed_groups(doc: dict, c: dict) -> bool:
     # hour Athena could read now is read again too: once, and through Athena
     qsets = (doc["regions"].get(c["r"]) or {}).get("query_sets") or []
     return any(len(q.get("groups") or []) > INSIGHTS_MAX_GROUPS for q in qsets)
+
+
+def read_again(doc: dict, c: dict) -> bool:
+    """A slice whose hours are to be read again: cut (coarse_cut), without some log groups (missed_groups), or
+    without outbound traffic in an account now read with it. It stays until they have been (_drop_read_again)."""
+    return coarse_cut(c) or missed_groups(doc, c) or bool(doc.get("egress") and "egr" not in c)
 
 
 def _whole(entry: dict) -> bool:
@@ -4989,16 +4997,16 @@ def run_read(sess, doc: dict, tasks: list[tuple], days: int, now: float, cancell
 
 
 def _drop_read_again(doc: dict, region: str, s: int, e: int) -> None:
-    """Drop the older slices in [s, e) that are to be read again (cut finer, or with the log groups they missed) once
-    all their hours have been. Until then one stays beside the new pieces: its connections count twice in those hours,
-    where dropped it would leave hours that no slice holds. Hours past the log group's
-    retention are not read again: the older slice has the only rows there are."""
+    """Drop the older slices in [s, e) that are to be read again (read_again) once all their hours have been. Until
+    then one stays beside the new pieces: its connections count twice in those hours, where dropped it would leave
+    hours that no slice holds. Hours past the log group's retention are not read again: the older slice has the only
+    rows there are."""
     # shortcut: a slice partly past the retention does replace one, without the rows of that part
     mine = [c for c in doc["chunks"] if c["r"] == region and c["st"] != "failed"]
-    older = [c for c in mine if c["s"] < e and c["e"] > s and (coarse_cut(c) or missed_groups(doc, c))]
+    older = [c for c in mine if c["s"] < e and c["e"] > s and read_again(doc, c)]
     if not older:
         return
-    new = sorted((c["s"], c["e"]) for c in mine if not c.get("gone") and not coarse_cut(c) and not missed_groups(doc, c))
+    new = sorted((c["s"], c["e"]) for c in mine if not c.get("gone") and not read_again(doc, c))
     done = []
     for c in older:
         at = c["s"]
@@ -5192,13 +5200,18 @@ def cmd_read(args) -> int:
             name = ""
     doc = load_for_read(account) or new_doc(account, name)
     doc["name"] = name or doc.get("name", "")
-    if getattr(args, "egress", False) and not doc.get("egress"):
+    first = getattr(args, "egress", False) and not doc.get("egress")
+    if first:
         doc["egress"] = True
         LOG.info("outbound connections are read from now on (a third query per slice, about half as much again); "
-                 "slices read before without them are read again")
+                 "hours of the last %d days read without them are read again", args.days)
     now = time.time()
     tasks = plan_read(sess, doc, regions, args.days, now)
+    if first and tasks:  # saved as on by the read itself: not when its cost is refused below
+        doc["egress"] = False
     save(doc)
+    if first:
+        doc["egress"] = True
     if not tasks:
         LOG.info("nothing to read: the last %d days are already read in %s", args.days, ", ".join(regions))
         _say_cut(doc, regions, now - args.days * DAY)
@@ -6255,7 +6268,8 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
     logs (`read --egress`) of the group's interfaces when they were read, else from what the rule reaches."""
     summ = egress_summary(doc, names, top=None)
     pf = tighten_prefs()
-    egress_read = any("egr" in c for c in doc.get("chunks") or [])
+    read = [c for c in doc.get("chunks") or [] if "egr" in c and c["st"] != "failed"]
+    egress_read = {r: _hours([c for c in read if c["r"] == r]) for r in {c["r"] for c in read}}
     seen: dict[str, dict] = {}  # eni -> (proto, port) -> destination -> flows
     for c in doc.get("chunks") or []:
         for _src, dst, eni, proto, dport, flows in c.get("egr") or []:
@@ -6329,11 +6343,12 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
                 f"{u['proto']} {u['port']} to {', '.join(u['cidrs'][:4])}{' …' if len(u['cidrs']) > 4 else ''}" for u in should[:8]) \
                 + (f"; and {len(should) - 8} more port(s)" if len(should) > 8 else "") + "."
             how = "narrow"
-        elif egress_read and mine:
-            what = "Nothing used it in the outbound flow logs read: remove it (after checking a full business cycle was read, such as month-end jobs and backups)."
+        elif egress_read.get(r["region"]) and mine:
+            what = (f"Nothing used it in the {egress_read[r['region']]:,g} hours of outbound flow logs read: remove it (after checking "
+                    "a full business cycle was read, such as month-end jobs and backups).")
             how = "remove"
         else:
-            what = ("Not known yet what it uses: outbound flow logs were not read for this account. Re-read it with "
+            what = ("Not known yet what it uses: outbound flow logs were not read for this region. Re-read it with "
                     "outbound traffic (read --egress), then this shows the exact rules. Meanwhile: " + advice[r["cls"]])
             how = "read"
         why = {"all protocols and ports": "it allows every protocol and every port",
@@ -6350,7 +6365,7 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
                            "cli": "\n".join([*add, revoke] if revoke else add)})  # fmt: skip
     sevr = {"high": 0, "medium": 1, "low": 2}
     out = sorted(groups.values(), key=lambda g: (min(sevr.get(r["sev"], 3) for r in g["rules"]), -g["nassets"], g["gname"]))
-    return {"account": doc.get("account", ""), "name": doc.get("name", ""), "egress_read": egress_read,
+    return {"account": doc.get("account", ""), "name": doc.get("name", ""), "egress_read": bool(egress_read),
             "groups": out, "rules": sum(len(g["rules"]) for g in out), "by": summ["by"]}
 
 
