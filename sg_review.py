@@ -2218,7 +2218,7 @@ def _digest(c: dict, relevant, covers: dict, cat) -> dict:
     pu: dict = {}
     rej: list = []
     for src, dst, eni, proto, dport, action, flows in c["rows"]:  # millions of rows: each step here counts
-        if not src or not relevant(eni, src, dst):
+        if not src or not relevant(eni, dst):
             continue
         if action == "ACCEPT":
             if dport >= EPHEMERAL and not covers[(eni, proto, dport)]:  # worked out for every row in _whole_read
@@ -2277,7 +2277,7 @@ def _whole_read(chunks: list, relevant, groups: dict, enis: dict, covers: dict, 
             fs = first_seen.get(src)
             if fs is None or cs < fs:
                 first_seen[src] = cs
-            if action != "ACCEPT" or not relevant(eni, src, dst):
+            if action != "ACCEPT" or not relevant(eni, dst):
                 continue
             ak = (src, dst, eni, str(proto), dport)
             x = accepted.get(ak)
@@ -2352,14 +2352,11 @@ def build(doc: dict, range_key: str = "1m", onprem: str = "", internal: str = ""
             for eid in ep.get("enis") or []:
                 if eid in enis and ep.get("service"):
                     enis[eid]["svc"] = ep["service"]
-    eni_ips = {eid: {*e["ips"], *(e.get("ipv6") or [])} for eid, e in enis.items()}  # built once, not per row
     covers: dict[tuple, bool] = share.setdefault("covers", {})  # (interface, protocol, port) -> a rule lets it in
 
     to_it: dict[tuple, bool] = share.setdefault("to_it", {})  # (interface, destination) -> traffic to it; rows repeat
 
-    def relevant(eni_id, src, dst) -> bool:
-        if src in eni_ips.get(eni_id, ()):
-            return False  # the interface's own outbound record
+    def relevant(eni_id, dst) -> bool:
         k = (eni_id, dst)
         r = to_it.get(k)
         if r is None:
@@ -4729,9 +4726,9 @@ def approved(doc: dict, region: str) -> dict:
             continue
         for src, dst, eni, proto, dport, action, _f in c["rows"]:
             e = enis.get(eni)
-            if action != "ACCEPT" or not src or (e is not None and src in (*e["ips"], *(e.get("ipv6") or ()))):
-                continue  # its own calls out. A client on another interface of the account is a client
-            if e is not None:
+            if action != "ACCEPT" or not src:
+                continue
+            if e is not None:  # the interface's own calls out go to an address it does not hold
                 if (eni, dst) not in to_it:
                     to_it[eni, dst] = _holds(e, dst)
                 if not to_it[eni, dst]:

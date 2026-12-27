@@ -283,6 +283,28 @@ def test_a_client_in_the_account_of_a_server_that_was_replaced_counts_too():
     assert added == {(5432, 5432, "10.9.0.2/32")}
 
 
+def test_a_refused_client_is_not_on_the_list():
+    group, interfaces, snap = _estate(443)
+    doc = sg_review.new_doc(ACCT, "test")
+    doc["regions"]["eu-west-1"] = {"snapshot": snap}
+    rows = [["10.1.2.3", "10.9.0.1", "eni-server", "6", 443, "REJECT", 5], ["10.1.2.4", "10.9.0.1", "eni-server", "6", 443, "ACCEPT", 5]]
+    doc["chunks"] = [{"r": "eu-west-1", "s": 0, "e": 86400, "st": "ok", "b": 0, "rows": rows}]
+    assert sg_review.approved(doc, "eu-west-1")["ips"] == ["10.1.2.4"]
+
+
+def test_a_port_from_32768_up_counts_for_the_rules_of_its_own_interface_and_protocol():
+    rule = lambda proto, lo, hi: sg_review._rule({"IpProtocol": proto, "FromPort": lo, "ToPort": hi, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]})
+    _, _, snap = _estate()
+    snap["groups"]["sg-1"]["rules"] = [rule("tcp", 40000, 40000), rule("udp", 50000, 50000)]
+    snap["groups"]["sg-2"] = {"name": "other", "vpc": "vpc-1", "rules": [rule("tcp", 60000, 60000)], "egress": []}
+    doc = sg_review.new_doc(ACCT, "test")
+    doc["regions"]["eu-west-1"] = {"snapshot": snap}
+    rows = [["10.1.2.3", "10.9.0.1", "eni-server", proto, HIGH, "ACCEPT", 5] for proto in ("6", "17")] + [["10.1.2.4", "10.9.0.77", "eni-gone", "6", HIGH, "ACCEPT", 5]]
+    doc["chunks"] = [{"r": "eu-west-1", "s": 0, "e": 86400, "st": "ok", "b": 0, "rows": rows}]
+    got = {(f["src"], f["protocol"], f["dstport"]) for f in sg_review.approved(doc, "eu-west-1")["flows"]}
+    assert got == {("10.1.2.3", 6, 40000), ("10.1.2.3", 17, 50000), ("10.1.2.4", 6, 40000), ("10.1.2.4", 6, 60000)}
+
+
 def test_replies_that_no_rule_admits_are_not_clients():
     _, removed, added, listed, _ = _page_and_plan(_estate(443), [("10.1.2.3", "10.9.0.1", "eni-server", "6", 443), ("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
     assert listed["ips"] == ["10.1.2.3"] and removed == set() and added == {(443, 443, "10.1.2.3/32")}
