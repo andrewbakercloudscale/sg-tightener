@@ -376,7 +376,7 @@ def test_stop_cancels_the_running_queries_and_keeps_only_whole_slices():
 
 
 def test_a_region_too_busy_for_any_split_is_read_in_whole_slices_after_the_first():
-    """plsapp af-south-1 overflowed 10,000 rows even per minute: the read split every slice to 11,517 one-minute
+    """One region overflowed 10,000 rows even per minute: the read split every slice to 11,517 one-minute
     queries, about 14 hours and US$195 (each minute query scans ~4x the bytes per hour), and was still cut."""
     logs = _FakeLogs()
     logs.fits = 10  # nothing fits
@@ -1265,7 +1265,7 @@ def test_reads_saved_before_replies_were_folded_are_folded_once():
 
 def test_hours_cut_at_the_row_limit_still_narrow_the_rule():
     """Owner, 2026-11-25: Remediate shows the least exposure the evidence allows. Hours cut at 10,000 rows used to
-    turn every rule in the region into "incomplete" and leave it as it was (891M addresses kept in aws-prd-plrdoc).
+    turn every rule in the region into "incomplete" and leave it as it was (891M addresses kept in one account).
     Now the rule narrows to the sources read, and is marked cut so the page says so."""
     doc = demo_sg.build_doc(ACCT, time.time(), 90)
     for c in doc["chunks"]:
@@ -1280,7 +1280,7 @@ def test_hours_cut_at_the_row_limit_still_narrow_the_rule():
 
 def test_open_to_everyone_narrows_except_on_a_public_load_balancers_web_ports(report):
     """Owner, 2026-11-25: 0.0.0.0/0 narrows to the sources seen, like any public range, except on an internet-facing
-    load balancer's 80/443, whose users cannot be listed (aws-prd-plrdoc's VPC endpoint group was left open)."""
+    load balancer's 80/443, whose users cannot be listed (a VPC endpoint's group was left open)."""
     _, rep = report
     by = {(r["gname"], r["source"]): r for r in rep["rules"]}
     assert by[("public-alb", "0.0.0.0/0")]["status"] == "open"
