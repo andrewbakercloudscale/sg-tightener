@@ -81,7 +81,7 @@ def test_outbound_fixes_name_the_group_assets_and_what_the_rule_should_be(monkey
     doc["chunks"] = [{**HOUR, "egr": [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40], ["10.1.0.5", "10.20.0.4", "eni-a", "6", 1433, 5]]}]
     f = sg_review.egress_fixes(doc)
     rules = {r["dest"]: r for r in f["groups"][0]["rules"]}
-    assert rules["0.0.0.0/0"]["how"] == "narrow"
+    assert rules["0.0.0.0/0"]["how"] == "narrow" and "what 1 hour(s) of outbound flow logs saw" in rules["0.0.0.0/0"]["fix"]
     assert {(u["proto"], u["port"]) for u in rules["0.0.0.0/0"]["should"]} == {("tcp", 443), ("tcp", 1433)}
     assert rules["10.0.0.0/8"]["should"] == [{"proto": "tcp", "port": 1433, "cidrs": ["10.20.0.4/32"], "dests": 1, "flows": 5}]
     assert "revoke-security-group-egress" in rules["10.0.0.0/8"]["cli"] and "authorize-security-group-egress" in rules["10.0.0.0/8"]["cli"]
@@ -113,6 +113,6 @@ def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_reg
 
     plain, two = {"e": 90 * 86400}, {"e": 7200, "egr": []}
     how, text = fix(plain, two)
-    assert how == "remove" and "2 hours of outbound flow logs" in text
-    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}):
+    assert how == "remove" and "2 hour(s) of outbound flow logs" in text
+    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}, {**two, "gone": 1}, {**two, "noegr": 1}):
         assert fix(plain, other)[0] == "read", "no outbound was read there: nothing says the rule is unused"

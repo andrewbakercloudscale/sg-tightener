@@ -680,10 +680,9 @@ def test_a_first_read_with_outbound_keeps_every_slice_until_it_is_read_again(ans
         return answer != "no"
 
     monkeypatch.setattr(sg_review, "_confirm", confirm)
-    args = argparse.Namespace(regions="eu-west-1", days=1, profile=None, logs_profile=None, name="x", egress=True, yes=False)
     with caplog.at_level("INFO", logger=sg_review.LOG.name):
         try:
-            assert sg_review.cmd_read(args) == (answer != "yes")
+            assert sg_review.cmd_read(READ_EGRESS) == (answer != "yes")
         except KeyboardInterrupt:
             assert answer == "ctrl-c"
     doc = sg_review.load(account)
@@ -693,6 +692,48 @@ def test_a_first_read_with_outbound_keeps_every_slice_until_it_is_read_again(ans
     assert (START + lately * 3600 in read) is (answer == "yes")
     assert bool(doc.get("egress")) is (answer in ("refused", "yes")), "a later read costs more than was agreed to"
     assert "cost unknown" not in caplog.text, "measured by the slices already read"
+
+
+READ_EGRESS = argparse.Namespace(regions="eu-west-1", days=1, profile=None, logs_profile=None, name="x", egress=True, yes=False)
+
+
+def test_an_hour_another_read_took_without_outbound_meanwhile_is_not_held_twice(monkeypatch):
+    """Outbound is not saved as on until its cost is accepted: a watch or console read in between still reads without it."""
+    now = START + 2 * DAY + 1800
+    monkeypatch.setattr(sg_review.time, "time", lambda: now)
+    account = _plain_account(monkeypatch, _PagedLogs())
+
+    def confirm(_prompt):
+        doc = sg_review.load_for_read(account)
+        tasks = sg_review.plan_read(None, doc, ["eu-west-1"], 1, now)
+        sg_review.save(doc)
+        sg_review.run_read(sg_review._session(None), doc, tasks, 1, now, keep_rows=False)
+        return True
+
+    monkeypatch.setattr(sg_review, "_confirm", confirm)
+    assert sg_review.cmd_read(READ_EGRESS) == 0
+    held = [c["s"] for c in sg_review.load(account)["chunks"]]
+    assert len(held) == 2 * len(set(held)), "nothing was read meanwhile"
+    assert sg_review.cmd_read(READ_EGRESS) == 0  # nothing left to read, and the hours are put right
+    chunks = sg_review.load(account)["chunks"]
+    assert sorted(c["s"] for c in chunks) == sorted(set(held)) and all("egr" in c for c in chunks)
+
+
+def test_a_first_read_with_outbound_that_costs_nothing_turns_it_on(monkeypatch):
+    account = _plain_account(monkeypatch, _PagedLogs())
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a: [])
+    monkeypatch.setattr(sg_review, "_confirm", lambda _prompt: pytest.fail("asked about nothing"))
+    assert sg_review.cmd_read(READ_EGRESS) == 0 and sg_review.load(account)["egress"] is True
+
+
+@pytest.mark.parametrize("fmt, vpcs, asked", [(sg_review.DEFAULT_FORMAT, ["10.0.0.0/16"], True), (sg_review.DEFAULT_FORMAT, [], False)])
+def test_an_hour_whose_outbound_cannot_be_asked_for_is_not_read_with_it(fmt, vpcs, asked):
+    """Without a flow direction or the VPC ranges there is no outbound query: no rows then say nothing."""
+    logs = _PagedLogs()
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": fmt, "groups": ["g"]}], vpcs, egress=True)
+    assert len(logs.starts) == 1 + asked and c["egr"] == [], "without the key it is read again for ever"
+    assert sg_review.has_outbound(c) is asked
+    assert not sg_review.has_outbound({**c, "gone": 1}), "past the log group's retention"
 
 
 @pytest.mark.parametrize("egress", [False, True])
@@ -723,7 +764,7 @@ def test_watch_waits_before_it_asks_again_for_an_hour_that_failed(egress, monkey
     assert tries == [1, 0, 0, 1]
 
 
-def test_what_a_read_with_outbound_costs_is_measured_on_slices_read_with_it():
+def test_an_hour_read_without_outbound_is_priced_as_if_read_with_it():
     now = START + DAY
     hour = {"r": "eu-west-1", "st": "ok", "b": 3600, "q1": 1, "g50": 1}
     doc = sg_review.new_doc("111122223333", "")
@@ -739,9 +780,9 @@ def test_what_a_read_with_outbound_costs_is_measured_on_slices_read_with_it():
     asked = sum(e - s for s, e in sg_review.plan(now, 1)) / 3600
     assert cost() == (1.5, asked) and missing < asked, "none of it read with outbound"
     doc["chunks"][19].update(egr=[], b=7200)
-    assert cost() == (2.0, asked - 1), "nineteen hours without outbound made it look cheaper"
-    doc["chunks"][19]["b"] = 0
-    assert cost()[0] == pytest.approx(1.5 * 19 / 20), "an hour without traffic measures nothing: not free"
+    assert cost() == (pytest.approx((19 * 1.5 + 2) / 20), asked - 1), "that hour is known: not half as much again"
+    doc["chunks"][19].update(st="failed", b=36)
+    assert cost() == (1.5, asked), "one failure that scanned little made every hour look cheap"
 
 
 def test_an_hour_two_slices_hold_counts_once():
