@@ -599,23 +599,27 @@ def test_an_older_cut_slice_stays_until_every_piece_of_it_is_read(monkeypatch):
     assert _pieces(doc) == [(at, at + 900, "ok") for at in range(0, 3600, 900)] and len(logs.starts) == 1
 
 
+@pytest.mark.parametrize("held", ["cut", "ok"], ids=["cut", "missed log groups"])
 @pytest.mark.parametrize("stop", [False, True], ids=["one hour fails", "stopped"])
-def test_an_older_cut_slice_read_again_in_several_tasks_stays_until_the_last(stop, monkeypatch):
+def test_an_older_slice_read_again_in_several_tasks_stays_until_the_last(stop, held, monkeypatch):
     monkeypatch.setattr(sg_review, "WORKERS", 1)
     logs, doc = _RefusesPiece(START + 3600), sg_review.new_doc("111122223333", "")
     logs.refuse = not stop
     _older(doc, 0, 3 * 3600)
+    if held == "ok":
+        doc["chunks"][0]["st"], doc["regions"]["eu-west-1"] = held, {"query_sets": [{"groups": [f"g{i}" for i in range(60)]}]}
     elsewhere = {**doc["chunks"][0], "r": "us-east-1", "st": "ok"}  # the same hours of another region fill nothing here
     doc["chunks"].append(elsewhere)
     monkeypatch.setattr(sg_review, "read_chunk", lambda _logs, r, s, e, *a: [
         {"r": r, "s": s, "e": e, "st": "failed" if s == START + 3600 and logs.refuse else "ok", "b": 0, "rows": [], "pub": [], "pc": False, "g50": 1}])
     sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600, 3600), 1, START + DAY,
-                       cancelled=lambda: stop and any(c["st"] == "ok" for c in doc["chunks"]))
-    assert (0, 3 * 3600, "cut") in _pieces(doc), "hours the older slice alone holds are lost"
+                       cancelled=lambda: stop and any("g50" in c for c in doc["chunks"]))
     doc["chunks"].remove(elsewhere)
-    logs.refuse = False
-    sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600, 3600)[1:], 1, START + DAY)
-    assert _pieces(doc)[0] == (0, 3600, "ok") and all(st == "ok" for _s, _e, st in _pieces(doc))
+    assert (0, 3600, "ok") in _pieces(doc), "nothing was read before the stop"
+    assert (0, 3 * 3600, held) in _pieces(doc), "hours the older slice alone holds are lost"
+    logs.refuse, left = False, [t for t in _tasks(3600, 3600, 3600) if (t[1] - START, t[2] - START, "ok") not in _pieces(doc)]
+    sg_review.run_read(_Sess(logs), doc, left, 1, START + DAY)
+    assert _pieces(doc) == [(at, at + 3600, "ok") for at in (0, 3600, 7200)]
 
 
 def test_a_finished_piece_beside_an_older_cut_slice_is_kept(monkeypatch):
