@@ -150,6 +150,12 @@ def hit_key(gid: str, rule) -> str:
     return f"{gid}|{p}|{lo}|{hi}|{rule[4]}"
 
 
+def rule_key(region: str, gid: str, rule) -> str:
+    """An inbound rule's name in the plan and on the pages. Unlike hit_key it is spelled as the database holds the
+    rule, where ICMP type 0 with any code and every ICMP type are two rules."""
+    return "|".join(map(str, (region, gid, *rule[1:])))
+
+
 def _impact(rule, want: list, hit=None) -> tuple:
     """Removal order for "room", least impact first: rules whose traffic a wanted rule still lets in; then by the
     flow logs, fewest flows through the rule (``hit`` = (flows, last used)), longest unused first, rules with no
