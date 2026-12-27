@@ -4391,8 +4391,12 @@ def fit_model(rules: list[dict], lab) -> dict:
         keep, ok = r.pop("keep_src", None), r.pop("fit_ok", False)
         if keep is None or not ok or r["status"] not in FIT_STATUSES:
             continue
-        base = {k: r[k] for k in ("region", "group", "gname", "proto", "from", "to", "icmp", "ports", "source", "desc",
+        icmp = _icmp_type_code(r) if str(r["proto"]) in ("1", "58") else None
+        if icmp and icmp[0] == -1 and not r.get("icmp"):
+            continue  # a read saved before 5.69.0 holds type 0 with any code and every type alike
+        base = {k: r[k] for k in ("region", "group", "gname", "proto", "from", "to", "ports", "source", "desc",
                                   "allowed", "never", "status")}  # fmt: skip
+        base["icmp"] = icmp
         net = r["source"].split("/")[0]
         base["kind"] = "open" if sg_tightener.wide_public_v4(r["source"]) else lab(net)["cat"]
         if len(keep) > FIT_CAP:

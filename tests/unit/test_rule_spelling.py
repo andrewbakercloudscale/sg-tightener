@@ -149,10 +149,11 @@ def test_the_apply_preview_says_who_used_the_rule_it_removes(account, perm, save
     assert change["evidence"]["lost"] and change["flows"]
 
 
-@each
+@pytest.mark.parametrize("perm", [*PERMS.values(), _perm("tcp", 400, 500)], ids=[*PERMS, "a range used on one port"])
 def test_the_new_ranges_table_says_the_ports_of_the_new_rule(account, perm):
     con = account(perm)
     rules = con.verdicts(ACCOUNT, REGION)["rules"]
+    assert perm.get("ToPort") != 500 or {(n["from"], n["to"]) for r in rules for n in r["new"]} == {(443, 443)}
     got = con.group_detail({"account": ACCOUNT, "region": REGION, "group": GID, "rules": rules})["rules"]
     assert [[(x["from"], x["to"]) for x in r["ranges"]] for r in got] == [[(n["from"], n["to"]) for n in r["new"]] for r in rules]
     row = next(line for line in _page("sg_console.html").splitlines() if 'paged("ranges", rng' in line)
@@ -183,6 +184,18 @@ def test_the_review_pages_plan_file_names_the_rule_the_group_holds(account, perm
     sent = _js(f"{perm_of}; const r = {json.dumps(row)}; console.log(JSON.stringify(permOf(r, [r.source], r.desc)))")
     plan = {"schema": "sg-tightener.plan/v1", "groups": [{"group_id": GID, "revoke": [sent]}]}
     assert [(op, r) for _g, op, r, _d in sg_db.plan_changes(plan, ACCOUNT)] == [("remove", _held(perm))]
+
+
+def test_the_plan_file_of_a_read_from_before_the_icmp_type_was_kept_does_not_guess_either(account):
+    """Type 8 of any code was saved as 8 to 65535, which says enough; type 0 and every type were saved alike."""
+    account(PERMS["ping"], PERMS["every icmp"], PERMS["echo reply"], saved=_old)
+    assert [r["icmp"] for r in sg_review.page_data(sg_review.load(ACCOUNT), names=[])["fit"]["rules"]] == [(8, -1)]
+
+
+def test_a_ping_rule_of_a_read_from_before_the_icmp_type_was_kept_is_narrowed(account):
+    con = account(PERMS["ping"], saved=_old)
+    con.tighten({"account": ACCOUNT, "region": REGION})
+    _is_narrowed(_asked(con), _held(PERMS["ping"]))
 
 
 def _port_txt():
