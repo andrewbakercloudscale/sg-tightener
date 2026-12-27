@@ -504,7 +504,7 @@ python sg_tightener.py revert --manifest manifest-<timestamp>.json
 | [The console](docs/console.md) | You want the web console: its tabs, two-person approval, who acts, and its security model |
 | [The security group database](docs/database.md) | You want the schema, the audit trail, desired and synced rules, reconcile, and backups |
 | [How it works](docs/how-it-works.md) | You want to understand the algorithm and the safety design |
-| [Running it across an organisation](docs/org-scale-reference.md) | You want groups tightened without giving people AWS write access: a reference design for a platform around the planner, and what it costs |
+| [Running it across an organisation](docs/org-scale-reference.md) | You want groups tightened in many accounts without giving people AWS write access: a reference design for a platform around the planner, what it costs, and how to read flow logs, make changes and run it at that size |
 | [Runbook](docs/runbook.md) | You are about to tighten a real account, or are mid-incident |
 | [Troubleshooting and support](docs/troubleshooting.md) | Something in the console is wrong: health checks, `doctor`, the activity log, symptoms and fixes, upgrading safely, what to send when asking for help |
 | [CLI reference](docs/cli-reference.md) | You need every flag and default for every tool |
