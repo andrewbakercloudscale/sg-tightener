@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
+import sys
 
 import boto3
 import pytest
@@ -49,6 +51,18 @@ def _approved(estate, path="approved.json"):
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(doc, fh)
     return path
+
+
+def test_a_refusal_from_the_command_line_is_a_sentence_not_a_traceback(estate, monkeypatch):
+    """Run as a script, sg_db is loaded a second time by sg_assets, and `except Refused` did not know the other one's."""
+    path = _approved(estate)
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({**doc, "flow_log_check": {"cut_hours": 2.0}}, fh)
+    monkeypatch.setattr(sys, "argv", ["sg_db.py", "asset-plan", "--region", REGION, "--eni", estate.enis["10.4.2.10"], "--approved", path])
+    with pytest.raises(SystemExit, match="approved.json is missing sources"):
+        runpy.run_path(sg_db.__file__, run_name="__main__")
 
 
 def test_surveillance_is_the_default_and_refuses_every_write(estate, capsys):
