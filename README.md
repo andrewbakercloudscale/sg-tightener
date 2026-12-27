@@ -282,6 +282,7 @@ grants a source's `/24`, for clients whose addresses change).
 
 | Version | Highlights |
 |---|---|
+| **5.70.0** | Safer removals: `plan` and Remediate keep rules where hours were cut or failed to read, `plan` holds back groups on stopped instances or where AWS lost too many records, and a rule taken out since the read stays out; `plan` narrows ports too; up to 100,000 rows a query; flow logs through a monitoring account. See the [changelog](CHANGELOG.md) before you upgrade |
 | **5.69.0** | Every screen explained in plain language, long tables in pages of 50; idle load balancers; Examine (nmap) for internal addresses; faster rebuilds and a database index fix |
 | **5.68.0** | Common network issues found automatically (Valkey 6380, Kafka/STS churn, RDS idle resets, GitHub, late resets, Instana) with checks and fixes; report ranges 1.5-6x faster |
 | **5.67.0** | Approved scanners' scans hidden from Rejected traffic unless Show their scans is ticked |
