@@ -1326,6 +1326,21 @@ def test_no_text_says_that_nothing_uses_a_rule_on_cut_hours():
     assert "nothing would notice" not in found_cut and "row limit" in found_cut
 
 
+def test_a_source_not_seen_for_two_weeks_is_not_called_gone_on_cut_hours():
+    import sg_remediate
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+    for c in doc["chunks"]:
+        c["rows"] = c["rows"] if c["e"] < hi - 20 * 86400 else []
+    rules = [sg_remediate.plan_rule(r) for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["rules"]]
+    for cut in (False, True):
+        doc["chunks"][-1]["st"] = "cut" if cut else "ok"
+        hints = [h for gid in {r["group"] for r in rules}
+                 for h in sg_review.group_detail(doc, demo_sg.REGION, gid, [r for r in rules if r["group"] == gid], lo, hi)["hints"]]  # fmt: skip
+        assert any("narrower still" in h for h in hints) is not cut and any("used this group's rules" in h for h in hints)
+
+
 def test_plan_does_not_take_an_approved_list_with_cut_hours():
     """`plan` revokes what the list does not hold: the sources in the missing rows would be cut off."""
     import sg_assets

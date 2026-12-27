@@ -678,6 +678,8 @@ the suggestions straight into the usual sg-tightener flow:
 python sg_tightener.py plan --region eu-west-1 --approved approved.json --out plan.json
 ```
 
+`plan` does not take a file with hours cut at the row limit (`flow_log_check.cut_hours`): sources can be missing from it.
+
 ### Extract rule
 
 Extract rule is a four-step process, shown at the top of the dialog: **1. Period** (the window, or the

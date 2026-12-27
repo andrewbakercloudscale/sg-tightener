@@ -611,7 +611,7 @@ def test_an_older_slice_read_again_in_several_tasks_stays_until_the_last(stop, h
     elsewhere = {**doc["chunks"][0], "r": "us-east-1", "st": "ok"}  # the same hours of another region fill nothing here
     doc["chunks"].append(elsewhere)
     monkeypatch.setattr(sg_review, "read_chunk", lambda _logs, r, s, e, *a: [
-        {"r": r, "s": s, "e": e, "st": "failed" if s == START + 3600 and logs.refuse else "ok", "b": 0, "rows": [], "pub": [], "pc": False, "g50": 1}])
+        {"r": r, "s": s, "e": e, "st": "failed" if s == START + 3600 and logs.refuse else "ok", "b": 1, "rows": [], "pub": [], "pc": False, "g50": 1}])
     sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600, 3600), 1, START + DAY,
                        cancelled=lambda: stop and any("g50" in c for c in doc["chunks"]))
     doc["chunks"].remove(elsewhere)
@@ -620,6 +620,79 @@ def test_an_older_slice_read_again_in_several_tasks_stays_until_the_last(stop, h
     logs.refuse, left = False, [t for t in _tasks(3600, 3600, 3600) if (t[1] - START, t[2] - START, "ok") not in _pieces(doc)]
     sg_review.run_read(_Sess(logs), doc, left, 1, START + DAY)
     assert _pieces(doc) == [(at, at + 3600, "ok") for at in (0, 3600, 7200)]
+
+
+def test_an_older_slice_stays_when_the_log_group_no_longer_holds_its_hours(monkeypatch):
+    """Past the log group's retention the answer is empty: it took the only rows there are out of the read."""
+    class Gone(_PagedLogs):
+        def start_query(self, **kw):
+            if kw["logGroupIdentifiers"] == ["another group"]:
+                return super().start_query(**kw)
+            raise ClientError({"Error": {"Code": "MalformedQueryException", "Message": "end date and time exceeds the log groups log retention settings"}}, "StartQuery")
+
+    logs, doc = Gone(lambda span: 10), sg_review.new_doc("111122223333", "")
+    _older(doc, 0, 3600)
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600), 1, START + DAY)
+    assert _pieces(doc) == [(0, 3600, "cut"), (0, 3600, "ok")]
+    empty = _PagedLogs(lambda span: 0)  # still held, and nothing in it: read again like any other
+    empty.get_query_results = lambda queryId: {"status": "Complete", "statistics": {"bytesScanned": 0.0}, "results": []}
+    ((region, s, e, qsets, vpcs),) = _tasks(3600)
+    for held, queries in ((empty, qsets), (logs, [*qsets, {"format": None, "groups": ["another group"]}])):
+        doc = sg_review.new_doc("111122223333", "")
+        _older(doc, 0, 3600)
+        sg_review.run_read(_Sess(held), doc, [(region, s, e, queries, vpcs)], 1, START + DAY)
+        assert _pieces(doc) == [(0, 3600, "ok")]
+
+
+def test_an_hour_two_slices_hold_counts_once():
+    hours = [("eu-west-1", 0, 3), ("eu-west-1", 1, 2), ("eu-west-1", 2, 4), ("us-east-1", 0, 1)]
+    assert sg_review._hours([{"r": r, "s": START + a * 3600, "e": START + b * 3600} for r, a, b in hours]) == 5.0
+    assert sg_review._hours([{"r": "eu-west-1", "s": START, "e": START + 60}]) == 0.1 and sg_review._hours([]) == 0
+
+
+def test_no_other_thread_sees_an_older_slice_beside_all_its_pieces(monkeypatch):
+    """Saved like that by another thread's slice, and stopped before the next save, it would have stayed for good."""
+    doc, seen = sg_review.new_doc("111122223333", ""), []
+    _older(doc, 0, 3600)
+
+    class Lock:
+        def __enter__(self):
+            pass
+
+        def __exit__(self, *_):
+            seen.append(_pieces(doc))
+
+    monkeypatch.setattr(sg_review, "threading", argparse.Namespace(Lock=Lock))
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    logs = _RefusesPiece(None)
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600), 1, START + DAY)
+    assert _pieces(doc) == [(at, at + 900, "ok") for at in range(0, 3600, 900)]
+    assert [(0, 3600, "cut")] in seen and not [p for p in seen if len(p) == 5]
+
+
+def test_a_day_read_by_the_hour_is_given_up_after_the_first_hour_throttled_to_the_end(monkeypatch):
+    """Every hour of it was tried for as long."""
+    monkeypatch.setattr(sg_review, "with_backoff", lambda fn, **_: fn())  # as after its last try
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    asked = []
+
+    class Throttled(_PagedLogs):
+        def start_query(self, **kw):
+            if kw["startTime"] < START + 3600:  # the first hour fills a query: from there on a day is read by the hour
+                return super().start_query(**kw)
+            asked.append(kw)
+            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "StartQuery")
+
+    logs, doc = Throttled(lambda span: 100 if span > 900 else 10), sg_review.new_doc("111122223333", "")
+    doc["chunks"] = [{"r": "eu-west-1", "s": START + 3600, "e": START + 7200, "st": "failed", "b": 5, "n": 2, "rows": [], "pub": []}]
+    state = sg_review.run_read(_Sess(logs), doc, _tasks(3600, DAY), 1, START + 2 * DAY)
+    failed = [c for c in doc["chunks"] if c["st"] == "failed"]
+    assert len(asked) == 1 and (state["done"], state["failed"]) == (2, 1)
+    assert sum(c["e"] - c["s"] for c in failed) == DAY and min(c["s"] for c in failed) == START + 3600
+    assert all(c["err"].startswith("ThrottlingException") and c["at"] and not c["b"] for c in failed)
+    assert [(c["n"], c["bw"]) for c in failed if c["s"] == START + 3600] == [(3, 5)], "the earlier try still counts"
 
 
 def test_a_finished_piece_beside_an_older_cut_slice_is_kept(monkeypatch):

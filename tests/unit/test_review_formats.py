@@ -32,7 +32,7 @@ def test_a_slice_older_than_the_log_group_is_empty_not_an_error():
                                "either before the log groups creation time or exceeds the log groups log retention "
                                "settings ([0,88])"}}, "StartQuery")  # fmt: skip
 
-    assert sg_review.run_query(Logs(), ["g"], "q", 0, 3600) == ([], 0, "Complete")
+    assert sg_review.run_query(Logs(), ["g"], "q", 0, 3600) == ([], 0, sg_review.GONE)
 
 
 def test_other_malformed_queries_still_raise():
