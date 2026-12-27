@@ -470,7 +470,7 @@ def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dic
         cut = sum(g["addresses"] - g["new_addresses"] for g in picked if g["region"] == region)
         if changes:
             rests_on = min((r["days"] for g in picked if g["region"] == region for r in g["rules"]
-                            if r["action"] in ACTIONABLE and r.get("days") is not None), default=days)  # fmt: skip
+                            if r["action"] in ACTIONABLE and r.get("days")), default=days)  # fmt: skip
             reason = (f"Remediate {account} {region}: {len([g for g in picked if g['region'] == region])} group(s), "
                       f"{n_rules} rule(s) cut to what {rests_on:g} days of VPC flow logs show in use "
                       f"({cut:,} fewer IPv4 addresses let in)")  # fmt: skip

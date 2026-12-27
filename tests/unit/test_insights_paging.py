@@ -671,9 +671,10 @@ def test_only_an_answer_past_the_logs_retention_says_that_nothing_was_read(monke
     monkeypatch.setattr(sg_review, "_athena", lambda *a, **k: ([], 0, ""))
     monkeypatch.setattr(sg_review, "run_query", lambda _logs, groups, *a, **k: ([], 0, "" if groups == ["older"] else sg_review.GONE))
     young, older = qsets[0], {**qsets[0], "groups": ["older"]}  # one log group made after these hours, one that holds them
-    for held, want in (([{**young, "s3": "s3://logs"}], [[s, e]]), ([young], []), ([young, older], [[s, e]]), ([older, young], [[s, e]]), ([young, young], [])):
+    for held, gone, want in (([{**young, "s3": "s3://logs"}], 2, [[s, e]]), ([young], 1, []), ([young, older], 3, [[s, e]]), ([older, young], 3, [[s, e]]),
+                             ([young, young], 1, [])):
         chunks = sg_review.read_chunk(None, region, s, e, held, vpcs)
-        assert chunks[0]["st"] == "ok" and chunks[0]["gone"] and sg_review.held_spans(chunks, region) == want
+        assert chunks[0]["st"] == "ok" and chunks[0]["gone"] == gone and sg_review.held_spans(chunks, region) == want
 
 
 def _plain_account(monkeypatch, logs, *hours):

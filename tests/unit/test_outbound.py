@@ -103,12 +103,14 @@ def test_narrowing_an_outbound_icmp_rule_revokes_the_type_the_group_holds(monkey
 
 @pytest.mark.parametrize("egr", [[], [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40]]], ids=["unused", "used"])
 @pytest.mark.parametrize("st, why", [("failed", "1.0 hours failed to read"), ("cut", "row limit")])
-def test_an_outbound_rule_stays_while_hours_of_its_region_are_missing(st, why, egr, monkeypatch):
+@pytest.mark.parametrize("first", [{}, {"gone": 3}], ids=["", "another log group past its retention"])
+def test_an_outbound_rule_stays_while_hours_of_its_region_are_missing(first, st, why, egr, monkeypatch):
     monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
     doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
 
     def fix(region):
-        doc["chunks"] = [{**HOUR, "egr": egr}, {**HOUR, "s": 3600, "e": 7200, "st": st, "r": region}, {**HOUR, "s": 7200, "e": 10800, "egr": []}]
+        doc["chunks"] = [{**HOUR, "egr": egr, **first}, {**HOUR, "s": 3600, "e": 7200, "st": st, "r": region, **({"egr": []} if st == "cut" else {})},
+                         {**HOUR, "s": 7200, "e": 10800, "egr": []}]
         (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
         return r
 
@@ -125,12 +127,12 @@ def test_an_outbound_rule_stays_while_hours_are_held_without_their_outbound(monk
     monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
     doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
     hour = lambda n, **k: {**HOUR, "s": n * 3600, "e": (n + 1) * 3600, **k}
-    doc["chunks"] = [hour(0, egr=[]), hour(1), hour(2, egr=[])]
+    doc["chunks"] = [hour(0, egr=[]), hour(1, st="cut"), hour(2, egr=[])]
     (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
     assert r["how"] == "remove", "not asked for with outbound: the owner acts on what was read"
     doc["chunks"].append(hour(1, st="failed"))
     (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
-    assert r["how"] == "wait" and "1.0 hours failed to read" in r["fix"] and sg_review.missing_why(doc["chunks"]) == {}
+    assert r["how"] == "wait" and "1.0 hours failed to read" in r["fix"] and "failed" not in str(sg_review.missing_why(doc["chunks"]))
 
 
 def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_region(monkeypatch):
@@ -146,7 +148,7 @@ def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_reg
     plain, two = {"e": 90 * 86400}, {"e": 7200, "egr": []}
     how, text = fix(plain, two)
     assert how == "remove" and "2 hour(s) of outbound flow logs" in text
-    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}, {**two, "gone": 1}, {**two, "noegr": 1}):
+    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}, {**two, "gone": 1}, {**two, "gone": 2}, {**two, "noegr": 1}):
         assert fix(plain, other)[0] == "read", "no outbound was read there: nothing says the rule is unused"
     assert "read --egress" in fix(plain)[1] and "flow-direction" not in fix(plain)[1]
     assert "read --egress" not in fix({**two, "noegr": 1})[1] and "flow-direction" in fix({**two, "noegr": 1})[1], "sent round in a circle"

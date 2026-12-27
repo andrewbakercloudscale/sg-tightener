@@ -1579,8 +1579,8 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
     if gone or (not (rows or pub or egr) and any(q.get("s3") for q in slice_sets(qsets, s))):
         # not every log is still there to read: an older slice of these hours stays (_drop_read_again). S3 answers
         # the same for hours without traffic, before its flow log existed and after a lifecycle rule deleted them.
-        # 1: no log group held any of it, so it does not count as read (held_spans)
-        out["gone"] = 2 if there else 1
+        # 1: no log group held any of it, so it does not count as read (held_spans); 2: S3; 3: only some held it
+        out["gone"] = 1 if not there else 3 if gone else 2
     if egress:
         out["egr"] = egr
         if unasked:  # a format without flow-direction, and too many VPC ranges to go by (or none): egress_query has no query
@@ -4899,8 +4899,9 @@ def read_again(doc: dict, c: dict) -> bool:
 
 
 def has_outbound(c: dict) -> bool:
-    """A slice whose outbound traffic was read: not one past the log's retention, nor one with no way to ask for it."""
-    return c["st"] != "failed" and "egr" in c and not c.get("gone") and not c.get("noegr")
+    """A slice whose outbound traffic was read: not one its logs no longer held (or S3 held nothing for), nor one with
+    no way to ask for it."""
+    return c["st"] != "failed" and "egr" in c and c.get("gone") not in (1, 2) and not c.get("noegr")
 
 
 def _whole(entry: dict) -> bool:
@@ -6325,8 +6326,8 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
     read = [c for c in doc.get("chunks") or [] if has_outbound(c)]
     egress_read = {r: _hours([c for c in read if c["r"] == r]) for r in {c["r"] for c in read}}
     untold = {c["r"] for c in doc.get("chunks") or [] if c.get("noegr")}
-    # an hour held without its outbound says nothing here: where the read that asked for it failed, it is missing
-    missing = missing_why([c for c in doc.get("chunks") or [] if c["st"] in ("failed", "cut") or has_outbound(c)])
+    # an hour held without its outbound says nothing here: it was not asked for, or where that read failed, it is missing
+    missing = missing_why([c for c in doc.get("chunks") or [] if c["st"] == "failed" or has_outbound(c)])
     seen: dict[str, dict] = {}  # eni -> (proto, port) -> destination -> flows
     for c in doc.get("chunks") or []:
         for _src, dst, eni, proto, dport, flows in c.get("egr") or []:
