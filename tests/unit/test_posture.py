@@ -183,6 +183,16 @@ def test_demo_shows_every_area_and_joins_needs_attention(tor_list):
     assert rep["egress_read"]["on"] and rep["egress_read"]["slices"] > 0
 
 
+def test_the_report_says_how_many_of_its_hours_were_read_with_outbound():
+    doc = sg_review_demo.build_doc(sg_review_demo.ACCOUNT, time.time(), 7)
+    chunks = sorted(doc["chunks"], key=lambda c: c["s"])
+    for c in chunks[:-5]:
+        del c["egr"]
+    chunks[-5]["gone"] = chunks[-4]["noegr"] = 1  # no outbound query answered for these
+    got = sg_review.build(doc, "7d", internal=sg_review_demo.INTERNAL, names=None)["egress_read"]
+    assert got["slices"] == 3 and got["hours"] == sg_review._hours(chunks[-3:]) < got["of"] / 10
+
+
 def test_egress_query_uses_flow_direction_or_the_vpc_ranges():
     with_dir = sg_review.DEFAULT_FORMAT + " ${flow-direction}"
     q = sg_review.egress_query(with_dir, ["10.0.0.0/16"])

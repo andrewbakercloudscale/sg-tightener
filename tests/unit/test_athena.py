@@ -135,6 +135,31 @@ def test_a_read_uses_s3_from_its_flow_log_on_and_cloudwatch_before(data, monkeyp
     assert chunk["rows"][0][:6] == ["10.1.0.9", "10.0.0.5", "eni-1", "6", 443, "ACCEPT"]
 
 
+def test_an_hour_s3_no_longer_holds_does_not_replace_the_older_slice(data, monkeypatch):
+    """Before the flow log to S3 existed, or once a lifecycle rule deleted the objects, Athena answers with no rows, as
+    for an hour without traffic. The slice read from CloudWatch Logs then has the only rows there are."""
+    sg_athena.save(CFG)
+    row = {"src": "10.1.0.9", "dst": "10.0.0.5", "eni": "eni-1", "proto": "6", "dport": "443", "action": "ACCEPT",
+           "dir": "ingress", "flows": 7, "bytes": 900, "resets": 0}  # fmt: skip
+    s, e = 1795413600, 1795417200
+    for rows in ([], [row, row], [{**row, "src": "203.0.113.9", "action": "REJECT"}] * 2):  # refused from the internet is traffic too
+        monkeypatch.setattr(sg_athena, "_client", lambda cfg, rows=rows: FakeAthena(rows))
+        doc = {**sg_review.new_doc("222233334444", ""), "egress": True}
+        old = {"r": "eu-west-1", "s": s, "e": e, "st": "ok", "b": 1, "rows": [["10.9.0.5", "10.0.0.5", "eni-1", "6", 443, "ACCEPT", 3]], "pub": [], "pc": False}
+        doc["chunks"] = [old, *sg_review.read_chunk(object(), "eu-west-1", s, e, [{"format": FMT, "s3": "222233334444", "since": e}], [], egress=True)]
+        sg_review._drop_read_again(doc, "eu-west-1", s, e)
+        assert (old in doc["chunks"]) is (not rows) and len(doc["chunks"]) == 2 - bool(rows)
+
+
+def test_outbound_that_athena_cannot_tell_apart_is_not_read(data, monkeypatch):
+    sg_athena.save(CFG)
+    for fmt, asked in ((FMT, True), (sg_review.DEFAULT_FORMAT, False)):  # the second has no flow-direction
+        fake = FakeAthena([{"src": "10.1.0.9", "dst": "10.0.0.5", "eni": "eni-1", "proto": "6", "dport": "443", "flows": 7}] * 2)
+        monkeypatch.setattr(sg_athena, "_client", lambda cfg, fake=fake: fake)
+        (c,) = sg_review.read_chunk(object(), "eu-west-1", 1795413600, 1795417200, [{"format": fmt, "s3": "222233334444", "since": 0}], [], egress=True)
+        assert len(fake.sql) == 1 + asked and sg_review.has_outbound(c) is asked
+
+
 def test_a_missing_table_is_a_failed_read_not_an_empty_one(monkeypatch):
     why = "TABLE_NOT_FOUND: line 1:15: Table 'awsdatacatalog.flowlogs.vpc_flow_logs' does not exist"
     got, _, status = sg_athena.run(CFG, "SELECT 1", client=FakeAthena([], "FAILED", why))

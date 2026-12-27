@@ -1656,9 +1656,10 @@ def test_an_hour_read_before_groups_were_batched_is_read_again_only_where_groups
     assert missing(many) == missing(few)
 
 
-def test_plan_read_asks_again_for_an_hour_that_missed_groups(monkeypatch):
-    for n, again in ((60, True), (40, False)):
-        doc, _old, start = _groups_doc(n)
+def test_plan_read_asks_again_for_an_hour_that_missed_groups_or_outbound(monkeypatch):
+    for n, egress, again in ((60, False, True), (40, False, False), (40, True, True)):
+        doc, old, start = _groups_doc(n)
+        doc["egress"] = egress
         now = start + 3 * 3600
         snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": f"vpc-flow-{i:02d}", "status": "ACTIVE",
                                "format": sg_review.DEFAULT_FORMAT} for i in range(n)]}
@@ -1668,6 +1669,7 @@ def test_plan_read_asks_again_for_an_hour_that_missed_groups(monkeypatch):
         assert any(s <= start < e for _r, s, e, *_ in tasks) is again
         tasks = sg_review.plan_read(object(), doc, ["eu-west-1"], 1, now, regroup=False)  # as watch asks
         assert not any(s <= start < e for _r, s, e, *_ in tasks), "left to a later read"
+        assert doc["chunks"] == [old], "dropped before it was read again"
 
 
 def test_coverage_measures_today_up_to_the_scan_not_up_to_now():

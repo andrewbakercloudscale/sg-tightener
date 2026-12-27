@@ -599,7 +599,7 @@ def test_an_older_cut_slice_stays_until_every_piece_of_it_is_read(monkeypatch):
     assert _pieces(doc) == [(at, at + 900, "ok") for at in range(0, 3600, 900)] and len(logs.starts) == 1
 
 
-@pytest.mark.parametrize("held", ["cut", "ok"], ids=["cut", "missed log groups"])
+@pytest.mark.parametrize("held", ["cut", "ok", "plain"], ids=["cut", "missed log groups", "no outbound"])
 @pytest.mark.parametrize("stop", [False, True], ids=["one hour fails", "stopped"])
 def test_an_older_slice_read_again_in_several_tasks_stays_until_the_last(stop, held, monkeypatch):
     monkeypatch.setattr(sg_review, "WORKERS", 1)
@@ -608,10 +608,13 @@ def test_an_older_slice_read_again_in_several_tasks_stays_until_the_last(stop, h
     _older(doc, 0, 3 * 3600)
     if held == "ok":
         doc["chunks"][0]["st"], doc["regions"]["eu-west-1"] = held, {"query_sets": [{"groups": [f"g{i}" for i in range(60)]}]}
+    if held == "plain":
+        doc["chunks"][0]["st"] = held = "ok"
+        doc["egress"] = True
     elsewhere = {**doc["chunks"][0], "r": "us-east-1", "st": "ok"}  # the same hours of another region fill nothing here
     doc["chunks"].append(elsewhere)
     monkeypatch.setattr(sg_review, "read_chunk", lambda _logs, r, s, e, *a: [
-        {"r": r, "s": s, "e": e, "st": "failed" if s == START + 3600 and logs.refuse else "ok", "b": 1, "rows": [], "pub": [], "pc": False, "g50": 1}])
+        {"r": r, "s": s, "e": e, "st": "failed" if s == START + 3600 and logs.refuse else "ok", "b": 1, "rows": [], "pub": [], "pc": False, "g50": 1, "egr": []}])
     sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600, 3600), 1, START + DAY,
                        cancelled=lambda: stop and any("g50" in c for c in doc["chunks"]))
     doc["chunks"].remove(elsewhere)
@@ -642,6 +645,147 @@ def test_an_older_slice_stays_when_the_log_group_no_longer_holds_its_hours(monke
         _older(doc, 0, 3600)
         sg_review.run_read(_Sess(held), doc, [(region, s, e, queries, vpcs)], 1, START + DAY)
         assert _pieces(doc) == [(0, 3600, "cut")] * stays + [(0, 3600, "ok")], "what one of its log groups held is gone"
+
+
+def _plain_account(monkeypatch, logs, *hours):
+    """An account read without outbound traffic, saved: slices of an hour that start so many hours after START."""
+    account = "111122223355"
+    snap = {"flow_logs": [{"dest": "cloud-watch-logs", "group": "g", "status": "ACTIVE", "format": sg_review.DEFAULT_FORMAT}]}
+    monkeypatch.setattr(sg_review, "snapshot", lambda *_a: snap)
+    monkeypatch.setattr(sg_review, "rule_history", lambda *_a: {"events": [], "whole_since": START, "read": True})
+    monkeypatch.setattr(sg_review, "_session", lambda p: SimpleNamespace(client=lambda service, **_: logs if service == "logs" else
+                                                                         SimpleNamespace(get_caller_identity=lambda: {"Account": account})))
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    doc = sg_review.new_doc(account, "x")
+    doc["regions"]["eu-west-1"] = {"snapshot": snap, "query_sets": sg_review.query_sets(snap)}
+    doc["chunks"] = [{"r": "eu-west-1", "s": s, "e": s + 3600, "st": "ok", "b": 7200, "q1": 1, "g50": 1, "pub": [], "pc": False,
+                      "rows": [["10.0.0.5", "10.0.1.1", "eni-1", "6", 443, "ACCEPT", 3]]} for s in (START + h * 3600 for h in hours)]
+    sg_review.save(doc)
+    return account
+
+
+@pytest.mark.parametrize("answer", ["no", "ctrl-c", "refused", "yes"])
+def test_a_first_read_with_outbound_keeps_every_slice_until_it_is_read_again(answer, monkeypatch, caplog):
+    """`read --egress --days 1` deleted all that was read before, back to a year, before it asked whether the cost is
+    fine: a "no", or a read that failed, left the account with nothing."""
+    now = START + 2 * DAY + 1800
+    monkeypatch.setattr(sg_review.time, "time", lambda: now)
+    logs = _Refusing(9999 if answer == "refused" else 0)
+    lately, before = 40, -200  # in the day asked for, and over a week before it
+    account = _plain_account(monkeypatch, logs, lately, before)
+
+    def confirm(_prompt):
+        if answer == "ctrl-c":
+            raise KeyboardInterrupt
+        return answer != "no"
+
+    monkeypatch.setattr(sg_review, "_confirm", confirm)
+    with caplog.at_level("INFO", logger=sg_review.LOG.name):
+        try:
+            assert sg_review.cmd_read(READ_EGRESS) == (answer != "yes")
+        except KeyboardInterrupt:
+            assert answer == "ctrl-c"
+    doc = sg_review.load(account)
+    plain = sorted(((c["s"] - START) // 3600, len(c["rows"])) for c in doc["chunks"] if c["st"] == "ok" and "egr" not in c)
+    assert plain == ([(before, 1)] if answer == "yes" else [(before, 1), (lately, 1)])
+    read = [c["s"] for c in doc["chunks"] if c["st"] == "ok" and "egr" in c]
+    assert (START + lately * 3600 in read) is (answer == "yes")
+    assert bool(doc.get("egress")) is (answer in ("refused", "yes")), "a later read costs more than was agreed to"
+    assert "cost unknown" not in caplog.text, "measured by the slices already read"
+
+
+READ_EGRESS = argparse.Namespace(regions="eu-west-1", days=1, profile=None, logs_profile=None, name="x", egress=True, yes=False)
+
+
+def test_an_hour_another_read_took_without_outbound_meanwhile_is_not_held_twice(monkeypatch):
+    """Outbound is not saved as on until its cost is accepted: a watch or console read in between still reads without it."""
+    now = START + 2 * DAY + 1800
+    monkeypatch.setattr(sg_review.time, "time", lambda: now)
+    account = _plain_account(monkeypatch, _PagedLogs())
+
+    def confirm(_prompt):
+        doc = sg_review.load_for_read(account)
+        tasks = sg_review.plan_read(None, doc, ["eu-west-1"], 1, now)
+        sg_review.save(doc)
+        sg_review.run_read(sg_review._session(None), doc, tasks, 1, now, keep_rows=False)
+        return True
+
+    monkeypatch.setattr(sg_review, "_confirm", confirm)
+    assert sg_review.cmd_read(READ_EGRESS) == 0
+    held = [c["s"] for c in sg_review.load(account)["chunks"]]
+    assert len(held) == 2 * len(set(held)), "nothing was read meanwhile"
+    assert sg_review.cmd_read(READ_EGRESS) == 0  # nothing left to read, and the hours are put right
+    chunks = sg_review.load(account)["chunks"]
+    assert sorted(c["s"] for c in chunks) == sorted(set(held)) and all("egr" in c for c in chunks)
+
+
+def test_a_first_read_with_outbound_that_costs_nothing_turns_it_on(monkeypatch):
+    account = _plain_account(monkeypatch, _PagedLogs())
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a: [])
+    monkeypatch.setattr(sg_review, "_confirm", lambda _prompt: pytest.fail("asked about nothing"))
+    assert sg_review.cmd_read(READ_EGRESS) == 0 and sg_review.load(account)["egress"] is True
+
+
+WITH_DIR = sg_review.DEFAULT_FORMAT + " ${flow-direction}"
+
+
+@pytest.mark.parametrize("fmts, vpcs, asked", [([None], ["10.0.0.0/16"], 1), ([None], [], 0), ([WITH_DIR], [], 1), ([None, WITH_DIR], [], 1)])
+def test_an_hour_whose_outbound_cannot_be_asked_for_is_not_read_with_it(fmts, vpcs, asked):
+    """Without a flow direction or the VPC ranges there is no outbound query: no rows then say nothing."""
+    logs = _PagedLogs()
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": f, "groups": ["g"]} for f in fmts], vpcs, egress=True)
+    assert len(logs.starts) == len(fmts) + asked and c["egr"] == [], "without the key it is read again for ever"
+    assert sg_review.has_outbound(c) is (asked == len(fmts)), "one format of two is not the whole region"
+    assert not sg_review.has_outbound({**c, "gone": 1}), "past the log group's retention"
+
+
+@pytest.mark.parametrize("egress", [False, True])
+def test_watch_waits_before_it_asks_again_for_an_hour_that_failed(egress, monkeypatch):
+    """With outbound on, the failed slice was dropped before watch looked when it failed: billed again on every run."""
+    now = START + 2 * DAY + 1800
+    logs = _RefusesPiece(START + 40 * 3600)  # one hour of the day watch reads
+    ask = logs.start_query
+
+    def start_query(**kw):
+        if kw["startTime"] == logs.bad:
+            logs.tries += 1
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "StartQuery")
+        return ask(**kw)
+
+    logs.start_query, logs.tries = start_query, 0
+    account = _plain_account(monkeypatch, logs)
+    doc = sg_review.load(account)
+    doc["egress"] = egress
+    sg_review.save(doc)
+    args = argparse.Namespace(regions="eu-west-1", name="", max_cost=99, logs_profile=None, alerts="refused", min_severity="low", repeat=24,
+                              slack="", email_to="", tail=False)
+    tries = []
+    for minutes in (0, 5, 10, 61):
+        before = logs.tries
+        sg_review.watch_once(sg_review._session(None), args, now + minutes * 60)
+        tries.append(logs.tries - before)
+    assert tries == [1, 0, 0, 1]
+
+
+def test_an_hour_read_without_outbound_is_priced_as_if_read_with_it():
+    now = START + DAY
+    hour = {"r": "eu-west-1", "st": "ok", "b": 3600, "q1": 1, "g50": 1}
+    doc = sg_review.new_doc("111122223333", "")
+    doc["regions"]["eu-west-1"] = {"query_sets": [{"format": None, "groups": ["g"]}]}
+    doc["chunks"] = [{**hour, "s": START + h * 3600, "e": START + h * 3600 + 3600} for h in range(20)]
+    def cost():
+        est = sg_review.estimate(doc, "111122223333", now=now)
+        return est["rate"], est["ranges"][0]["missing_hours"]
+
+    rate, missing = cost()
+    assert rate == 1.0
+    doc["egress"] = True
+    asked = sum(e - s for s, e in sg_review.plan(now, 1)) / 3600
+    assert cost() == (2.0, asked) and missing < asked, "none of it read with outbound"
+    doc["chunks"][19].update(egr=[], b=14400)
+    assert cost() == (pytest.approx((19 * 2 + 4) / 20), asked - 1), "that hour is known: not twice as much"
+    doc["chunks"][19].update(st="failed", b=36)
+    assert cost() == (2.0, asked), "one failure that scanned little made every hour look cheap"
 
 
 def test_an_hour_two_slices_hold_counts_once():

@@ -56,6 +56,11 @@ def test_the_page_opens_with_how_much_needs_attention():
     ]
 
 
+def test_the_page_says_for_how_many_of_the_hours_read_outbound_was_read():
+    assert "Outbound read for ${er.hours} of the ${er.of} hours read in this range." in PAGE
+    assert "er.slices ?" in PAGE and ": er.on ?" in PAGE, "told to run read --egress on an account already read with it"
+
+
 def test_the_answer_sits_above_the_description_and_is_redrawn_with_the_time_window():
     assert PAGE.index('id="verdict"') < PAGE.index("Every inbound rule in one account set against")
     body = PAGE[PAGE.index("  function attention() {"):PAGE.index("  function privatelink() {")]
