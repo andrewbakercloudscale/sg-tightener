@@ -726,13 +726,16 @@ def test_a_first_read_with_outbound_that_costs_nothing_turns_it_on(monkeypatch):
     assert sg_review.cmd_read(READ_EGRESS) == 0 and sg_review.load(account)["egress"] is True
 
 
-@pytest.mark.parametrize("fmt, vpcs, asked", [(sg_review.DEFAULT_FORMAT, ["10.0.0.0/16"], True), (sg_review.DEFAULT_FORMAT, [], False)])
-def test_an_hour_whose_outbound_cannot_be_asked_for_is_not_read_with_it(fmt, vpcs, asked):
+WITH_DIR = sg_review.DEFAULT_FORMAT + " ${flow-direction}"
+
+
+@pytest.mark.parametrize("fmts, vpcs, asked", [([None], ["10.0.0.0/16"], 1), ([None], [], 0), ([WITH_DIR], [], 1), ([None, WITH_DIR], [], 1)])
+def test_an_hour_whose_outbound_cannot_be_asked_for_is_not_read_with_it(fmts, vpcs, asked):
     """Without a flow direction or the VPC ranges there is no outbound query: no rows then say nothing."""
     logs = _PagedLogs()
-    (c,) = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": fmt, "groups": ["g"]}], vpcs, egress=True)
-    assert len(logs.starts) == 1 + asked and c["egr"] == [], "without the key it is read again for ever"
-    assert sg_review.has_outbound(c) is asked
+    (c,) = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": f, "groups": ["g"]} for f in fmts], vpcs, egress=True)
+    assert len(logs.starts) == len(fmts) + asked and c["egr"] == [], "without the key it is read again for ever"
+    assert sg_review.has_outbound(c) is (asked == len(fmts)), "one format of two is not the whole region"
     assert not sg_review.has_outbound({**c, "gone": 1}), "past the log group's retention"
 
 
@@ -778,11 +781,11 @@ def test_an_hour_read_without_outbound_is_priced_as_if_read_with_it():
     assert rate == 1.0
     doc["egress"] = True
     asked = sum(e - s for s, e in sg_review.plan(now, 1)) / 3600
-    assert cost() == (1.5, asked) and missing < asked, "none of it read with outbound"
-    doc["chunks"][19].update(egr=[], b=7200)
-    assert cost() == (pytest.approx((19 * 1.5 + 2) / 20), asked - 1), "that hour is known: not half as much again"
+    assert cost() == (2.0, asked) and missing < asked, "none of it read with outbound"
+    doc["chunks"][19].update(egr=[], b=14400)
+    assert cost() == (pytest.approx((19 * 2 + 4) / 20), asked - 1), "that hour is known: not twice as much"
     doc["chunks"][19].update(st="failed", b=36)
-    assert cost() == (1.5, asked), "one failure that scanned little made every hour look cheap"
+    assert cost() == (2.0, asked), "one failure that scanned little made every hour look cheap"
 
 
 def test_an_hour_two_slices_hold_counts_once():

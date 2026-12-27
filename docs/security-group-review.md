@@ -75,7 +75,7 @@ python sg_review.py demo            # -> sg-review-demo.html
 | `--days` | `1`, `7`, `30`, `90`, `180`, `365` (default `1`) | How far back is read. It decides which **Time window** choices work: `1` gives the last 24 hours; `7` adds the last week; `30` the last month; `90` the last 3 months; `180` the last 6 months; `365` the last year. Every window can be chosen: one longer than the read is labelled "data for N days only" (or "no data"). Rules are called *unused* or *Tighten* on whatever was read: a longer read means fewer sources that run rarely (monthly jobs, DR tests) are missed |
 | `--profile` | an AWS profile | The credentials to read with. The account is whichever one those credentials belong to |
 | `--name` | text | The account name shown in the header (default: the account alias) |
-| `--egress` | flag | Also read outbound connections: fills the outbound findings in [Exposure and hygiene](#exposure-and-hygiene). About half as much again per read; stays on for the account, unless you answer no to the cost |
+| `--egress` | flag | Also read outbound connections: fills the outbound findings in [Exposure and hygiene](#exposure-and-hygiene). About twice the cost per read; stays on for the account, unless you answer no to the cost |
 | `--yes` | flag | Skip typing `yes` after the cost estimate, for scheduled runs |
 
 You can run `read` again at any time. Only the gap since the last read is read, so a daily run
@@ -244,11 +244,12 @@ The sixth section checks the configuration itself, whatever traffic flowed. Filt
 | Hygiene | **Shared across tiers**: one group used by, say, both instances and a database | Low |
 | Hygiene | **Unused open group**: a group open to the internet that no interface uses | Low |
 
-Critical, high and medium findings join **Needs attention**. Outbound data costs about half as much
-again per read, so it is off by default: `read --egress` turns it on for that account, unless you answer
+Critical, high and medium findings join **Needs attention**. Reading outbound too costs about
+twice as much, so it is off by default: `read --egress` turns it on for that account, unless you answer
 no to the cost. The hours of its `--days` already read are read again with outbound added. Each stays until all of it
-has been read again, so after a read that stopped or failed part way some connections count twice; the next `read`
-finishes it. Hours older than `--days`, or that the log no longer holds, stay without outbound.
+has been read again, so after a read that stopped or failed part way some connections count twice, until a `read` that
+still reaches those hours finishes it. The same holds for hours that only some of a region's log groups still hold.
+Hours older than `--days`, or that no log holds any more, stay without outbound.
 
 ### Who each address is
 

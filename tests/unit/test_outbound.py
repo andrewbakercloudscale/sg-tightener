@@ -116,3 +116,7 @@ def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_reg
     assert how == "remove" and "2 hour(s) of outbound flow logs" in text
     for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}, {**two, "gone": 1}, {**two, "noegr": 1}):
         assert fix(plain, other)[0] == "read", "no outbound was read there: nothing says the rule is unused"
+    assert "read --egress" in fix(plain)[1] and "flow-direction" not in fix(plain)[1]
+    assert "read --egress" not in fix({**two, "noegr": 1})[1] and "flow-direction" in fix({**two, "noegr": 1})[1], "sent round in a circle"
+    how, text = fix({**two, "noegr": 1, "egr": [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40]]})  # one format of two asked
+    assert how == "narrow" and "hour" not in text and sg_review.egress_fixes(doc)["egress_read"]

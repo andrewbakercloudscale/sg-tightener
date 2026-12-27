@@ -397,7 +397,7 @@ python sg_review.py securityhub [--account ID] [--range 1w] [--profile P] [--out
 | `read --profile` | credential chain | AWS profile, for example an `aws sso login` one |
 | `read --name` | account alias | Name shown in the report |
 | `read --logs-profile`, `watch --logs-profile`, `org --logs-profile` | the account's own credentials | AWS profile in a CloudWatch monitoring account that the accounts read are linked to (CloudWatch cross-account observability, log groups shared). The Logs Insights queries run there and name each log group by its ARN; the security groups and flow-log settings are still read in each account. See [Reading through a monitoring account](permissions.md#reading-through-a-monitoring-account) |
-| `read --egress` | off | Also read outbound connections, so the report can fit outbound rules and flag connections to Tor exits or scanners. Each read costs about half as much again. Stays on for that account, unless you answer no to the cost |
+| `read --egress` | off | Also read outbound connections, so the report can fit outbound rules and flag connections to Tor exits or scanners. Each read costs about twice as much. Stays on for that account, unless you answer no to the cost |
 | `read --yes` | off | Skip the typed `yes` after the cost estimate |
 | `report --account` | the only one read | Which account's read to report |
 | `report --onprem` | | Data centre ranges to name, comma separated, each `CIDR name` (IPv4 or IPv6) |

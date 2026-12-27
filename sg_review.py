@@ -1545,7 +1545,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         rows += kept
         pub_cut = pub_cut or full
         pub += refused
-        eq = (egress_query(q["format"], vpcs, strict=bool(q.get("strict"))) if not q.get("s3") else "s3") if egress else None
+        eq = egress_query(q["format"], vpcs, strict=bool(q.get("strict"))) if egress else None  # S3: asked in SQL on the same terms
         unasked = unasked or not eq
         if eq:
             es, b, status = (_athena(q, region, vpcs, s, e, cancelled, egress=True) if q.get("s3")
@@ -1581,7 +1581,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         out["gone"] = 1
     if egress:
         out["egr"] = egr
-        if unasked:  # no flow direction in the format and no VPC ranges to go by: egress_query has no query
+        if unasked:  # a format without flow-direction, and too many VPC ranges to go by (or none): egress_query has no query
             out["noegr"] = 1
     return [out]
 
@@ -1681,7 +1681,7 @@ def estimate(doc: dict | None, account: str, regions: list[str] = (), now: float
     doc = doc or new_doc(account, "")
     def billed(c):  # what reading it again costs now: slices read with two queries scanned each hour twice
         b = c["b"] if c.get("q1") else c["b"] / 2
-        return b * 1.5 if doc.get("egress") and "egr" not in c else b  # the outbound query scans the same log again
+        return b * 2 if doc.get("egress") and "egr" not in c else b  # the outbound query scans the same log again
 
     def rate_of(chunks):  # bytes per second of log
         secs = sum(c["e"] - c["s"] for c in chunks)
@@ -5012,8 +5012,8 @@ def _drop_read_again(doc: dict, region: str, s: int, e: int) -> None:
     older = [c for c in mine if c["s"] < e and c["e"] > s and read_again(doc, c)]
     if not older:
         return
-    new = _span_union([(c["s"], c["e"]) for c in mine if not c.get("gone") and not read_again(doc, c)])
-    done = {id(c) for c in older if any(a <= c["s"] and c["e"] <= b for a, b in new)}
+    new = [[0, 0], *_span_union([(c["s"], c["e"]) for c in mine if not c.get("gone") and not read_again(doc, c)])]
+    done = {id(c) for c in older if new[bisect_right(new, [c["s"], float("inf")]) - 1][1] >= c["e"]}  # the hours read from there on
     doc["chunks"] = [c for c in doc["chunks"] if id(c) not in done]
 
 
@@ -5203,7 +5203,7 @@ def cmd_read(args) -> int:
     first = getattr(args, "egress", False) and not doc.get("egress")
     if first:
         doc["egress"] = True
-        LOG.info("reading outbound connections too, now and in later reads: a second query per slice, about half as much again. "
+        LOG.info("reading outbound connections too, now and in later reads: a second query per slice, about twice the cost. "
                  "Hours of the last %d days read without them are read again", args.days)
     now = time.time()
     tasks = plan_read(sess, doc, regions, args.days, now)
@@ -6270,6 +6270,7 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
     pf = tighten_prefs()
     read = [c for c in doc.get("chunks") or [] if has_outbound(c)]
     egress_read = {r: _hours([c for c in read if c["r"] == r]) for r in {c["r"] for c in read}}
+    untold = {c["r"] for c in doc.get("chunks") or [] if c.get("noegr")}
     seen: dict[str, dict] = {}  # eni -> (proto, port) -> destination -> flows
     for c in doc.get("chunks") or []:
         for _src, dst, eni, proto, dport, flows in c.get("egr") or []:
@@ -6339,7 +6340,8 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
                        "sg_review: outbound narrowed to what is used")
                for u in should for c in u["cidrs"]]  # fmt: skip
         if should:
-            what = f"Replace it with what {egress_read.get(r['region'], 0):,g} hour(s) of outbound flow logs saw it use: " + "; ".join(
+            hours = f"{egress_read[r['region']]:,g} hour(s) of outbound" if r["region"] in egress_read else "the"
+            what = f"Replace it with what {hours} flow logs saw it use: " + "; ".join(
                 f"{u['proto']} {u['port']} to {', '.join(u['cidrs'][:4])}{' …' if len(u['cidrs']) > 4 else ''}" for u in should[:8]) \
                 + (f"; and {len(should) - 8} more port(s)" if len(should) > 8 else "") + "."
             how = "narrow"
@@ -6347,6 +6349,10 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
             what = (f"Nothing used it in the {egress_read[r['region']]:,g} hour(s) of outbound flow logs read: remove it (after checking "
                     "a full business cycle was read, such as month-end jobs and backups).")
             how = "remove"
+        elif r["region"] in untold:
+            what = ("Not known what it uses: the format of this region's flow log does not tell outbound from inbound. Add the "
+                    "flow-direction field to it, then this shows the exact rules from there on. Meanwhile: " + advice[r["cls"]])
+            how = "read"
         else:
             what = ("Not known yet what it uses: outbound flow logs were not read for this region. Re-read it with "
                     "outbound traffic (read --egress), then this shows the exact rules. Meanwhile: " + advice[r["cls"]])
@@ -6365,7 +6371,7 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
                            "cli": "\n".join([*add, revoke] if revoke else add)})  # fmt: skip
     sevr = {"high": 0, "medium": 1, "low": 2}
     out = sorted(groups.values(), key=lambda g: (min(sevr.get(r["sev"], 3) for r in g["rules"]), -g["nassets"], g["gname"]))
-    return {"account": doc.get("account", ""), "name": doc.get("name", ""), "egress_read": bool(egress_read),
+    return {"account": doc.get("account", ""), "name": doc.get("name", ""), "egress_read": bool(egress_read or seen),
             "groups": out, "rules": sum(len(g["rules"]) for g in out), "by": summ["by"]}
 
 
@@ -6828,7 +6834,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--name", help="a name for the account in the report (default: its alias)")
     r.add_argument("--logs-profile", help="AWS profile in a CloudWatch monitoring account the account is linked to (cross-account observability): Logs Insights queries run there and read the log groups by ARN")
     r.add_argument("--egress", action="store_true", help="also read outbound connections, so the report can fit "
-                   "outbound rules and flag connections to Tor, scanners or threat-list IP addresses (about half as much again per read; "
+                   "outbound rules and flag connections to Tor, scanners or threat-list IP addresses (about twice the cost of a read without; "
                    "stays on for this account)")
     r.add_argument("--yes", action="store_true", help="skip the typed confirmation")
     r.set_defaults(fn=cmd_read)
