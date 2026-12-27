@@ -4710,7 +4710,7 @@ def _status(row, rule, entry, logged, g, cut_regions, days, lb_public=False) -> 
 
 def approved(doc: dict, region: str) -> dict:
     """sg-tightener's approved list (v2) for one region, from the accepted connections read. It holds every client the page
-    counts (`relevant` in build), or `plan` removes a rule the page calls in use, and those of an interface without a group,
+    counts there (`relevant` in build), or `plan` removes a rule the page calls in use, and those of an interface without a group,
     which `plan` sorts out itself (_attribute_flows)."""
     held = held_spans(doc["chunks"], region)
     if not held:

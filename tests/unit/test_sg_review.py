@@ -269,6 +269,13 @@ def test_plan_keeps_a_rule_used_on_a_port_from_32768_up(rule, proto, first, kept
     assert any("count for every rule that reaches those ports" in w for w in listed["flow_log_check"]["warnings"])
 
 
+def test_a_rule_narrowed_to_a_low_port_keeps_its_ports_from_32768_up():
+    """Two clients through one rule: the one on 31000 is no reason to cut off the one somewhere from 32768 up."""
+    _, removed, added, _, _ = _page_and_plan(_estate((30000, 50000)), [("10.1.2.3", "10.9.0.1", "eni-server", "6", 31000), ("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
+    assert removed == set() and {(a, b) for a, b, _ in added} == {(31000, 31000), (32768, 50000)}
+    assert (32768, 50000, "10.1.2.4/32") in added
+
+
 def test_a_rule_whose_first_port_moved_after_the_read_keeps_its_client():
     estate = _estate(443, (40000, 45000))
     estate[0]["IpPermissions"][1]["FromPort"] = 41000  # `plan` reads the group as it is now
