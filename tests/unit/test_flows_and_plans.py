@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import ipaddress
+import json
 import random
 import re
 import tracemalloc
@@ -1135,6 +1136,18 @@ def test_a_flow_to_a_range_of_ports_is_not_taken_for_one_to_its_first_port():
     exact = _flow("10.1.2.3", "10.9.0.1", 32768)
     ranged = {**exact, "dstport_to": 65535}
     assert sorted(map(str, sg_tightener._sorted_flows([ranged, exact, dict(exact)]))) == sorted(map(str, [exact, ranged]))
+
+
+def test_sg_diagnose_adds_a_refused_client_to_a_list_that_holds_its_earlier_connection(tmp_path):
+    """sg_review writes the protocol as a number and sg_diagnose as text: the two could not be sorted together."""
+    import sg_diagnose
+
+    seen = {"src": "10.1.2.3", "dst": "10.9.0.1", "dstport": 443, "protocol": 6, "interface": "eni-1"}
+    path = tmp_path / "approved.json"
+    path.write_text(json.dumps({"ips": ["10.1.2.3"], "flows": [seen]}), encoding="utf-8")
+    refused = {**seen, "protocol": "6"}
+    got = sg_diagnose.record_in_approved(str(path), [refused, {**refused, "interface": "eni-2"}])["flows"]
+    assert [(f["interface"], str(f["protocol"])) for f in got] == [("eni-1", "6"), ("eni-2", "6")]
 
 
 _S3_TIME = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)

@@ -914,3 +914,20 @@ def test_read_says_how_many_hours_were_cut(rows, says, monkeypatch, caplog):
         assert "NOT COMPLETE" not in caplog.text, "another region's hours"
         assert sg_review.cmd_read(argparse.Namespace(**{**vars(args), "days": 1})) == 0
     assert "NOT COMPLETE" not in caplog.text, "two days old, and the last day was asked for"
+
+
+@pytest.mark.parametrize("cut, says", [("all", "29.0 of the 29.0 hours"), ("oldest", "1.0 of the 29.0 hours")])
+def test_read_counts_every_hour_it_asked_for(cut, says, monkeypatch, caplog):
+    """`--days 1` starts at the six-hour boundary before a day ago. The hours before that day were left out: with 29 cut
+    it said 24, and with only the oldest cut it said nothing."""
+    _aws(monkeypatch, _PagedLogs(lambda span: 2))
+    now = START // DAY * DAY + DAY + 5 * 3600 + sg_review.LAG  # the last full hour ends at 05:00 UTC
+    monkeypatch.setattr(sg_review.time, "time", lambda: now)
+    slices = sg_review.plan(now, 1)
+    doc = sg_review.new_doc("111122223344", "x")
+    doc["chunks"] = [{"r": "eu-west-1", "s": s, "e": e, "st": "cut" if cut == "all" or (s, e) == slices[-1] else "ok", "b": 0, "rows": [], "pub": []} for s, e in slices]
+    monkeypatch.setattr(sg_review, "load_for_read", lambda account: doc)
+    monkeypatch.setattr(sg_review, "plan_read", lambda *a, **k: [])
+    with caplog.at_level("INFO"):
+        assert sg_review.cmd_read(READ) == 0
+    assert says in caplog.text

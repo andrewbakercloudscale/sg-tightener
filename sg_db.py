@@ -2190,4 +2190,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import sg_db  # the one the other modules import: its Refused is the one they raise
+
+    sys.exit(sg_db.main())

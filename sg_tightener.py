@@ -1155,9 +1155,9 @@ def _flow_entry(src: str | None, dst: str | None, dstport, protocol: str | None,
 
 
 def _sorted_flows(flows: Iterable[dict]) -> list[dict]:
-    unique = {(f["src"], f["dst"], f["dstport"], f["protocol"], f.get("interface"), f.get("dstport_to")): f for f in flows}
+    unique = {(f["src"], f["dst"], f["dstport"], str(f["protocol"] or ""), f.get("interface"), f.get("dstport_to")): f for f in flows}
     return [unique[k] for k in sorted(
-        unique, key=lambda k: (k[0], k[1] or "", -1 if k[2] is None else k[2], k[3] or "", k[4] or ""))]
+        unique, key=lambda k: (k[0], k[1] or "", -1 if k[2] is None else k[2], k[3], k[4] or ""))]
 
 
 def _analyse_flows_from_cloudwatch(cfg: AnalyseConfig, fields: list[str]) -> list[dict] | None:

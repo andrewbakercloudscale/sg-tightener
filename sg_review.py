@@ -5282,7 +5282,7 @@ def cmd_read(args) -> int:
         doc["egress"] = True
     if not tasks:
         LOG.info("nothing to read: the last %d days are already read in %s", args.days, ", ".join(regions))
-        _say_cut(doc, regions, now - args.days * DAY)
+        _say_cut(doc, regions, plan(now, args.days)[-1][0])
         return 0
     est = estimate(doc, account, regions, now)
     hours = sum(t[2] - t[1] for t in tasks) / HOUR
@@ -5312,7 +5312,7 @@ def cmd_read(args) -> int:
         LOG.error("no slice was read in full%s", ": is this account linked to the monitoring account, with its log groups "
                   "shared?" if logs_sess and any("AccessDenied" in w for w in failed_why(doc, now)) else "")  # fmt: skip
         return 130 if stop.is_set() else 1
-    _say_cut(doc, regions, now - args.days * DAY)
+    _say_cut(doc, regions, plan(now, args.days)[-1][0])
     LOG.info("next: python sg_review.py report --account %s", account)
     return 130 if stop.is_set() else 0
 
