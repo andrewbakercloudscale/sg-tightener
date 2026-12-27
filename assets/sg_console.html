@@ -2237,7 +2237,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const resolve = `<button class="btn sm" data-aresolve="${esc(a.account)}">Resolve rejected traffic</button>`;
     const review = `<a class="btn sm" href="/review?account=${encodeURIComponent(a.account)}" target="_blank" rel="noopener">Open review</a>`;
     if (a.high_active) out.push({sev: "critical", what: `${a.high_active} high-risk source(s) (scanners, threat lists or Tor) were let in by a rule`, how: "Close the rule that lets them in", btn: '<button class="btn sm primary" data-aact="all">Fix these now</button>'});
-    for (const x of ext.filter((x) => x.open && x.risky)) rule("critical", x, `<code>${esc(x.ports)}</code> on ${esc(x.group)} is open to everyone on a risky port`, "Narrow it to the callers seen, or put it behind a load balancer or VPN");
+    for (const x of ext.filter((x) => x.open && x.risky)) rule("critical", x, `<code>${esc(x.ports)}</code> on ${esc(x.group)} is open to everyone on a risky port`, "Narrow it to the callers that need it, or put it behind a load balancer or VPN");
     for (const x of scans.filter((x) => x.internal)) out.push({sev: "critical", what: `<code>${esc(x.src)}</code> inside the network is scanning ${x.ports || 1} port(s)`, how: "Find what runs there; isolate it if nothing should scan", key: "s:" + x.src, btn: resolve});
     for (const x of (a.resets?.sources || []).filter((x) => x.action === "block")) out.push({sev: x.sev === "high" ? "high" : "medium", what: `<code>${esc(x.src)}</code>${x.name && x.name !== x.src ? ` (${esc(x.name)})` : ""} had ${big(x.resets)} connection(s) reset${x.lbs.length ? ` at ${esc(x.lbs.map((l) => l.split("/")[1] || l).join(", "))}` : ""}`, how: x.why, key: "x:" + x.src, btn: blockBtn(a, x)});
     const ob = a.egress?.by || {}, obOnly = (k) => (a.egress?.rules || []).filter((r) => r.cls === k && r.wide.length);
@@ -3395,6 +3395,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       const icmp = r.new.filter((x) => x.proto === "1" || x.proto === "58");  // kept, not seen (NARROWED_ICMP)
       out.push(`${seen}, but only on ${r.new.filter((x) => !icmp.includes(x)).map((x) => portTxt(x.proto, x.from, x.to)).join(", ")} of ${r.ports}: the unused ports go${icmp.length ? ", and ICMP is kept" : ""}.`);
     }
+    else if (r.action === "keep" && r.cut) out.push(`Used (${seen}).`);
     else if (r.action === "keep") out.push(`Used, and nothing narrower would still let in what was seen (${seen}).`);
     if (r.addresses - (r.internal || 0) > 0 && r.action !== "keep" && r.action !== "open" && r.action !== "wait")
       out.push(`It let in ${fmtN(r.addresses - (r.internal || 0))} internet address${r.addresses - (r.internal || 0) === 1 ? "" : "es"}; after: ${fmtN(r.new_addresses - (r.new_internal || 0))}.`);
@@ -5667,6 +5668,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   function extFix(x) {
     if (x.status === "tighten" && x.suggest.length) return `Tighten to ${x.suggest.map((c) => `<code>${esc(c)}</code>`).join(", ")}`;
     if (x.status === "unused") return "Remove: nothing used it";
+    if (x.status === "incomplete") return "Some hours were cut at the row limit: check who uses it before you change it";
     const inside = (x.seen_from || []).length && x.seen_from.every((t) => ["internal", "datacentre"].includes(t.cat));
     if (x.open && inside) return "Only your own network uses it: restrict it to your VPC or private ranges";
     if (x.open) return x.here ? `Restrict to the ${x.here.toLocaleString(LOC)} IP address${x.here === 1 ? "" : "es"} that used it, or put it behind a load balancer or Session Manager` : "Remove, or restrict to known IP addresses";

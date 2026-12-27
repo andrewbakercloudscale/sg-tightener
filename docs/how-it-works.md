@@ -377,8 +377,8 @@ Each slice runs one Logs Insights query for every connection (by source,
 target, interface, protocol, port and action), and the refused internet
 sources are split out of its rows, one row each. A slice that returns 100,000
 rows (the most one Logs Insights query gives, read 10,000 a page) is split in
-half down to a minute; one still full at a minute is marked `cut`, and the
-rules it narrows say so. Ports from 32768 up are folded
+half down to a minute; one still full at a minute is marked `cut`, and no rule
+is removed or narrowed on it: sources can be missing from it. Ports from 32768 up are folded
 into one, since they are mostly replies to the account's own connections.
 
 **Three timelines.** *Refused*: distinct sources turned away per period, with

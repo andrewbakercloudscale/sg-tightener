@@ -1295,13 +1295,51 @@ def test_no_rule_is_removed_or_narrowed_on_hours_cut_at_the_row_limit(one):
         assert not any(r.get("suggest") for r, _p in cut)
 
 
-def test_the_approved_list_of_a_region_with_cut_hours_says_so():
-    """`plan` revokes what the list does not hold."""
+def test_cut_hours_change_nothing_in_another_region():
+    def verdicts():
+        rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
+        return [(r["group"], r["status"]) for r in rep["rules"]], [p["reason"] for p in rep["posture"]]
+
     doc = demo_sg.build_doc(ACCT, time.time(), 90)
-    said = [sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]["warnings"]]
+    for c in doc["chunks"]:
+        c["rows"] = []
+    before = verdicts()
+    doc["chunks"].append({**doc["chunks"][-1], "r": "us-east-1", "st": "cut", "rows": []})
+    assert verdicts() == before
+    assert "cut_hours" not in sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]
+
+
+def test_no_text_says_that_nothing_uses_a_rule_on_cut_hours():
+    """Beside a rule left Incomplete, View details and the exposure findings still said it could go."""
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    said = []
+    for cut in (False, True):
+        for c in doc["chunks"]:
+            c["rows"], c["st"] = [], "cut" if cut else c["st"]
+        rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
+        gid = next(r["group"] for r in rep["rules"] if r["status"] == ("incomplete" if cut else "unused"))
+        lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+        said.append((" ".join(sg_review.group_detail(doc, demo_sg.REGION, gid, [], lo, hi)["hints"]), " ".join(p["reason"] for p in rep["posture"])))
+    (details, found), (details_cut, found_cut) = said
+    assert "the rules can be removed" in details and "nothing would notice it closing" in found
+    assert "can be removed" not in details_cut and "row limit" in details_cut
+    assert "nothing would notice" not in found_cut and "row limit" in found_cut
+
+
+def test_plan_does_not_take_an_approved_list_with_cut_hours():
+    """`plan` revokes what the list does not hold: the sources in the missing rows would be cut off."""
+    import sg_assets
+    import sg_tightener
+
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    assert "cut_hours" not in sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]
     doc["chunks"][-1]["st"] = "cut"
-    said.append(sg_review.approved(doc, demo_sg.REGION)["flow_log_check"]["warnings"])
-    assert [any("cut at the row limit" in w for w in ws) for ws in said] == [False, True]
+    listed = sg_review.approved(doc, demo_sg.REGION)
+    assert listed["flow_log_check"]["cut_hours"] > 0 and any("cut at the row limit" in w for w in listed["flow_log_check"]["warnings"])
+    with pytest.raises(SystemExit, match="row limit.*--no-coverage-check"):
+        sg_tightener.plan_from_approved(listed, demo_sg.REGION)
+    with pytest.raises(sg_assets.AssetError, match="row limit"):
+        sg_assets.plan_asset(None, ACCT, demo_sg.REGION, listed, eni="eni-1")
 
 
 def test_open_to_everyone_narrows_except_on_a_public_load_balancers_web_ports(report):

@@ -581,16 +581,65 @@ def test_the_finished_pieces_of_an_hour_are_kept_when_one_fails(bad, monkeypatch
     assert _pieces(doc) == [(a, b, "ok") for a, b, _st in want] and len(logs.starts) == 1
 
 
+def _older(doc, start, end):
+    doc["chunks"].append({"r": "eu-west-1", "s": START + start, "e": START + end, "st": "cut", "b": 1, "rows": [], "pub": [], "pc": False})
+
+
 def test_an_older_cut_slice_stays_until_every_piece_of_it_is_read(monkeypatch):
-    """Beside it the finished pieces would count the same connections twice, without it an hour has a hole."""
+    """Without it an hour has a hole, and a rule used only then goes from Incomplete to Unused. The pieces read are
+    kept beside it, so that they are not billed again."""
     monkeypatch.setattr(sg_review, "ROWS", 100)
     logs, doc = _RefusesPiece(START + 900), sg_review.new_doc("111122223333", "")
-    doc["chunks"].append({"r": "eu-west-1", "s": START, "e": START + 3600, "st": "cut", "b": 1, "rows": [], "pub": [], "pc": False})
+    _older(doc, 0, 3600)
     sg_review.run_read(_Sess(logs), doc, _tasks(3600), 1, START + DAY)
-    assert _pieces(doc) == [(0, 3600, "cut"), (900, 1800, "failed")]
+    assert _pieces(doc) == [(0, 900, "ok"), (0, 3600, "cut"), (900, 1800, "failed"), (1800, 2700, "ok"), (2700, 3600, "ok")]
+    logs.refuse, logs.starts = False, []
+    (task,) = _tasks(900)
+    sg_review.run_read(_Sess(logs), doc, [(task[0], START + 900, START + 1800, *task[3:])], 1, START + DAY)
+    assert _pieces(doc) == [(at, at + 900, "ok") for at in range(0, 3600, 900)] and len(logs.starts) == 1
+
+
+@pytest.mark.parametrize("stop", [False, True], ids=["one hour fails", "stopped"])
+def test_an_older_cut_slice_read_again_in_several_tasks_stays_until_the_last(stop, monkeypatch):
+    monkeypatch.setattr(sg_review, "WORKERS", 1)
+    logs, doc = _RefusesPiece(START + 3600), sg_review.new_doc("111122223333", "")
+    logs.refuse = not stop
+    _older(doc, 0, 3 * 3600)
+    elsewhere = {**doc["chunks"][0], "r": "us-east-1", "st": "ok"}  # the same hours of another region fill nothing here
+    doc["chunks"].append(elsewhere)
+    monkeypatch.setattr(sg_review, "read_chunk", lambda _logs, r, s, e, *a: [
+        {"r": r, "s": s, "e": e, "st": "failed" if s == START + 3600 and logs.refuse else "ok", "b": 0, "rows": [], "pub": [], "pc": False, "g50": 1}])
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600, 3600), 1, START + DAY,
+                       cancelled=lambda: stop and any(c["st"] == "ok" for c in doc["chunks"]))
+    assert (0, 3 * 3600, "cut") in _pieces(doc), "hours the older slice alone holds are lost"
+    doc["chunks"].remove(elsewhere)
     logs.refuse = False
-    sg_review.run_read(_Sess(logs), doc, _tasks(3600), 1, START + DAY)
-    assert _pieces(doc) == [(at, at + 900, "ok") for at in range(0, 3600, 900)]
+    sg_review.run_read(_Sess(logs), doc, _tasks(3600, 3600, 3600)[1:], 1, START + DAY)
+    assert _pieces(doc)[0] == (0, 3600, "ok") and all(st == "ok" for _s, _e, st in _pieces(doc))
+
+
+def test_a_finished_piece_beside_an_older_cut_slice_is_kept(monkeypatch):
+    """An older slice of one hour made every read throw away, and bill again, the hours next to it."""
+    monkeypatch.setattr(sg_review, "ROWS", 100)
+    logs, doc = _RefusesPiece(START + 2 * 3600), sg_review.new_doc("111122223333", "")
+    _older(doc, 0, 3600)
+    sg_review.run_read(_Sess(logs), doc, _tasks(3 * 3600), 1, START + DAY)
+    left = _pieces(doc)
+    assert (0, 3600, "cut") not in left and [p for p in left if p[2] != "ok"] == [(7200, 8100, "failed")] and len(left) == 12
+
+
+@pytest.mark.parametrize("code, asked", [("ThrottlingException", 1), ("InvalidParameterException", 4)])
+def test_the_pieces_left_are_not_asked_for_once_one_was_throttled_to_the_end(code, asked, monkeypatch):
+    """Each would be tried for minutes too: an hour read by the minute took an hour to fail."""
+    monkeypatch.setattr(sg_review, "with_backoff", lambda fn, **_: fn())  # as after its last try
+    logs, starts = _RefusesPiece(START + 2700, code), []
+    start = logs.start_query
+    logs.start_query = lambda **kw: starts.append(kw["startTime"] - START) or start(**kw)
+    doc, hint = sg_review.new_doc("111122223333", ""), {"_whole": set(), "eu-west-1": 1800}
+    out = sg_review.read_chunk(logs, "eu-west-1", START, START + 3600, [{"format": None, "groups": ["g"]}], [], hint=hint)
+    assert len(starts) == asked and doc["chunks"] == []
+    assert sum(c["e"] - c["s"] for c in out) == 3600 and {c["st"] for c in out if c["s"] < START + 2700} == ({"failed"} if asked == 1 else {"ok"})
+    assert all(c["err"].startswith(code) and not c["b"] for c in out if c["st"] == "failed")
 
 
 @pytest.mark.parametrize("rows, says", [(100, "3.0 of the 3.0 hours"), (2, "")])
@@ -608,4 +657,6 @@ def test_read_says_how_many_hours_were_cut(rows, says, monkeypatch, caplog):
         assert "nothing to read" in caplog.text and ("NOT COMPLETE" in caplog.text) is bool(says)
         caplog.clear()
         assert sg_review.cmd_read(argparse.Namespace(**{**vars(args), "regions": "us-east-1"})) == 0
-    assert "NOT COMPLETE" not in caplog.text, "another region's hours"
+        assert "NOT COMPLETE" not in caplog.text, "another region's hours"
+        assert sg_review.cmd_read(argparse.Namespace(**{**vars(args), "days": 1})) == 0
+    assert "NOT COMPLETE" not in caplog.text, "two days old, and the last day was asked for"
