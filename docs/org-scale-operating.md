@@ -1,6 +1,6 @@
 # Operating it
 
-Part of the [reference design for running sg-tightener across an organisation](org-scale-reference.md). It covers the control table, stopping the platform, what to watch, releases, and bringing accounts in.
+Part of the [reference design for running sg-tightener across an organisation](org-scale-reference.md). It covers the control table, stopping the platform, what to watch, releases, bringing accounts in, and the pages for the people who run it.
 
 ## The control table
 
@@ -113,3 +113,17 @@ People will ask an assistant about their groups, and a read-only MCP endpoint on
 | Any write to the control table | Someone changed what the platform may do |
 | Data scanned per day | A retry loop on a flow log costs real money |
 | A certificate, token or subscription about to expire | The platform refuses when it cannot check, so an expired token looks like an outage |
+
+## Pages for the people who run it
+
+Four pages for the people who run the portal: which accounts need attention, how far the reading of traffic is, which traffic sources to review, and who still uses the ranges that must always stay open. All data is invented.
+
+https://github.com/user-attachments/assets/cdf449cf-727d-4360-afcf-671c1f436cc7
+
+| Accounts | Workers and reads |
+|---|---|
+| [![Admin page with twelve accounts in four groups: one open to anywhere, four too wide, six with nothing to tighten and one with no verdict yet](images/org-scale-admin-accounts.png)](images/org-scale-admin-accounts.png) | [![Status page headed 'Working. Nothing needs you.' One worker is reading a day of one account. Below, a list of accounts: the first has 12 of 30 days read and waits for its days, the next three are complete and planned](images/org-scale-admin-reader.png)](images/org-scale-admin-reader.png) |
+| Every account, sorted by the worst thing found in its security groups, so you see where to look first. | What the workers are doing now, and for each account how many days of traffic are read and whether its recommendations are planned. |
+| **Traffic sources** | **Always-keep ranges** |
+| [![A list of seven traffic sources with why each is listed (looks like a port scan, from the internet, no known owner, new), what it reached, how much was let in or refused and when it was last seen](images/org-scale-admin-callers.png)](images/org-scale-admin-callers.png) | [![Page titled 'Who still uses the always-keep ranges', with three ranges across the top and, for the chosen range, a table of systems with counts for seen, cannot tell and not seen](images/org-scale-admin-always-keep.png)](images/org-scale-admin-always-keep.png) |
+| The traffic sources somebody should look at, each with the reason it is listed, and the ones let in to production first. | For each range that must always keep access: where its traffic was seen, where the portal cannot tell, and where none was seen. |

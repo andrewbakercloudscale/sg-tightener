@@ -30,7 +30,7 @@ Not every change carries the same risk, so not every change needs the same appro
 - **Production can need another group.** If your teams have a separate group for production access, ask for that one in production accounts, also when the catalogue names the everyday group.
 - **Fix the approver groups when the request is made**, and store them with it. Refuse a request that nobody but the requester could approve.
 - **Check at the moment of approval** that the approver is another person, is on that list, and is a member now. Read the directory, or ask for a fresh sign-in (15 minutes) and use the groups it brings. If neither works, refuse.
-- **Ask for a note.** An approval without a reason tells the next reader nothing. Reject, Apply and Undo carry one too.
+- **Ask for a note.** An approval without a reason tells the next reader nothing. Reject and Undo carry one too. Apply needs none, because it starts exactly what was approved.
 - **An approval lasts a fixed time** (3 days), counted from the first one.
 - **The portal decides how many approvals a change needs, never the browser.** It reads from the rules whether the change opens access, and knows from its own records whether the planner made it.
 

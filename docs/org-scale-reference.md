@@ -82,6 +82,10 @@ sequenceDiagram
 
 [Changes](org-scale-changes.md) has each step, and what happens when one fails.
 
+This recording shows a portal built to this pattern, running on invented data. One person proposes a tightening, a second person approves it with a note, the first person applies it, and about an hour later (left out of the recording) undoes it alone.
+
+https://github.com/user-attachments/assets/b931be54-5c16-4b7b-8dee-2eb4fb8496b3
+
 ## What you keep from sg-tightener, and what you replace
 
 | Part of sg-tightener | In the platform | Why |
