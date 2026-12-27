@@ -76,7 +76,7 @@ def test_outbound_fixes_name_the_group_assets_and_what_the_rule_should_be(monkey
     g = f["groups"][0]
     assert g["group"] == "sg-app" and g["nassets"] == 1 and g["assets"][0]["kind"] == "RDS database"
     allow = next(r for r in g["rules"] if r["dest"] == "0.0.0.0/0")
-    assert allow["how"] == "read" and "every protocol" in allow["why"] and allow["allow_all"]
+    assert allow["how"] == "read" and allow["cli"] == "" and "every protocol" in allow["why"] and allow["allow_all"]
     # once outbound flow logs are read, the fix is the rules actually used, with the commands
     doc["chunks"] = [{**HOUR, "egr": [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40], ["10.1.0.5", "10.20.0.4", "eni-a", "6", 1433, 5]]}]
     f = sg_review.egress_fixes(doc)
@@ -101,6 +101,40 @@ def test_narrowing_an_outbound_icmp_rule_revokes_the_type_the_group_holds(monkey
     assert "'IpProtocol=icmp,FromPort=-1,ToPort=-1,IpRanges=[{CidrIp=203.0.113.9/32}]'" in add
 
 
+@pytest.mark.parametrize("egr", [[], [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40]]], ids=["unused", "used"])
+@pytest.mark.parametrize("st, why", [("failed", "1.0 hours failed to read"), ("cut", "row limit")])
+@pytest.mark.parametrize("first", [{}, {"gone": 3}], ids=["", "another log group past its retention"])
+def test_an_outbound_rule_stays_while_hours_of_its_region_are_missing(first, st, why, egr, monkeypatch):
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
+
+    def fix(region):
+        doc["chunks"] = [{**HOUR, "egr": egr, **first}, {**HOUR, "s": 3600, "e": 7200, "st": st, "r": region, **({"egr": []} if st == "cut" else {})},
+                         {**HOUR, "s": 7200, "e": 10800, "egr": []}]
+        (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+        return r
+
+    r = fix("eu-west-1")
+    assert r["how"] == "wait" and why in r["fix"] and "remove it" not in r["fix"] and "revoke" not in r["cli"] and "authorize" not in r["cli"]
+    assert fix("us-east-1")["how"] == ("narrow" if egr else "remove"), "another region's hours"
+    doc["chunks"] = [HOUR, {**HOUR, "s": 3600, "e": 7200, "st": st}, {**HOUR, "s": 7200, "e": 10800}]
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "read" and "read --egress" in r["fix"], "never read with outbound: that comes first"
+
+
+def test_an_outbound_rule_stays_while_hours_are_held_without_their_outbound(monkeypatch):
+    """`read --egress` over an older read: where a day fails, the older slice stays, and says nothing of outbound."""
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
+    hour = lambda n, **k: {**HOUR, "s": n * 3600, "e": (n + 1) * 3600, **k}
+    doc["chunks"] = [hour(0, egr=[]), hour(1, st="cut"), hour(2, egr=[])]
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "remove", "not asked for with outbound: the owner acts on what was read"
+    doc["chunks"].append(hour(1, st="failed"))
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "wait" and "1.0 hours failed to read" in r["fix"] and "failed" not in str(sg_review.missing_why(doc["chunks"]))
+
+
 def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_region(monkeypatch):
     """Slices read without outbound stay beside those read with it: how much of the read the advice rests on is said."""
     monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
@@ -114,7 +148,7 @@ def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_reg
     plain, two = {"e": 90 * 86400}, {"e": 7200, "egr": []}
     how, text = fix(plain, two)
     assert how == "remove" and "2 hour(s) of outbound flow logs" in text
-    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}, {**two, "gone": 1}, {**two, "noegr": 1}):
+    for other in ({**two, "r": "us-east-1"}, {**two, "st": "failed"}, {**two, "gone": 1}, {**two, "gone": 2}, {**two, "noegr": 1}):
         assert fix(plain, other)[0] == "read", "no outbound was read there: nothing says the rule is unused"
     assert "read --egress" in fix(plain)[1] and "flow-direction" not in fix(plain)[1]
     assert "read --egress" not in fix({**two, "noegr": 1})[1] and "flow-direction" in fix({**two, "noegr": 1})[1], "sent round in a circle"

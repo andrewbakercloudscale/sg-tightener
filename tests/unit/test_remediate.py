@@ -143,6 +143,31 @@ def test_propose_makes_a_rules_request_and_a_merge_request(world):
         st.close()
 
 
+@pytest.mark.parametrize("held, said", [(10.0, "10"), (0.0, "8"), (None, "8")], ids=["10 of 90", "a flow log made again a moment ago", "not known"])
+def test_a_request_says_the_days_its_rules_rest_on(held, said, world, monkeypatch):
+    """Its region was read for 10 days, another for 90: the request said 90."""
+    c, plan = world["console"], rem.plan
+
+    def short(*a, **k):
+        p = plan(*a, **k)
+        first = next(r for g in p["groups"] for r in g["rules"] if r["action"] in rem.ACTIONABLE)
+        first["days"] = held
+        if not held:
+            for r in (r for g in p["groups"] for r in g["rules"]):
+                r["days"] = held
+        return p
+
+    monkeypatch.setattr(rem, "plan", short)
+    p = c.remediation(ACCOUNT, 90)
+    c.remediate({"account": ACCOUNT, "days": 90, "groups": [g["id"] for g in p["groups"]], "merges": []})
+    st = sg_db.Store(world["db"])
+    try:
+        (r,) = st.requests()
+        assert f"what {said}" in r["reason"] and "days of VPC flow logs show" in r["reason"] and p["have_days"] > 80
+    finally:
+        st.close()
+
+
 def test_nothing_chosen_is_refused(world):
     c = world["console"]
     with pytest.raises(sg_console.ConsoleError):

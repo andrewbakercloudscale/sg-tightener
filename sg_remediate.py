@@ -186,10 +186,7 @@ def window(doc: dict, days: int, start: float | None = None, end: float | None =
         return {**doc, "chunks": []}, 0.0
     start, end = bounds(doc, days, start, end)
     kept = [c for c in doc["chunks"] if c["s"] >= start and c["e"] <= end]
-    ok = [c for c in kept if c.get("st") in ("ok", "cut")]
-    if not ok:
-        return {**doc, "chunks": kept}, 0.0
-    return {**doc, "chunks": kept}, round((max(c["e"] for c in ok) - min(c["s"] for c in ok)) / DAY, 1)
+    return {**doc, "chunks": kept}, round(sum(b - a for a, b in sg_review.held_spans(kept)) / DAY, 1)
 
 
 def plan(doc: dict, days: int, groups: dict, assets: dict, start: float | None = None,
@@ -472,8 +469,10 @@ def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dic
         n_rules = sum(1 for c in changes if c[1] == "remove")
         cut = sum(g["addresses"] - g["new_addresses"] for g in picked if g["region"] == region)
         if changes:
+            rests_on = min((r["days"] for g in picked if g["region"] == region for r in g["rules"]
+                            if r["action"] in ACTIONABLE and r.get("days")), default=days)  # fmt: skip
             reason = (f"Remediate {account} {region}: {len([g for g in picked if g['region'] == region])} group(s), "
-                      f"{n_rules} rule(s) cut to what {days:g} days of VPC flow logs show in use "
+                      f"{n_rules} rule(s) cut to what {rests_on:g} days of VPC flow logs show in use "
                       f"({cut:,} fewer IPv4 addresses let in)")  # fmt: skip
             with store:
                 rid = store.propose(account, region, actor, reason, ticket, changes)

@@ -347,6 +347,7 @@ def test_the_acl_is_worked_out_once_for_every_interface_behind_it(monkeypatch):
 def test_the_internet_sources_counted_are_the_ones_in_the_rules_range():
     g = {"sg-1": {"name": "admin", "rules": [rule(cidrs=["41.0.0.0/8"])]}}
     d = doc(g, {"eni-1": eni(["sg-1"], public="198.51.100.9")})
+    d["chunks"] = [{"r": "eu-west-1", "s": 0, "e": 3600, "st": "ok"}]
     (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4"}})
     assert "No internet source connected" in it["reason"], "1.2.3.4 came in by another rule"
     (it,) = posture_findings(d, {("eni-1", "6", 22): {"1.2.3.4", "41.1.1.1", "not-an-address"}})

@@ -2606,7 +2606,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const rules = (V.rules || []).filter((r) => ["tighten", "remove", "ports"].includes(r.action) && pick(r))
       .sort((x, y) => (y.addresses - y.new_addresses) - (x.addresses - x.new_addresses));
     AFIX.rules = rules;
-    if (!rules.length) { $("actBody").innerHTML = '<p>Nothing to change here: the flow logs do not support removing or narrowing these rules yet (too few days read, or the traffic needs them). Read more days on the Overview, then look again.</p>'; return; }
+    if (!rules.length) { $("actBody").innerHTML = '<p>Nothing to change here: the flow logs do not support removing or narrowing these rules yet (too few days read, hours cut at the row limit or that failed to read, or the traffic needs them). Read more days on the Overview, then look again.</p>'; return; }
     const after = (r) => r.action === "remove" ? '<b style="color:var(--bad)">removed</b>' : r.new.map((n) => `<code>${esc(portTxt(n.proto, n.from, n.to))} from ${esc(n.source)}</code>`).join("<br>");
     const regions = [...new Set(rules.map((r) => r.region))];
     const minDays = Math.min(...rules.map((r) => r.days ?? 0));
@@ -3385,7 +3385,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   // ---- the audit: every rule, before and after, and why
   const AU_ACT = {tighten: "Narrowed", ports: "Fewer ports", remove: "Removed", keep: "Kept", open: "Kept open", wait: "Left: too little evidence"};
   function auditWhy(r, P) {
-    const span = `${Math.round(P.have_days)} day${Math.round(P.have_days) === 1 ? "" : "s"} of flow logs (${ymd(P.from)} to ${ymd(P.to - 1)})`;
+    const have = Math.round(r.days ?? P.have_days), span = `${have} day${have === 1 ? "" : "s"} of flow logs (${ymd(P.from)} to ${ymd(P.to - 1)})`;
     const seen = `${(r.seen || 0).toLocaleString(LOC)} source${r.seen === 1 ? "" : "s"} seen`;
     const out = [];
     if (r.action === "remove") out.push(`Nothing used this rule in ${span}, so it goes.`);
@@ -3447,7 +3447,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <table class="au-t"><thead><tr><th style="width:24%">Before</th><th style="width:24%">After</th><th style="width:9%">Change</th><th>Why</th></tr></thead><tbody>
       ${xs.map(({r, after, act, ext, next}) => `<tr><td class="was"><code>${esc(r.source)}</code> ${esc(r.ports)}<div class="muted small">${r.v6 ? "IPv6" : `${fmtN(r.addresses)} address${r.addresses === 1 ? "" : "es"}${ext ? ` · <span class="au-ext">${fmtN(ext)} internet</span>` : ""}`}${r.desc ? ` · ${esc(r.desc)}` : ""}</div></td>
         <td class="now">${after === "removed" ? "Removed" : after === "unchanged" ? '<span class="muted">Unchanged</span>' : auditAfter(r)}${after !== "removed" && after !== "unchanged" && !r.v6 ? `<div class="muted small">${fmtN(r.new_addresses)} address${r.new_addresses === 1 ? "" : "es"}${ext ? ` · ${fmtN(next)} internet` : ""}</div>` : ""}</td>
-        <td><span class="au-act ${act}">${act === "off" ? "Unticked" : AU_ACT[act] || esc(act)}</span>${r.cut ? '<div class="muted small" title="Some hours of evidence hit the row limit">cut hours</div>' : ""}</td>
+        <td><span class="au-act ${act}">${act === "off" ? "Unticked" : AU_ACT[act] || esc(act)}</span>${r.cut ? '<div class="muted small" title="Some hours of evidence hit the row limit or failed to read">hours missing</div>' : ""}</td>
         <td>${esc(act === "off" ? "Its group is unticked, so this rule is not part of the proposal." : auditWhy(r, P))}${r.top && r.top.length && r.action !== "remove" ? `<div class="muted small">Seen: ${r.top.map((t) => `<code>${esc(t)}</code>`).join(" ")}${r.seen > r.top.length ? ` and ${(r.seen - r.top.length).toLocaleString(LOC)} more` : ""}</div>` : ""}</td></tr>`).join("")}
       </tbody></table></div>`; }).join("") : '<p class="muted" style="padding:16px 0">No rule matches.</p>'}</div>`;
     pagerAfter($("auditBody").querySelector(".au-list"), pg.bar);
@@ -3494,6 +3494,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     const merges = fixPlan.merges.filter((m) => !fixMergeOff.has(m.id) && m.members.every((x) => !fixOff.has(x.id)));
     return {groups, merges};
   }
+  const NOTHING = (T) => T.incomplete ? `Nothing to change yet: hours of flow logs were cut at the row limit or failed to read, and ${T.incomplete} rule${T.incomplete === 1 ? " may" : "s may"} be in use by a source that is missing.` : "Nothing to change: the flow logs support every rule as it is.";
   function drawFix() {
     const P = fixPlan, T = P.totals || {};
     if (P.status !== "read") {
@@ -3547,7 +3548,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         why: "these take away the most risk for the least effort: a rule open to the whole internet can be tried by anyone, anywhere.",
         todo: "for each, press <b>View details</b> and check the sources that would still be let in are ones you expect, then press <b>Propose this group</b>. A second person approves it before anything changes."})}
       <ol class="small" style="margin:0;padding-left:20px">${focus.map((f) => `<li style="margin:0 0 8px">${f.u ? '<span class="pill crit">Critical</span> ' : f.i ? '<span class="pill" style="--p:var(--high)">Open to the internet</span> ' : ""}<b>${esc(f.g.name)}</b> <code class="muted">${esc(f.g.id)}</code> <span class="muted">${esc(f.g.region)}</span><div>${esc(why(f))}</div>
-        <div class="acts" style="margin:4px 0 0"><button class="btn sm" type="button" data-xview="${esc(f.g.id)}">View details</button><button class="btn sm primary" type="button" data-xp="${esc(f.g.id)}">Propose this group</button></div></li>`).join("")}</ol>` : '<p class="small"><b>Nothing to change:</b> the flow logs support every rule as it is.</p>';
+        <div class="acts" style="margin:4px 0 0"><button class="btn sm" type="button" data-xview="${esc(f.g.id)}">View details</button><button class="btn sm primary" type="button" data-xp="${esc(f.g.id)}">Propose this group</button></div></li>`).join("")}</ol>` : `<p class="small"><b>${NOTHING(T)}</b></p>`;
     const guide = `<div class="card" id="xGuide"><div class="card-head"><div><div class="eyebrow">How to remediate ${esc(P.name || $("xAcct").selectedOptions[0]?.textContent.split(" · ")[0] || "")}</div><h3 style="margin:2px 0 0">What you are looking at, and what to do</h3></div><span class="tools" style="margin:0"><button class="btn sm" type="button" id="xGuideWhy" aria-expanded="false">Explain</button></span></div>
       ${intro({
         what: `this account's remediation plan: tighter firewall rules worked out from the connections that really happened between <b>${ymd(P.from)}</b> and <b>${ymd(P.to - 1)}</b>. Below it: the totals before and after, where the traffic comes from, each group's exposure, groups that can be combined, and the list of groups the plan changes.`,
@@ -3568,7 +3569,7 @@ section.nodata .card:not(.empty-state) { display: none; }
       <p class="small muted" id="xGuideHelp" hidden>Narrowed means the rule keeps only the source ranges seen in the flow logs, with a little room around them, so a host that moves within its subnet still gets in. A rule nothing used in the window is removed. A rule open to everyone on an internet-facing load balancer's web ports is kept: its users cannot be listed. The fewer days of flow logs read, the more likely something that runs rarely (a monthly job) is missed: read more days with <b>Re-read from AWS</b> above.</p></div>`;
     $("xBody").innerHTML = `
       ${guide}
-      ${short ? `<div class="flash">Only <b>${Math.round(P.have_days)} days</b> of flow logs read between these ${Math.round(P.days)} days: rules are narrowed to the sources seen in it and rules nothing used are removed. Anything that runs less often (a monthly job, a DR test) will be refused: it shows on <b>Rejected traffic</b>, where <b>Fix…</b> lets it in again. A longer read makes that less likely. <button class="btn sm" id="xRead">Re-read ${Math.round(P.days)} days for this account</button></div>` : ""}
+      ${short ? `<div class="flash">Only <b>${Math.round(P.have_days)} days</b> of flow logs read between these ${Math.round(P.days)} days: rules are narrowed to the sources seen in it and rules nothing used are removed${T.incomplete ? ", except where hours were cut at the row limit or failed to read" : ""}. Anything that runs less often (a monthly job, a DR test) will be refused: it shows on <b>Rejected traffic</b>, where <b>Fix…</b> lets it in again. A longer read makes that less likely. <button class="btn sm" id="xRead">Re-read ${Math.round(P.days)} days for this account</button></div>` : ""}
       ${T.urgent ? `<div class="card urgent"><span class="pill crit">Critical</span> <b>${T.urgent} rule${T.urgent === 1 ? "" : "s"} open to the whole internet (0.0.0.0/0, or a public /16 or wider) with no internet traffic through ${T.urgent === 1 ? "it" : "them"}</b> between the two dates. Nothing outside uses ${T.urgent === 1 ? "it" : "them"}, so narrowing ${T.urgent === 1 ? "it" : "them"} closes the exposure without touching traffic in use. ${T.urgent === 1 ? "Its group is" : "Their groups are"} listed first below.<div class="acts">${P.groups.filter((g) => g.urgent).map((g) => `<span><b>${esc(g.name)}</b> <code class="muted small">${esc(g.id)}</code></span><button class="btn sm primary" data-xcrit="${esc(g.id)}">Propose this group</button>`).join("")}</div></div>` : ""}
       <div class="fix-top">
         <div class="card"><div class="eyebrow">The tightened account</div><h3 style="margin-top:2px;display:flex;align-items:center;gap:10px">Before and after <button class="btn sm" type="button" id="xAudit" title="Every rule: what it was, what it becomes, and why">Explain</button></h3>${intro({
@@ -3584,7 +3585,7 @@ section.nodata .card:not(.empty-state) { display: none; }
             ${kpi("Security groups in use (on an interface)", T.groups, gAfter, (n) => n.toLocaleString(LOC)).replace(/<\/div>$/, T.groups_all > T.groups ? `<div class="small muted" style="margin-top:6px">${T.groups_all.toLocaleString(LOC)} in the account: ${(T.groups_all - T.groups).toLocaleString(LOC)} more on no interface protect nothing and are left out (they could be deleted).</div></div>` : "</div>")}
             ${kpi("Number of network interfaces protected", T.interfaces, T.interfaces, (n) => n.toLocaleString(LOC))}
           </div>
-          <p class="small muted">${T.narrowed} rule(s) narrowed, ${T.removed} removed as unused, ${P.merges.length} merge(s).${T.open ? ` <b>${T.open} open to everyone on an internet-facing load balancer's web ports</b>: kept, since its users cannot be listed (not counted above).` : ""}${T.wait > 0 ? ` ${T.wait} with too little evidence: left as they are.` : ""}${T.incomplete ? ` <b>${T.incomplete} of those because hours read were cut at the row limit</b>: a source that is missing may still use them. A time range without those hours can be planned.` : ""}</p></div>
+          <p class="small muted">${T.narrowed} rule(s) narrowed, ${T.removed} removed as unused, ${P.merges.length} merge(s).${T.open ? ` <b>${T.open} open to everyone on an internet-facing load balancer's web ports</b>: kept, since its users cannot be listed (not counted above).` : ""}${T.wait > 0 ? ` ${T.wait} with too little evidence: left as they are.` : ""}${T.incomplete ? ` <b>${T.incomplete} of those because hours were cut at the row limit or failed to read</b>: a source that is missing may still use them. A time range without those hours can be planned.` : ""}</p></div>
         <div class="card"><div class="eyebrow">Evidence</div><h3 style="margin-top:2px">Where the traffic comes from</h3>${intro({
           what: "one bar for every connection let in between the two dates, split by who sent it: your own networks, your data centre, AWS, software suppliers and partners, or the rest of the internet. The line under it names the kinds that sent nothing.",
           why: "it shows who really needs to reach this account. If nothing comes from the internet, any rule open to the internet is pure risk.",
@@ -3648,7 +3649,7 @@ section.nodata .card:not(.empty-state) { display: none; }
     });
   }
   function drawFixRows() {
-    const P = fixPlan, rows = P.groups.filter((g) => g.changes).sort((a, b) => (b.urgent || 0) - (a.urgent || 0));
+    const P = fixPlan, T = P.totals || {}, rows = P.groups.filter((g) => g.changes).sort((a, b) => (b.urgent || 0) - (a.urgent || 0));
     const pg = page("fix", rows.length, drawFixRows);
     const merged = {};
     for (const m of P.merges) for (const x of m.members) if (x.id !== m.target) merged[x.id] = m.target_name;
@@ -3661,7 +3662,7 @@ section.nodata .card:not(.empty-state) { display: none; }
         <td class="act"><button class="btn sm primary" data-xp="${esc(g.id)}" title="Propose only this group's ${g.changes} rule change(s), whatever is ticked. Merges are proposed with the whole remediation">Propose this group</button> <button class="btn sm" data-xview="${esc(g.id)}" title="Old and new rules, every source let in, the new ranges and who is in each, traffic over time">View details</button></td></tr>
         ${false ? `<tr class="gdetail"><td colspan="8"><table class="plan-t"><thead><tr><th>Rule now</th><th>The flow logs say</th><th>New rule</th><th>Taken away</th><th>Traffic from</th></tr></thead><tbody>${g.rules.map((r) => `<tr><td><code>${esc(portTxt(r.proto, r.from, r.to))}</code> from <code>${esc(r.source)}</code>${r.desc ? `<div class="muted small">${esc(r.desc)}</div>` : ""}</td>
           <td>${r.urgent ? '<span class="pill crit">Critical</span> ' : ""}${actPill(r.action)}${r.urgent ? `<div class="small"><b>Open to the whole internet, and no internet address used it.</b></div>` : ""}<div class="muted small">${esc(r.note || "")}${r.seen ? ` · ${r.seen.toLocaleString(LOC)} source(s) seen` : ""}</div></td><td>${newRule(r)}</td><td class="small">${cutCell(r)}</td><td>${mixBar(r.mix)}</td></tr>`).join("")}</tbody></table></td></tr>` : ""}`;
-    }).join("") || '<tr><td colspan="8" class="muted">Nothing to change: the flow logs support every rule as it is.</td></tr>';
+    }).join("") || '<tr><td colspan="8" class="muted">' + NOTHING(T) + '</td></tr>';
     pagerAfter($("xRows"), pg.bar);
     for (const b of $("xRows").querySelectorAll("[data-xg]")) b.addEventListener("change", () => { b.checked ? fixOff.delete(b.dataset.xg) : fixOff.add(b.dataset.xg); drawFix(); });
     for (const b of $("xRows").querySelectorAll("[data-xview]")) b.addEventListener("click", () => openFixGroup(b.dataset.xview));
@@ -4470,7 +4471,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   }
   $("resolveClose").addEventListener("click", () => $("resolveDlg").close());
   // ---- Outbound fixes: one account's too-wide outbound rules, group by group, with what each should be
-  const OHOW = {narrow: ["Narrow it", "var(--accent)"], remove: ["Remove it", "var(--bad)"], read: ["Read outbound first", "var(--warn)"]};
+  const OHOW = {narrow: ["Narrow it", "var(--accent)"], remove: ["Remove it", "var(--bad)"], read: ["Read outbound first", "var(--warn)"], wait: ["Left as it is", "var(--warn)"]};
   let ofixFull = null;  // fills the paged list with every group, for its PDF
   async function openOutFixes(account) {
     ofixFull = null;
@@ -5667,7 +5668,7 @@ section.nodata .card:not(.empty-state) { display: none; }
   function extFix(x) {
     if (x.status === "tighten" && x.suggest.length) return `Tighten to ${x.suggest.map((c) => `<code>${esc(c)}</code>`).join(", ")}`;
     if (x.status === "unused") return "Remove: nothing used it";
-    if (x.status === "incomplete") return "Some hours were cut at the row limit: check who uses it before you change it";
+    if (x.status === "incomplete") return "Some hours were cut at the row limit or failed to read: check who uses it before you change it";
     const inside = (x.seen_from || []).length && x.seen_from.every((t) => ["internal", "datacentre"].includes(t.cat));
     if (x.open && inside) return "Only your own network uses it: restrict it to your VPC or private ranges";
     if (x.open) return x.here ? `Restrict to the ${x.here.toLocaleString(LOC)} IP address${x.here === 1 ? "" : "es"} that used it, or put it behind a load balancer or Session Manager` : "Remove, or restrict to known IP addresses";
