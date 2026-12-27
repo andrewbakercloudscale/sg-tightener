@@ -201,7 +201,7 @@ def test_approved_json_is_sg_tightener_v2(report):
 
 def _estate(*ports, server=None, proto="6"):
     """One server (10.9.0.1) whose group lets 10.0.0.0/8 in on these ports, and another machine of the account (10.9.0.2)."""
-    perm = lambda lo, hi: {"IpProtocol": {"6": "tcp"}.get(proto, proto), **({"FromPort": lo, "ToPort": hi} if proto != "-1" else {}), "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
+    perm = lambda lo, hi: {"IpProtocol": {"6": "tcp", "17": "udp"}.get(proto, proto), **({"FromPort": lo, "ToPort": hi} if proto != "-1" else {}), "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}
     perms = [perm(*(p if isinstance(p, tuple) else (p, p))) for p in ports]
     group = {"GroupId": "sg-1", "GroupName": "app", "Description": "", "VpcId": "vpc-1", "OwnerId": ACCT, "IpPermissions": perms, "IpPermissionsEgress": []}
     aws = lambda i, ip, gids: {"NetworkInterfaceId": i, "Status": "in-use", "InterfaceType": "interface", "PrivateIpAddress": ip, "PrivateIpAddresses": [{"PrivateIpAddress": ip}],
@@ -246,7 +246,7 @@ def test_plan_keeps_a_client_that_is_another_interface_of_the_account():
     assert listed["ips"] == ["10.9.0.2"]
 
 
-@pytest.mark.parametrize("ip, held", [("10.9.0.1", True), ("2001:db8::1", True), ("10.9.7.15", True), ("10.9.7.16", False), ("2001:db8:0:0:5::9", True), ("2001:db8:0:0:6::9", False)])
+@pytest.mark.parametrize("ip, held", [("10.9.0.1", True), ("2001:db8::1", True), ("2001:db8:0:0:0:0:0:1", True), ("10.9.7.15", True), ("10.9.7.16", False), ("2001:db8:0:0:5::9", True), ("2001:db8:0:0:6::9", False)])
 def test_the_addresses_an_interface_holds(ip, held):
     e = {"ips": ["10.9.0.1"], "ipv6": ["2001:db8::1"], "prefixes": ["10.9.7.0/28"], "prefixes6": ["2001:db8:0:0:5::/80"]}
     assert sg_review._holds(e, ip) is held
@@ -259,13 +259,21 @@ def test_plan_keeps_a_client_of_an_address_in_a_delegated_prefix():
     assert page == {443: "unused", 8080: "tighten"} and removed == {443} and added == {(8080, 8080, "10.1.2.3/32")}
 
 
-@pytest.mark.parametrize("rule, proto, first, kept", [(40000, "6", 40000, (40000, 40000)), ((30000, 50000), "6", 30000, (30000, 50000)), ((50000, 60000), "6", 50000, (50000, 60000))])
+@pytest.mark.parametrize("proto", ["6", "17"])
+@pytest.mark.parametrize("rule, first, kept", [(40000, 40000, (40000, 40000)), ((30000, 50000), 30000, (30000, 50000)), ((50000, 60000), 50000, (50000, 60000))])
 def test_plan_keeps_a_rule_used_on_a_port_from_32768_up(rule, proto, first, kept):
     """Which of those ports was used is not read, so it counts for every rule that reaches them, as on the page."""
-    page, removed, added, listed, _ = _page_and_plan(_estate(443, rule, proto=proto), [("10.1.2.3", "10.9.0.1", "eni-server", "6", 443), ("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
+    page, removed, added, listed, _ = _page_and_plan(_estate(443, rule, proto=proto), [("10.1.2.3", "10.9.0.1", "eni-server", proto, 443), ("10.1.2.4", "10.9.0.1", "eni-server", proto, HIGH)])
     assert page == {443: "tighten", first: "tighten"} and removed == set()
     assert added == {(443, 443, "10.1.2.3/32"), (*kept, "10.1.2.4/32")}
     assert any("count for every rule that reaches those ports" in w for w in listed["flow_log_check"]["warnings"])
+
+
+def test_a_rule_whose_first_port_moved_after_the_read_keeps_its_client():
+    estate = _estate(443, (40000, 45000))
+    estate[0]["IpPermissions"][1]["FromPort"] = 41000  # `plan` reads the group as it is now
+    _, removed, added, _, _ = _page_and_plan(estate, [("10.1.2.3", "10.9.0.1", "eni-server", "6", 443), ("10.1.2.4", "10.9.0.1", "eni-server", "6", HIGH)])
+    assert removed == set() and added == {(443, 443, "10.1.2.3/32"), (41000, 45000, "10.1.2.4/32")}
 
 
 def test_plan_keeps_what_a_client_used_on_a_server_that_was_replaced_since():
@@ -292,17 +300,23 @@ def test_a_refused_client_is_not_on_the_list():
     assert sg_review.approved(doc, "eu-west-1")["ips"] == ["10.1.2.4"]
 
 
-def test_a_port_from_32768_up_counts_for_the_rules_of_its_own_interface_and_protocol():
-    rule = lambda proto, lo, hi: sg_review._rule({"IpProtocol": proto, "FromPort": lo, "ToPort": hi, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]})
+def test_a_record_to_a_port_from_32768_up_is_one_flow_however_many_rules_reach_it(monkeypatch):
+    """An interface that is gone may have had any group of the region. One flow for each of their rules, or a look at
+    every rule for each such interface, made a list of gigabytes where many short-lived tasks have come and gone."""
+    rule = lambda proto, port: sg_review._rule({"IpProtocol": proto, "FromPort": port, "ToPort": port, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]})
     _, _, snap = _estate()
-    snap["groups"]["sg-1"]["rules"] = [rule("tcp", 40000, 40000), rule("udp", 50000, 50000)]
-    snap["groups"]["sg-2"] = {"name": "other", "vpc": "vpc-1", "rules": [rule("tcp", 60000, 60000)], "egress": []}
+    snap["groups"]["sg-1"]["rules"] = [rule("udp", 50000)]
+    snap["groups"]["sg-2"] = {"name": "other", "vpc": "vpc-1", "rules": [rule("tcp", 443), *(rule("tcp", p) for p in range(40000, 40030))], "egress": []}
+    asked, match = [], sg_review.port_matches
+    monkeypatch.setattr(sg_review, "port_matches", lambda *a: asked.append(a) or match(*a))
     doc = sg_review.new_doc(ACCT, "test")
     doc["regions"]["eu-west-1"] = {"snapshot": snap}
-    rows = [["10.1.2.3", "10.9.0.1", "eni-server", proto, HIGH, "ACCEPT", 5] for proto in ("6", "17")] + [["10.1.2.4", "10.9.0.77", "eni-gone", "6", HIGH, "ACCEPT", 5]]
+    rows = [["10.1.2.3", "10.9.0.1", "eni-server", proto, HIGH, "ACCEPT", 5] for proto in ("6", "17")]  # sg-1 lets no TCP in
+    rows += [["10.1.2.4", "10.9.0.77", f"eni-gone{i}", "6", HIGH, "ACCEPT", 5] for i in range(50)]
     doc["chunks"] = [{"r": "eu-west-1", "s": 0, "e": 86400, "st": "ok", "b": 0, "rows": rows}]
-    got = {(f["src"], f["protocol"], f["dstport"]) for f in sg_review.approved(doc, "eu-west-1")["flows"]}
-    assert got == {("10.1.2.3", 6, 40000), ("10.1.2.3", 17, 50000), ("10.1.2.4", 6, 40000), ("10.1.2.4", 6, 60000)}
+    got = sorted((f["src"], f["protocol"], f["dstport"], f["dstport_to"]) for f in sg_review.approved(doc, "eu-west-1")["flows"])
+    assert got == [("10.1.2.3", 17, HIGH, 65535)] + [("10.1.2.4", 6, HIGH, 65535)] * 50
+    assert len(asked) <= 2 + 32, "every rule of the region once"
 
 
 def test_replies_that_no_rule_admits_are_not_clients():

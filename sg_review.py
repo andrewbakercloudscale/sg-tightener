@@ -3040,10 +3040,10 @@ def _in(ip: str, cidr: str) -> bool:
 
 def _holds(e: dict, ip: str) -> bool:
     """Whether an interface has this address, itself or in a prefix delegated to it (the pods of an EKS node)."""
-    if ip in e["ips"] or ip in (e.get("ipv6") or ()):
+    if ip in e["ips"]:
         return True
-    if is_v6(ip):
-        return any(_in6(ip, p) for p in e.get("prefixes6") or [])
+    if is_v6(ip):  # compared as numbers: a flow log may write one in full
+        return any(_in6(ip, p) for p in [*(e.get("ipv6") or ()), *(e.get("prefixes6") or ())])
     return any(sg_ipintel.cidr_iv(p) and _in(ip, p) for p in e.get("prefixes") or [])
 
 
@@ -4709,8 +4709,9 @@ def _status(row, rule, entry, logged, g, cut_regions, days, lb_public=False) -> 
 
 
 def approved(doc: dict, region: str) -> dict:
-    """sg-tightener's approved list (v2) for one region, from the accepted connections read. A client here is what the page
-    calls one (`relevant` in build): `plan` removes a rule the page calls in use for each client that is left out."""
+    """sg-tightener's approved list (v2) for one region, from the accepted connections read. It holds every client the page
+    counts (`relevant` in build), or `plan` removes a rule the page calls in use, and those of an interface without a group,
+    which `plan` sorts out itself (_attribute_flows)."""
     held = held_spans(doc["chunks"], region)
     if not held:
         raise SystemExit(f"nothing was read in {region}: the list would be empty, and plan would revoke every rule")
@@ -4720,7 +4721,7 @@ def approved(doc: dict, region: str) -> dict:
     flows, warnings = set(), []
     folded = 0
     to_it: dict[tuple, bool] = {}  # (interface, destination) -> it holds that address; rows repeat
-    high: dict[tuple, set] = {}  # (interface, protocol) -> a port of each of its rules that reaches EPHEMERAL and up
+    high: dict[tuple, bool] = {}  # (interface, protocol) -> a rule of its groups reaches the ports from EPHEMERAL up
     for c in doc["chunks"]:
         if c["r"] != region or c["st"] not in ("ok", "cut"):
             continue
@@ -4733,15 +4734,15 @@ def approved(doc: dict, region: str) -> dict:
                     to_it[eni, dst] = _holds(e, dst)
                 if not to_it[eni, dst]:
                     continue
-            ports = (dport,)
-            if dport >= EPHEMERAL:  # which port it was is not read: it counts for every rule that lets one of them in
-                if (eni, proto) not in high:
-                    high[eni, proto] = {max(r["from"], EPHEMERAL) for g in (groups if e is None else e["groups"]) for r in (groups.get(g) or {}).get("rules") or []
-                                        if port_matches(r, proto, dport)}  # fmt: skip
-                ports = high[eni, proto]
-                folded += bool(ports)
-            for port in ports:
-                flows.add((src, dst, port, int(proto) if str(proto).isdigit() else proto, eni))
+            if dport >= EPHEMERAL:
+                k = (e and eni, proto)  # an interface that is gone may have had any group: one answer for all of them
+                if k not in high:
+                    high[k] = any(port_matches(r, proto, dport) for g in (groups if e is None else e["groups"])
+                                  for r in (groups.get(g) or {}).get("rules") or [])  # fmt: skip
+                if not high[k]:
+                    continue  # no rule let it in: a reply to a call of its own
+                folded += 1
+            flows.add((src, dst, dport, int(proto) if str(proto).isdigit() else proto, eni))
     if folded:
         warnings.append(f"{folded} records to ports {EPHEMERAL} and up count for every rule that reaches those ports: which port each used was not read")
     cut_hours = _hours([c for c in doc["chunks"] if c["r"] == region and c["st"] == "cut"])
@@ -4765,7 +4766,7 @@ def approved(doc: dict, region: str) -> dict:
                            "warnings": warnings,
                            "resources": sorted({f["resource"] for f in snap.get("flow_logs") or []})},  # fmt: skip
         "ips": sorted({f[0] for f in flows}, key=_addr_key),
-        "flows": [{"src": a, "dst": b, "dstport": p, "protocol": pr, "interface": i}
+        "flows": [{"src": a, "dst": b, "dstport": p, "protocol": pr, "interface": i, **({"dstport_to": 65535} if p >= EPHEMERAL else {})}
                   for a, b, p, pr, i in sorted(flows, key=str)],
     }  # fmt: skip
 

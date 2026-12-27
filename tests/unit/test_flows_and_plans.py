@@ -365,6 +365,10 @@ class TestFlowMatchesRule:
         (_flow("a", "b", 0, "1"), ("icmp", 8, 0), True),        # icmp: type/code not ports
         (_flow("a", "b", 0, "1"), ("tcp", 0, 65535), False),
         ({"src": "a"}, ("tcp", 443, 443), True),                # no port/protocol recorded
+        ({**_flow("a", "b", 32768), "dstport_to": 65535}, ("tcp", 40000, 40000), True),  # some port of a range
+        ({**_flow("a", "b", 32768), "dstport_to": 65535}, ("tcp", 443, 32768), True),
+        ({**_flow("a", "b", 32768), "dstport_to": 65535}, ("tcp", 443, 32767), False),
+        ({**_flow("a", "b", 32768), "dstport_to": 39999}, ("tcp", 40000, 40000), False),
     ])
     def test_cases(self, flow, rule, expected):
         assert sg_tightener.flow_matches_rule(flow, *rule) is expected
@@ -1125,6 +1129,12 @@ class _OneBucket:
         if isinstance(self.objects[Key], Exception):
             raise self.objects[Key]
         return {"Body": io.BytesIO(self.objects[Key])}
+
+
+def test_a_flow_to_a_range_of_ports_is_not_taken_for_one_to_its_first_port():
+    exact = _flow("10.1.2.3", "10.9.0.1", 32768)
+    ranged = {**exact, "dstport_to": 65535}
+    assert sorted(map(str, sg_tightener._sorted_flows([ranged, exact, dict(exact)]))) == sorted(map(str, [exact, ranged]))
 
 
 _S3_TIME = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)

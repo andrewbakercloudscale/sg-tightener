@@ -380,7 +380,8 @@ rows (the most one Logs Insights query gives, read 10,000 a page) is split in
 half down to a minute; one still full at a minute is marked `cut`, and no rule
 is removed or narrowed on it: sources can be missing from it. Ports from 32768 up are folded
 into one, since they are mostly replies to the account's own connections. Which of them a client
-used is then not known, so `approved` and the page count it for every rule that reaches those ports.
+used is then not known, so `approved` and the page count it for every rule of the interface's groups
+that reaches those ports.
 
 **Three timelines.** *Refused*: distinct sources turned away per period, with
 what refused each (a network ACL entry, the security group, or a rule since
