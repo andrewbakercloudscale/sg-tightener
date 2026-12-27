@@ -225,7 +225,7 @@ def test_read_from_the_page_imports_groups_prices_the_flow_logs_then_reads_on_co
         monkeypatch.setattr(sg_review, "estimate", lambda doc, a, r, now=None: {"rate": 1e6})
         ran = {}
 
-        def run(sess, doc, tasks, days, now, cancelled, progress=None):
+        def run(sess, doc, tasks, days, now, cancelled, progress=None, **_):
             progress(3, 3, 2e9)
             ran["n"] = len(tasks)
             return {"done": 3, "bytes": 2e9}
@@ -480,7 +480,7 @@ def test_reading_an_ou_prices_every_account_then_reads_them_all_on_one_confirm(t
         monkeypatch.setattr(sg_review, "plan_read", plan)
         monkeypatch.setattr(sg_review, "estimate", lambda doc, a, r, now=None: {"rate": 1e6})
         ran = []
-        monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None:
+        monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None, **_:
                             ran.append(doc["account"]) or {"done": len(tasks), "bytes": 1e9})
         c = sg_console.Console(str(tmp_path / "sg.db"), targets=FakeTargets(), sso=Chosen(accts))
 
@@ -570,7 +570,7 @@ def test_reading_an_ou_skips_accounts_spending_under_the_minimum_and_says_how_lo
 
         monkeypatch.setattr(sg_review, "plan_read", plan)
         monkeypatch.setattr(sg_review, "estimate", lambda doc, a, r, now=None: {"rate": 1e6})
-        monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None:
+        monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None, **_:
                             {"done": len(tasks), "bytes": 1e9})
 
         class Org(Chosen):
@@ -632,7 +632,7 @@ def test_reading_an_ou_reads_the_last_day_of_every_account_first(tmp_path, monke
         monkeypatch.setattr(sg_review, "plan_read", plan)
         monkeypatch.setattr(sg_review, "estimate", lambda doc, a, r, now=None: {"rate": 1e6})
         ran = []
-        monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None:
+        monkeypatch.setattr(sg_review, "run_read", lambda sess, doc, tasks, days, now, cancelled, progress=None, **_:
                             ran.append((doc["account"], [t[1] >= now - 86400 for t in tasks])) or {"done": len(tasks), "bytes": 1e9})
         c = sg_console.Console(str(tmp_path / "sg.db"), targets=FakeTargets(), sso=Chosen(accts))
 

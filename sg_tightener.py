@@ -2498,7 +2498,16 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     rules on groups no flow log saw, so it is refused unless ``coverage_check``
     is False. The plan records which in ``coverage_checked``.
     """
-    resources = (approved.get("flow_log_check") or {}).get("resources")
+    check = approved.get("flow_log_check") or {}
+    resources, cut = check.get("resources"), check.get("cut_hours")
+    if cut:
+        if coverage_check:
+            raise SystemExit(
+                f"approved.json is missing sources: {cut:.1f} hours of its flow logs were cut at the row limit (sg_review "
+                "keeps the busiest rows of an hour that holds more than a query returns), so plan would revoke rules that "
+                "may be in use. Pass --no-coverage-check to plan with it anyway.")
+        LOG.warning("--no-coverage-check: %.1f hours of approved.json's flow logs were cut at the row limit, so a rule in "
+                    "use may be planned as unused. Review removed_without_evidence closely.", cut)
     if resources is None:
         if coverage_check:
             raise SystemExit(
@@ -2530,12 +2539,12 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
         )
         plan = build_plan(sgs, approved["ips"], interfaces=interfaces, region=region, skip=skip, **kw)
         plan["unread_objects"] = warn_unread(approved, "approved.json")
-        plan["coverage_checked"] = resources is not None
+        plan["coverage_checked"] = resources is not None and not cut
         return plan
     plan = build_plan(sgs, approved["ips"], flows=flows,
                       interfaces=interfaces, region=region, skip=skip, **kw)
     plan["unread_objects"] = warn_unread(approved, "approved.json")
-    plan["coverage_checked"] = resources is not None
+    plan["coverage_checked"] = resources is not None and not cut
     if plan["unattributed_destinations"]:
         LOG.warning(
             "%d destination(s) in approved.json match no network interface in "
@@ -2896,7 +2905,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--no-narrow-ports", dest="narrow_ports", action="store_false",
                     help="narrow sources only: each replacement keeps its rule's protocol and ports")
     pl.add_argument("--no-coverage-check", dest="coverage_check", action="store_false",
-                    help="plan even when approved.json does not record its flow logs' coverage")
+                    help="plan even when approved.json does not record its flow logs' coverage, or has hours cut at the row limit")
 
     ap = sub.add_parser("apply", help="execute a plan")
     ap.add_argument("--plan", required=True)

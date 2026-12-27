@@ -191,7 +191,7 @@ Build replacement rules. Reads AWS, writes nothing to it.
 | `--min-prefix` | `32` | Narrowest IPv4 replacement to write, 1 to 32. `24` grants each source's `/24` rather than its `/32`, for clients whose addresses change (pods, autoscaled instances, VPN clients). Never past the rule replaced, and still within `--max-rules`; a rule it would give back whole is left as it is. Keep it at or narrower than `--prefix-threshold`, or use it on every later run: a wider replacement is eligible again and a plan without the floor narrows it. The default is no floor. IPv6 is never floored (it is kept by `/64` already). It shares the group's rule budget with IPv4, though, so on a tight `--max-rules` a floor can leave IPv6 fewer rules and so wider blocks; and an IPv6 rule that is its own replacement is likewise left as it is |
 | `--scanner` | none | An approved scanner's private IPv4 range, such as `10.20.30.0/24`; repeat for more. A range outside the private blocks (`0.0.0.0/0`, a public range) is refused: only private sources count as evidence. A group whose only evidence is these scanners and replies to its own connections is held back (`skipped_groups`) rather than narrowed to them. Replies are held back with or without it |
 | `--out` | `plan.json` | Output file |
-| `--no-coverage-check` | off | Plan even when `approved.json` does not record which VPCs, subnets or interfaces its flow logs cover. Without it `plan` refuses, because groups no flow log saw would have their rules revoked with no evidence. The plan records `coverage_checked: false` |
+| `--no-coverage-check` | off | Plan even when `approved.json` does not record which VPCs, subnets or interfaces its flow logs cover. Without it `plan` refuses, because groups no flow log saw would have their rules revoked with no evidence. Also needed for a list from `sg_review approved` with hours cut at the row limit, which can miss sources in use. The plan records `coverage_checked: false` |
 | `--no-narrow-ports` | off | Narrow sources only: each replacement keeps the protocol and ports of the rule it replaces, as `plan` did before it narrowed ports |
 
 Coverage is unknown when `analyse` could not describe the flow logs (no `ec2:DescribeFlowLogs`), found none
@@ -375,7 +375,7 @@ under `--data-dir` (default `~/.sg-tightener`): `review/<account>.json.gz`
 (mode 0700 directory) and the address-naming lists in `ipintel/`.
 
 ```bash
-python sg_review.py read     --regions eu-west-1,us-east-1 [--days 1] [--profile P] [--yes]
+python sg_review.py read     --regions eu-west-1,us-east-1 [--days 1] [--profile P] [--logs-profile P] [--yes]
 python sg_review.py report   [--account ID] [--onprem "10.200.0.0/16 Johannesburg DC"] \
                              [--internal "10.40.0.0/16 Payments prod"] [--names FILE] [--offline] [--out FILE]
 python sg_review.py approved --region eu-west-1 [--account ID] [--out approved.json]
@@ -384,9 +384,9 @@ python sg_review.py names    [--out FILE]
 python sg_review.py reach    ADDRESS [--account ID] [--json]
 python sg_review.py forget   --account ID
 python sg_review.py watch    --regions R [--slack URL] [--email-to A,B] [--min-severity high] [--repeat 24] \
-                             [--max-cost 0.50] [--alerts refused|all] [--no-tail] [--loop [--every 5]]
+                             [--max-cost 0.50] [--alerts refused|all] [--no-tail] [--logs-profile P] [--loop [--every 5]]
 python sg_review.py org      --regions R [--ou-id OU] [--role-name OrganizationAccountAccessRole] [--days 1] \
-                             [--accounts ID,ID] [--range 1w] [--out-dir sg-review-org] [--yes]
+                             [--accounts ID,ID] [--range 1w] [--out-dir sg-review-org] [--logs-profile P] [--yes]
 python sg_review.py securityhub [--account ID] [--range 1w] [--profile P] [--out findings.json]
 ```
 
@@ -396,6 +396,7 @@ python sg_review.py securityhub [--account ID] [--range 1w] [--profile P] [--out
 | `read --days` | `1` | `1`, `7`, `30`, `90`, `180` or `365`. Only time not read before is read. Start with `1`: it measures the bytes per second, and longer reads are estimated from it |
 | `read --profile` | credential chain | AWS profile, for example an `aws sso login` one |
 | `read --name` | account alias | Name shown in the report |
+| `read --logs-profile`, `watch --logs-profile`, `org --logs-profile` | the account's own credentials | AWS profile in a CloudWatch monitoring account that the accounts read are linked to (CloudWatch cross-account observability, log groups shared). The Logs Insights queries run there and name each log group by its ARN; the security groups and flow-log settings are still read in each account. See [Reading through a monitoring account](permissions.md#reading-through-a-monitoring-account) |
 | `read --egress` | off | Also read outbound connections, so the report can fit outbound rules and flag connections to Tor exits or scanners. Each read costs about half as much again. Once given it stays on for that account |
 | `read --yes` | off | Skip the typed `yes` after the cost estimate |
 | `report --account` | the only one read | Which account's read to report |
@@ -430,7 +431,7 @@ python sg_review.py securityhub [--account ID] [--range 1w] [--profile P] [--out
 What each flag does to the graphs, with example images: [Security Group Review](security-group-review.md).
 
 Ctrl-C during `read` stops after the slices in flight and keeps what was read.
-`read` exits 1 if not confirmed, 130 when stopped.
+`read` exits 1 if not confirmed or when every slice failed, at least in part; 130 when stopped.
 
 ---
 
