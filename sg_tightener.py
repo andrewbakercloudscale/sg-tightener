@@ -1354,10 +1354,14 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
         return None
     if not cfg.s3_bucket:
         return []
+    return _sorted_flows(_s3_flows(cfg, fields))
+
+
+def _s3_flows(cfg: AnalyseConfig, fields: list[str]) -> Iterator[dict]:
+    """The flows of a bucket one at a time, as often as its log holds them: _sorted_flows keeps each once."""
     s3 = _client("s3", cfg.region)
     start, end = cfg.window()
     wanted_action = "ACCEPT" if cfg.accepted_only else "REJECT"
-    flows = []
     for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
                                               cfg.allow_unreadable, cfg.unread_objects):
         _note_interfaces(cfg, lines, fields)
@@ -1366,8 +1370,7 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
                 continue
             entry = _flow_entry(r["src"], r["dst"], r["dstport"], r["protocol"], r["interface"])
             if entry:
-                flows.append(entry)
-    return _sorted_flows(flows)
+                yield entry
 
 
 def preflight_flow_logs(cfg: AnalyseConfig) -> FlowLogCheck:
