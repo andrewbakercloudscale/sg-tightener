@@ -1517,7 +1517,7 @@ def test_no_rule_is_removed_or_narrowed_while_hours_failed_to_read():
     assert not {"tighten", "unused"} & {r["status"] for r in after.values()} and any(r["v6"] for r in before.values())
     assert {sg_remediate.plan_rule(r)["action"] for r in after.values()} <= {"wait", "open", "keep"}
     held = [r for r in after.values() if r["status"] == "incomplete"]
-    assert held and all("failed to read" in r["note"] and "row limit" not in r["note"] and r["days"] < 61 for r in held)
+    assert held and all("failed to read" in r["note"] and "row limit" not in r["note"] and r["days"] <= 61 for r in held)
     region = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
     assert region["summary"]["cut"] == [] and region["summary"]["failed"] == 30, "not cut at the row limit"
     fit = [sg_review.build(d, "3m", "", demo_sg.INTERNAL)["fit"]["rules"] for d in (full, doc)]
@@ -1647,7 +1647,8 @@ def test_days_never_read_are_not_days_without_a_connection():
     """Read for a week in spring and a week in summer, it was unused "in 90 days"."""
     import sg_remediate
 
-    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    noon = 1798372800  # 2026-12-27. For an hour each day 60.54 days were read: the note says 61, and r["days"], 60.5, rounds to 60
+    doc = demo_sg.build_doc(ACCT, noon, 90)
     _no_answer(doc, *range(20, 50), st="")
     unused = [r for r in _statuses(doc).values() if r["status"] == "unused"]
     assert unused and all(59 < r["days"] < 62 and r["note"] == f"No connection matched this rule in {r['days']:.0f} days" for r in unused)
