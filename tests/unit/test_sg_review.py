@@ -1413,6 +1413,8 @@ def test_a_region_is_held_back_by_its_own_failed_hours_only():
     read = at("eu-west-1", "ok", 0, 1, 4, 5) + at("us-east-1", "ok", 0, 5)
     assert sg_review.missing_why(read) == {}, "hours that no read asked for"
     why = {"us-east-1": "48.0 hours failed to read, the first on 3 Jan"}
+    apart = at("eu-west-1", "ok", 0, 2, 4, 6) + at("eu-west-1", "failed", 5, 3)
+    assert sg_review.missing_why(apart) == {"eu-west-1": "48.0 hours failed to read, the first on 4 Jan"}
     assert sg_review.missing_why(read + at("us-east-1", "failed", 2, 3)) == why
     assert sg_review.missing_why(read + at("us-east-1", "failed", 2, 3) + at("eu-west-1", "ok", 2, 3)) == why
 
@@ -1456,12 +1458,13 @@ def test_hours_past_the_logs_retention_are_not_days_without_a_connection():
             c.update(gone=1, rows=[], pub=[])
     rep = sg_review.build(doc, "3m", "", demo_sg.INTERNAL)
     unused = [r for r in rep["rules"] if r["status"] == "unused"]
+    assert rep["regions"][demo_sg.REGION]["first"] > now - 32 * 86400, "the first hour read"
     assert unused and all(29 < r["days"] < 32 for r in unused) and 29 < rep["summary"]["history_days"] < 32
     assert 29 < sg_remediate.window(doc, 90)[1] < 32 and sg_review.approved(doc, demo_sg.REGION)["days"] in (30, 31)
     for c in doc["chunks"]:
         c.update(gone=1, rows=[], pub=[])
     got = [r for r in _statuses(doc).values() if r["status"] != "open"]
-    assert {r["status"] for r in got} == {"watch"}, "nothing was read: nothing is unused"
+    assert {r["status"] for r in got} == {"watch"} and all("Nothing was read" in r["note"] for r in got), "nothing is unused"
     assert not sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["fit"]["rules"]
     assert sg_remediate.window(doc, 90)[1] == 0
 
@@ -1471,8 +1474,38 @@ def test_days_before_a_flow_log_existed_are_not_days_without_a_connection():
     doc = demo_sg.build_doc(ACCT, now, 90)
     for f in doc["regions"][demo_sg.REGION]["snapshot"]["flow_logs"]:
         f["created"] = now - 10 * 86400
-    unused = [r for r in _statuses(doc).values() if r["status"] == "unused"]
-    assert unused and all(9 < r["days"] < 11 for r in unused)
+    before = _statuses(doc)
+    unused = {k for k, r in before.items() if r["status"] == "unused"}
+    assert unused and all(9 < before[k]["days"] < 11 for k in unused)
+    for f in doc["regions"][demo_sg.REGION]["snapshot"]["flow_logs"]:  # made again a moment ago: what was seen before is still read
+        f["created"] = now + 60
+    after = _statuses(doc)
+    assert {after[k]["status"] for k in unused} == {"watch"}, "unused in 0 days"
+    fit = {(r["group"], r["source"], r["ports"]) for r in sg_review.build(doc, "3m", "", demo_sg.INTERNAL)["fit"]["rules"]}
+    assert fit and not fit & unused, "nor offered in the Tighten panel"
+    assert {k: r["status"] for k, r in before.items() if k not in unused} == {k: r["status"] for k, r in after.items() if k not in unused}
+
+
+@pytest.mark.parametrize("how", ["failed", "gone", "never asked"])
+def test_a_region_where_nothing_was_read_gives_no_list_and_no_advice(how, tmp_path, monkeypatch):
+    """The list was empty, without a word, and `plan` took it: every rule of the region was to be revoked."""
+    doc = demo_sg.build_doc(ACCT, time.time(), 90)
+    lo, hi = min(c["s"] for c in doc["chunks"]), max(c["e"] for c in doc["chunks"])
+    gid = next(iter(_statuses(doc)))[0]
+    assert demo_sg.REGION in sg_review.page_data(doc)["approved"]
+    if how == "never asked":
+        doc["chunks"] = [{**c, "r": "us-east-1"} for c in doc["chunks"]]
+    for c in doc["chunks"]:
+        c.update({"rows": [], "pub": []}, **{"failed": {"st": "failed"}, "gone": {"gone": 1}}.get(how, {}))
+    data = sg_review.page_data(doc)
+    assert demo_sg.REGION not in data["approved"]
+    monkeypatch.setattr(sg_review, "load", lambda account: doc)
+    with pytest.raises(SystemExit, match="nothing was read"):
+        sg_review.main(["approved", "--account", ACCT, "--region", demo_sg.REGION, "--out", str(tmp_path / "a.json")])
+    assert not (tmp_path / "a.json").exists()
+    hints = " ".join(sg_review.group_detail(doc, demo_sg.REGION, gid, [], lo, hi)["hints"])
+    found = " ".join(p["reason"] for p in sg_review.posture_findings(doc))
+    assert "can be removed" not in hints and "nothing would notice" not in found and "no hour of its flow logs was read" in found
 
 
 def test_days_never_read_are_not_days_without_a_connection():

@@ -651,7 +651,7 @@ def test_a_failed_day_stays_failed_where_the_next_read_did_not_reach(monkeypatch
     """Stopped after one hour of it, the whole day lost its mark, and a rule used only then went from Incomplete to Unused."""
     monkeypatch.setattr(sg_review, "WORKERS", 1)
     logs, doc = _PagedLogs(lambda span: 3), sg_review.new_doc("111122223333", "")
-    old = {"r": "eu-west-1", "s": START, "e": START + 4 * 3600, "st": "failed", "b": 5, "rows": [], "pub": [], "pc": False, "err": "Timeout", "at": START, "n": 2}
+    old = {"r": "eu-west-1", "s": START, "e": START + 4 * 3600, "st": "failed", "b": 2, "bw": 3, "rows": [], "pub": [], "pc": False, "err": "Timeout", "at": START, "n": 2}
     doc["chunks"] = [{**old}, {**old, "r": "us-east-1"}]
     sg_review.save(doc)
     task = _tasks(3600, 3600, 3600, 3600)[2]
@@ -662,16 +662,17 @@ def test_a_failed_day_stays_failed_where_the_next_read_did_not_reach(monkeypatch
     left = [c for c in mine if c["st"] == "failed"]
     assert all((c["err"], c["at"], c["n"]) == ("Timeout", START, 2) for c in left)
     assert sum(c["b"] + c.get("bw", 0) for c in left) == 0 and mine[1]["bw"] == 5, "what it scanned is counted once"
-    assert [(c["s"], c["e"], c["b"]) for c in doc["chunks"] if c["r"] == "us-east-1"] == [(START, START + 4 * 3600, 5)]
+    assert [(c["s"], c["e"], c["b"]) for c in doc["chunks"] if c["r"] == "us-east-1"] == [(START, START + 4 * 3600, 2)]
 
 
 def test_only_an_answer_past_the_logs_retention_says_that_nothing_was_read(monkeypatch):
     """S3 answers the same for a quiet hour and a deleted one: that is still an hour read."""
     ((region, s, e, qsets, vpcs),) = _tasks(3600)
     monkeypatch.setattr(sg_review, "_athena", lambda *a, **k: ([], 0, ""))
-    monkeypatch.setattr(sg_review, "run_query", lambda *a, **k: ([], 0, sg_review.GONE))
-    for held, want in (({**qsets[0], "s3": "s3://logs"}, [[s, e]]), (qsets[0], [])):
-        chunks = sg_review.read_chunk(None, region, s, e, [held], vpcs)
+    monkeypatch.setattr(sg_review, "run_query", lambda _logs, groups, *a, **k: ([], 0, "" if groups == ["older"] else sg_review.GONE))
+    young, older = qsets[0], {**qsets[0], "groups": ["older"]}  # one log group made after these hours, one that holds them
+    for held, want in (([{**young, "s3": "s3://logs"}], [[s, e]]), ([young], []), ([young, older], [[s, e]]), ([older, young], [[s, e]]), ([young, young], [])):
+        chunks = sg_review.read_chunk(None, region, s, e, held, vpcs)
         assert chunks[0]["st"] == "ok" and chunks[0]["gone"] and sg_review.held_spans(chunks, region) == want
 
 

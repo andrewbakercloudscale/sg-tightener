@@ -671,6 +671,7 @@ Each rule gets one of these statuses:
   and the suggestion keeps the /64 of every address seen. `::/0` is listed as open to all.
 - **Unused**: nothing matched the rule in the evidence window. The note says in how many days: those that were
   read, without the time between two reads that no read asked for and the hours the log group no longer held.
+  An hour for which an S3 bucket holds no records does count: it can have been a quiet one.
 - **Incomplete**: hours in the region were cut at the row limit or failed to read, so a source can be missing. The
   rule is left as it is. Hours that failed are tried again by the next `read` whose `--days` reaches back to them;
   the note gives the first. Once the log group no longer holds them they count as hours that were not read.

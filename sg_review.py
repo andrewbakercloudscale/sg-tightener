@@ -60,7 +60,7 @@ from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterable, Sequence
 
 try:
     from botocore.config import Config as BotoConfig
@@ -1490,7 +1490,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
     if not whole and hint is not None and hint.get(region) and e - s >= hint[region] and e - s > MIN_SPLIT:
         mid = s + _floor((e - s) // 2, HOUR) if e - s >= 2 * HOUR else (s + e) // 2
         return _halves(logs, region, s, mid, e, qsets, vpcs, cancelled, egress, tick, hint)
-    rows, pub, egr, nbytes, cut, pub_cut, gone, unasked, errors = [], [], [], 0, False, False, False, False, []
+    rows, pub, egr, nbytes, cut, pub_cut, gone, there, unasked, errors = [], [], [], 0, False, False, False, False, False, []
     rst, has_rst = [], False  # connections reset: [source, target, interface, protocol, port, resets, "in" or "out"]
     for q in slice_sets(qsets, s):
         rs, b, status = None, 0, ""
@@ -1511,6 +1511,7 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
                 return []
             errors.append(f"detail query {status}")
             break  # the slice is failed whatever the other queries give: they are not asked, so not billed
+        there = there or status != GONE
         full = len(rs) >= (ROWS if not q.get("s3") else _athena_cap())  # the query hit its row limit
         if full:
             if e - s <= MIN_SPLIT and hint is not None:  # a minute still overflows: splitting cannot fit this region
@@ -1577,9 +1578,9 @@ def read_chunk(logs, region: str, s: int, e: int, qsets: list, vpcs: list, cance
         out["top"] = 1  # the busiest ROWS rows of a slice no split can fit: not read again finer
     if gone or (not (rows or pub or egr) and any(q.get("s3") for q in slice_sets(qsets, s))):
         # not every log is still there to read: an older slice of these hours stays (_drop_read_again). S3 answers
-        # the same for hours without traffic, before its flow log existed and after a lifecycle rule deleted them:
-        # 2, as they still count as read (held_spans)
-        out["gone"] = 1 if gone else 2
+        # the same for hours without traffic, before its flow log existed and after a lifecycle rule deleted them.
+        # 1: no log group held any of it, so it does not count as read (held_spans)
+        out["gone"] = 2 if there else 1
     if egress:
         out["egr"] = egr
         if unasked:  # a format without flow-direction, and too many VPC ranges to go by (or none): egress_query has no query
@@ -3886,7 +3887,7 @@ def posture_findings(doc: dict, inet_in: dict | None = None, egress_seen: dict |
     exposed rule is used. `egress_seen` is interface -> {(protocol, port): {destination: flows}} from
     `read --egress`; without it the outbound checks are on the rules alone."""
     inet_in = inet_in or {}
-    missing = missing_why(doc.get("chunks") or [])
+    missing = missing_why(doc.get("chunks") or [], doc["regions"])
     out: list[dict] = []
     account = doc.get("account", "")
     for region, x in sorted(doc["regions"].items()):
@@ -4435,7 +4436,7 @@ def _rules_table(doc, groups, enis, accepted_rows, seen, seen_iv, lab, region_fi
                 _mark_cut(row, g, cut_regions)
                 if not entry.startswith("pl-"):  # for the Tighten panel: who used it, and when last
                     row["keep_src"] = [[s, h[1]] for s, h in here.items()] + [[s, None] for s in sorted(unattr - set(here))]
-                    row["fit_ok"] = logged and g["region"] not in cut_regions and days > 0 and days >= EVIDENCE_DAYS
+                    row["fit_ok"] = logged and g["region"] not in cut_regions and days >= EVIDENCE_DAYS
                 if row["status"] == "tighten":
                     within = ipaddress.IPv4Network(entry, strict=False) if not entry.startswith("pl-") else None
                     pending.append((row, sorted(set(here) | unattr), within, allowed))
@@ -4586,10 +4587,10 @@ def _rule_row6(g, rule, entry, rows, deleted, own6, seen6, lab, logged, cut_regi
         row["status"], row["note"] = "open", OPEN_WEB_NOTE
     elif not logged:
         row["status"], row["note"] = "not logged", "Some of this group's interfaces have no flow log (accepted traffic) in CloudWatch Logs"
-    elif not days or days < EVIDENCE_DAYS:
+    elif days < EVIDENCE_DAYS:
         row["status"], row["note"] = "watch", f"Only {days:.0f} days of flow logs: read a longer range before changing this rule"
     elif not here and not unattr:
-        row["status"], row["note"] = "unused", f"No connection matched this rule in {days:.0f} days"
+        row["status"], row["note"] = ("unused", f"No connection matched this rule in {days:.0f} days") if days else ("watch", UNREAD_NOTE)
     elif net.prefixlen < sg_tightener.DEFAULT_V6_PREFIX_THRESHOLD and row["never"]:
         row["status"] = "tighten"
         row["note"] = ("Wider than needed: the suggestion keeps the /64 of every IP address seen, with 30% headroom"
@@ -4610,6 +4611,7 @@ def _rule_row6(g, rule, entry, rows, deleted, own6, seen6, lab, logged, cut_regi
     return row
 
 
+UNREAD_NOTE = "Nothing was read from this group's flow log yet: read it before changing this rule"
 MISSING_NOTE = "a source or port that is missing here may still be in use, so the rule stays as it is"
 
 
@@ -4635,10 +4637,14 @@ def failed_hours(chunks: list, region: str) -> float:
     return _hours([{"r": region, "s": a, "e": b} for a, b in _failed_spans(chunks, region)])
 
 
-def missing_why(chunks: list) -> dict[str, str]:
-    """Region -> why sources can be missing from what was read there. No rule of these regions is removed or narrowed."""
+def missing_why(chunks: list, regions: Iterable[str] = ()) -> dict[str, str]:
+    """Region -> why sources can be missing from what was read there. No rule of these regions is removed or narrowed.
+    ``regions``: those to answer for even when no slice is theirs."""
     out = {}
-    for region in {c["r"] for c in chunks}:
+    for region in {c["r"] for c in chunks} | set(regions):
+        if not held_spans(chunks, region):
+            out[region] = "no hour of its flow logs was read"
+            continue
         failed = _failed_spans(chunks, region)
         why = ["some hours were cut at the row limit"] if any(c["r"] == region and c["st"] == "cut" for c in chunks) else []
         why += [f"{failed_hours(chunks, region):,.1f} hours failed to read, the first on {_day(failed[0][0])}"] if failed else []
@@ -4684,10 +4690,10 @@ def _status(row, rule, entry, logged, g, cut_regions, days, lb_public=False) -> 
         return "open", OPEN_WEB_NOTE
     if not logged:
         return "not logged", "Some of this group's interfaces have no flow log (accepted traffic) in CloudWatch Logs"
-    if not days or days < EVIDENCE_DAYS:
+    if days < EVIDENCE_DAYS:
         return "watch", f"Only {days:.0f} days of flow logs: read a longer range before changing this rule"
     if not row["here"] and not row["unattributed"]:
-        return "unused", f"No connection matched this rule in {days:.0f} days"
+        return ("unused", f"No connection matched this rule in {days:.0f} days") if days else ("watch", UNREAD_NOTE)
     private = not entry.startswith("pl-") and any(
         sg_ipintel.cidr_iv(entry) and a <= sg_ipintel.cidr_iv(entry)[0] and sg_ipintel.cidr_iv(entry)[1] <= b
         for a, b in PRIVATE[:3]
@@ -4703,6 +4709,9 @@ def _status(row, rule, entry, logged, g, cut_regions, days, lb_public=False) -> 
 
 def approved(doc: dict, region: str) -> dict:
     """sg-tightener's approved list (v2) for one region, from the accepted connections read."""
+    held = held_spans(doc["chunks"], region)
+    if not held:
+        raise SystemExit(f"nothing was read in {region}: the list would be empty, and plan would revoke every rule")
     snap = (doc["regions"].get(region) or {}).get("snapshot") or {}
     enis = snap.get("enis") or {}
     own = {ip for e in enis.values() for ip in [*e["ips"], *(e.get("ipv6") or [])]}
@@ -4735,7 +4744,7 @@ def approved(doc: dict, region: str) -> dict:
     return {
         "schema": "sg-tightener.approved/v2",
         "region": region,
-        "days": round(sum(b - a for a, b in held_spans(doc["chunks"], region)) / DAY),
+        "days": round(sum(b - a for a, b in held) / DAY),
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "sg_review",
         "flow_log_check": {"verified": True, **({"cut_hours": cut_hours} if cut_hours else {}),
@@ -5147,7 +5156,7 @@ def page_data(doc: dict, onprem: str = "", internal: str = "", now: float | None
         "port_services": {_port_label(p, n): [c, s] for (p, n), (c, s) in PORT_SERVICES.items()},
         "estimate": estimate(doc, doc["account"], list(doc["regions"]), now),
         "regions": sorted(doc["regions"]),
-        "approved": {r: approved(doc, r) for r in regions if any(c["r"] == r for c in doc["chunks"])},
+        "approved": {r: approved(doc, r) for r in regions if held_spans(doc["chunks"], r)},
     }
 
 
@@ -6316,7 +6325,8 @@ def egress_fixes(doc: dict, names: list | None = None) -> dict:
     read = [c for c in doc.get("chunks") or [] if has_outbound(c)]
     egress_read = {r: _hours([c for c in read if c["r"] == r]) for r in {c["r"] for c in read}}
     untold = {c["r"] for c in doc.get("chunks") or [] if c.get("noegr")}
-    missing = missing_why(doc.get("chunks") or [])
+    # an hour held without its outbound says nothing here: where the read that asked for it failed, it is missing
+    missing = missing_why([c for c in doc.get("chunks") or [] if c["st"] in ("failed", "cut") or has_outbound(c)])
     seen: dict[str, dict] = {}  # eni -> (proto, port) -> destination -> flows
     for c in doc.get("chunks") or []:
         for _src, dst, eni, proto, dport, flows in c.get("egr") or []:
@@ -7162,7 +7172,7 @@ def group_detail(doc: dict, region: str, gid: str, rules: list, start: float, en
     refused: dict[str, int] = {}
     chunks = [c for c in doc["chunks"] if c["st"] in ("ok", "cut") and c.get("r") == region
               and c["s"] >= start and c["e"] <= end]  # fmt: skip
-    missing = missing_why([c for c in doc["chunks"] if c["s"] >= start and c["e"] <= end]).get(region)
+    missing = missing_why([c for c in doc["chunks"] if c["s"] >= start and c["e"] <= end], [region]).get(region)
     for c in chunks:
         t = c["s"] - c["s"] % step
         for src, dst, eni, proto, port, action, f in c.get("rows") or []:

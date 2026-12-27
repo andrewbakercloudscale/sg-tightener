@@ -2906,7 +2906,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--no-narrow-ports", dest="narrow_ports", action="store_false",
                     help="narrow sources only: each replacement keeps its rule's protocol and ports")
     pl.add_argument("--no-coverage-check", dest="coverage_check", action="store_false",
-                    help="plan even when approved.json does not record its flow logs' coverage, or has hours cut at the row limit")
+                    help="plan even when approved.json does not record its flow logs' coverage, or has hours cut at the row limit or that failed to read")
 
     ap = sub.add_parser("apply", help="execute a plan")
     ap.add_argument("--plan", required=True)

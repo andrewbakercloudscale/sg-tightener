@@ -76,7 +76,7 @@ def test_outbound_fixes_name_the_group_assets_and_what_the_rule_should_be(monkey
     g = f["groups"][0]
     assert g["group"] == "sg-app" and g["nassets"] == 1 and g["assets"][0]["kind"] == "RDS database"
     allow = next(r for r in g["rules"] if r["dest"] == "0.0.0.0/0")
-    assert allow["how"] == "read" and "every protocol" in allow["why"] and allow["allow_all"]
+    assert allow["how"] == "read" and allow["cli"] == "" and "every protocol" in allow["why"] and allow["allow_all"]
     # once outbound flow logs are read, the fix is the rules actually used, with the commands
     doc["chunks"] = [{**HOUR, "egr": [["10.1.0.5", "203.0.113.9", "eni-a", "6", 443, 40], ["10.1.0.5", "10.20.0.4", "eni-a", "6", 1433, 5]]}]
     f = sg_review.egress_fixes(doc)
@@ -118,6 +118,19 @@ def test_an_outbound_rule_stays_while_hours_of_its_region_are_missing(st, why, e
     doc["chunks"] = [HOUR, {**HOUR, "s": 3600, "e": 7200, "st": st}, {**HOUR, "s": 7200, "e": 10800}]
     (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
     assert r["how"] == "read" and "read --egress" in r["fix"], "never read with outbound: that comes first"
+
+
+def test_an_outbound_rule_stays_while_hours_are_held_without_their_outbound(monkeypatch):
+    """`read --egress` over an older read: where a day fails, the older slice stays, and says nothing of outbound."""
+    monkeypatch.setattr(sg_review, "tighten_prefs", lambda: {"out_rules": 10, "tolerance": 0.3})
+    doc = _doc([_rule(cidrs=["0.0.0.0/0"])])
+    hour = lambda n, **k: {**HOUR, "s": n * 3600, "e": (n + 1) * 3600, **k}
+    doc["chunks"] = [hour(0, egr=[]), hour(1), hour(2, egr=[])]
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "remove", "not asked for with outbound: the owner acts on what was read"
+    doc["chunks"].append(hour(1, st="failed"))
+    (r,) = sg_review.egress_fixes(doc)["groups"][0]["rules"]
+    assert r["how"] == "wait" and "1.0 hours failed to read" in r["fix"] and sg_review.missing_why(doc["chunks"]) == {}
 
 
 def test_an_outbound_rule_is_removed_only_on_hours_read_with_outbound_in_its_region(monkeypatch):
