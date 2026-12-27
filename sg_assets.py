@@ -188,7 +188,8 @@ def plan_asset(ec2, account: str, region: str, approved: dict, eni: str = "", in
                 or (own.owners(f.get("dst")) and (f.get("interface") or "") not in here)]  # fmt: skip
         hand = sorted(set(approved.get("ips") or []) - in_any_flow)  # added by hand: kept wherever a rule admits them
         plan = sg_tightener.build_plan([synthetic], sorted({f["src"] for f in mine}) + hand, flows=mine,
-                                       interfaces=[iface], max_rules=max_rules, region=region)  # fmt: skip
+                                       interfaces=[iface], max_rules=max_rules, region=region,
+                                       logged=approved.get("interfaces_logged"))  # fmt: skip
         final = dict(ingress)
         removed, added = {}, {}
         for pg in plan["groups"]:

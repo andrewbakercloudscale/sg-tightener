@@ -119,7 +119,7 @@ def add_cloudwatch_flow_log(est: Estate, fields: list[str], records: list[dict])
         LogGroupName=LOG_GROUP, DeliverLogsPermissionArn="arn:aws:iam::123456789012:role/flowlogs",
         LogFormat=fmt,
     )
-    est.logs = FakeLogs(records, fields)
+    est.logs = FakeLogs(records, fields, quiet=list(est.enis.values()))  # up, so each writes NODATA at least
 
 
 def window(hours: int = 48) -> tuple[dt.datetime, dt.datetime]:

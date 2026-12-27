@@ -912,6 +912,7 @@ class AnalyseConfig:
     traffic: str | None = None  # "ACCEPT" | "REJECT" | "ALL"; default from accepted_only
     allow_unreadable: int = 0  # S3 objects the read may go on without; their keys land in unread_objects
     unread_objects: list[str] = dataclasses.field(default_factory=list)
+    interfaces_logged: set[str] = dataclasses.field(default_factory=set)  # filled as an S3 analysis reads its lines
 
     def window(self, now: dt.datetime | None = None) -> tuple[dt.datetime, dt.datetime]:
         end = now or dt.datetime.now(dt.timezone.utc)
@@ -1327,6 +1328,13 @@ def iter_s3_flow_log_lines(
             unread.extend(failed)
 
 
+def _note_interfaces(cfg: AnalyseConfig, lines: list[str], fields: list[str]) -> None:
+    """Keep the interface of every record, NODATA and rejected ones too."""
+    if "interface-id" in fields:
+        i = fields.index("interface-id")
+        cfg.interfaces_logged.update(p[i] for p in map(str.split, lines) if len(p) > i and p[i].startswith("eni-"))
+
+
 def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
     if not cfg.s3_bucket:
         return []
@@ -1336,6 +1344,7 @@ def _analyse_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[str]:
     for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
                                               cfg.allow_unreadable, cfg.unread_objects):
         ips |= ips_from_flow_log_lines(lines, fields, cfg.accepted_only)
+        _note_interfaces(cfg, lines, fields)
     return sorted(ips)
 
 
@@ -1351,6 +1360,7 @@ def _analyse_flows_from_s3(cfg: AnalyseConfig, fields: list[str]) -> list[dict] 
     flows = []
     for _obj, lines in iter_s3_flow_log_lines(s3, cfg.s3_bucket, cfg.s3_prefix, start, end,
                                               cfg.allow_unreadable, cfg.unread_objects):
+        _note_interfaces(cfg, lines, fields)
         for r in flow_records(lines, fields):
             if r["action"] != wanted_action or r["direction"] == "egress":
                 continue
@@ -1424,6 +1434,27 @@ def _days_held(cfg: AnalyseConfig) -> tuple[int, str | None]:
                   f"of the {cfg.days} asked for. A rule used only before that looks unused to plan")
 
 
+def _interfaces_with_records(cfg: AnalyseConfig) -> tuple[list[str] | None, str | None]:
+    """The interfaces that wrote any record in ``cfg``'s window, NODATA too, or None and a warning when that cannot
+    be told. Read from when each interface's log stream last got a record, as a query over records of every kind
+    would be billed for scanning the log a second time. That time can lag by an hour or so, never run ahead."""
+    since, found = cfg.window()[0].timestamp() * 1000, set()
+    try:
+        for page in _client("logs", cfg.region).get_paginator("describe_log_streams").paginate(
+                logGroupName=cfg.log_group, orderBy="LastEventTime", descending=True):  # fmt: skip
+            fresh = [s for s in page["logStreams"] if s.get("lastEventTimestamp", 0) >= since]
+            found.update(m[0] for s in fresh if (m := re.match(r"eni-\w+", s["logStreamName"])))
+            # the last written come first, so only older ones follow. One with no time is new, or was never written to
+            if any(s.get("lastEventTimestamp", since) < since for s in page["logStreams"]):
+                break
+        if not found:
+            raise LookupError("no log stream is named after an interface")
+    except Exception as exc:  # noqa: BLE001 — any failure means "cannot tell": said, not fatal
+        return None, (f"could not tell which interfaces wrote records to {cfg.log_group} (logs:DescribeLogStreams: "
+                      f"{exc}): plan cannot hold back groups on stopped instances, which write none")
+    return sorted(found), None
+
+
 def run_analyse(cfg: AnalyseConfig) -> dict:
     if not cfg.log_group and not cfg.s3_bucket:
         raise ValueError("either --log-group or --s3-bucket is required")
@@ -1432,9 +1463,10 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     # answer "who talks to these instances" before writing any approved list.
     check = preflight_flow_logs(cfg)
     days, short = _days_held(cfg) if cfg.log_group else (cfg.days, None)
-    if short:
-        LOG.warning("%s", short)
-        check.warnings.append(short)
+    logged, untold = _interfaces_with_records(cfg) if cfg.log_group else (None, None)
+    for warning in filter(None, (short, untold)):
+        LOG.warning("%s", warning)
+        check.warnings.append(warning)
 
     # Record which destination (address and port) each source reached, so
     # plan can give each group only the sources that reached its interfaces.
@@ -1479,6 +1511,9 @@ def run_analyse(cfg: AnalyseConfig) -> dict:
     }
     if flows is not None:
         payload["flows"] = flows
+    logged = logged or sorted(cfg.interfaces_logged)
+    if logged:  # absent when not known: plan then holds back no group for it
+        payload["interfaces_logged"] = sorted({*logged, *(f["interface"] for f in flows or [] if f["interface"])})
     if cfg.unread_objects:  # read with --allow-unreadable: plan and apply say so
         payload["unread_objects"] = sorted(cfg.unread_objects)
     with open(cfg.out_path, "w", encoding="utf-8") as fh:
@@ -1949,6 +1984,9 @@ NO_INTERFACE_REASON = ("on no network interface: no traffic can reach it, so the
                        "its rules")
 UNATTACHED_REASON = ("only on network interfaces attached to nothing (available), with no flow tied to them: none can "
                      "reach it now, and none seen is not evidence that its rules are unused")
+SILENT_REASON = ("only on network interfaces with no flow-log record at all in the window, not even NODATA (a stopped "
+                 "instance writes none; one created since is not in the window: run analyse again): none seen is not "
+                 "evidence that its rules are unused")
 
 
 def _permission(proto, from_port, to_port, ranges: list[dict], ranges6: list[dict] | None = None) -> dict:
@@ -2021,6 +2059,7 @@ def build_plan(
     narrow_ports: bool = True,
     min_prefix: int = DEFAULT_MIN_PREFIX,
     scanners: Iterable[str] = (),
+    logged: Iterable[str] | None = None,
 ) -> dict:
     """Plan replacements for every eligible rule, scoped to that rule.
 
@@ -2044,8 +2083,13 @@ def build_plan(
     ``interfaces`` carries (launch templates, groups scaled to zero, standby):
     nothing could reach it, so no traffic is not evidence that its rules are
     unused. The same goes for a group whose interfaces are all attached to
-    nothing (Status ``available``) and saw no traffic in ``flows``. Without
-    ``interfaces`` neither can be known and no group is held back for it.
+    nothing (Status ``available``) and saw no traffic in ``flows``. With
+    ``logged`` (the ids of the interfaces that wrote any flow-log record,
+    NODATA too: approved.json's ``interfaces_logged``), so is a group none of
+    whose attached interfaces is in it, as a stopped instance's is not,
+    whatever flows were added for it since. Traffic logged by an interface that is
+    gone does not count as theirs, even to an address they hold now. Without
+    ``interfaces`` none of this can be known and no group is held back for it.
 
     ``min_prefix`` is the narrowest IPv4 replacement to write: a source is
     granted as its /``min_prefix`` block (still inside the original rule, and
@@ -2119,11 +2163,20 @@ def build_plan(
         [str(a) for a in _normalise_ips(approved_ips)] + [str(a) for a in _normalise_ips6(approved_ips)],
         flows, interfaces)
     if interfaces is not None:
-        attached = {g.get("GroupId") for eni in interfaces if eni.get("Status") != "available"
-                    for g in eni.get("Groups", [])}
-        for sg in sgs:  # one detached since its traffic was logged has evidence, and is planned on it
-            if sg["GroupId"] not in attached and not by_group.get(sg["GroupId"]):
-                skip.setdefault(sg["GroupId"], UNATTACHED_REASON)
+        logged = None if logged is None else set(logged)
+        attached, wrote = set(), set()
+        for eni in interfaces:
+            if eni.get("Status") != "available":
+                gids = {g.get("GroupId") for g in eni.get("Groups", [])}
+                attached |= gids
+                if logged is None or eni.get("NetworkInterfaceId") in logged:
+                    wrote |= gids
+        for gid in (sg["GroupId"] for sg in sgs):
+            if gid not in attached:
+                if not by_group.get(gid):  # one detached since its traffic was logged has evidence, and is planned on it
+                    skip.setdefault(gid, UNATTACHED_REASON)
+            elif gid not in wrote:  # a flow tied to it was added by hand or by sg_diagnose: no word on its other rules
+                skip.setdefault(gid, SILENT_REASON)
 
     private_cache: dict[str, ipaddress.IPv4Address | None] = {}
 
@@ -2423,8 +2476,9 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     Four kinds of group are never planned (see ``skipped_groups``): groups the
     analysed flow logs do not cover, groups on NLBs behind PrivateLink
     endpoint services, whose consumers no flow log here can show, groups
-    on no network interface or only on ones attached to nothing that saw no
-    traffic, and groups reached only by replies and approved scanners (see
+    on no network interface, only on ones attached to nothing that saw no
+    traffic, or on none that wrote a flow-log record (``interfaces_logged``),
+    and groups reached only by replies and approved scanners (see
     build_plan).
 
     When approved.json does not record that coverage, planning would revoke
@@ -2451,6 +2505,7 @@ def plan_from_approved(approved: dict, region: str, *, coverage_check: bool = Tr
     skip = groups_outside_flow_log_coverage(sgs, interfaces, resources)
     skip.update(privatelink_provider_groups(interfaces, *_list_privatelink_services(region)))
     kw.setdefault("own_v6", _list_vpc_ipv6(region))
+    kw.setdefault("logged", approved.get("interfaces_logged"))
 
     flows = approved.get("flows")
     if flows is None:

@@ -30,6 +30,7 @@
         "elasticloadbalancing:DescribeTargetHealth",
         "iam:ListAccountAliases",
         "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams",
         "logs:DescribeQueries",
         "logs:GetQueryResults",
         "logs:StartQuery",
