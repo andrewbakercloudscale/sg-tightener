@@ -37,6 +37,41 @@ def _js(name: str, calls: list[str], before: str = "") -> list:
     return json.loads(r.stdout)
 
 
+def _run(js: str):
+    """Run page code in node and return what it prints as JSON."""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr[-800:]
+    return json.loads(r.stdout)
+
+
+def test_one_region_refused_does_not_hide_the_requests_made_for_the_others():
+    """A refusal or a lost connection in one region replaced the numbers of the requests already made."""
+    fn = re.search(r"^  async function fitPropose\(btn\) \{\n.*?^  \}$", PAGE, re.M | re.S).group(0)
+    js = """const box = {}, $ = (s) => box[s] ??= {value: "why"}, state = {fit: {}}, DATA = {account: "1", console: {token: "t"}};
+        let answers;
+        const fitPlans = () => Object.fromEntries(Object.keys(answers).map((r) => [r, {groups: []}]));
+        const fetch = async (_, o) => { const a = answers[JSON.parse(o.body).region]; if (!a) throw new Error("connection lost"); return {ok: a[0], json: async () => a[1]}; };
+        """ + fn + """
+        (async () => { const out = [];
+          for (answers of [{a: [true, {id: 5, status: "pending", left_out: "1 new rule(s) left out"}], b: null, c: [false, {error: "nothing to change"}], d: [true, {id: 6, status: "pending"}]},
+                           {a: [true, {id: null, status: "nothing to change"}], b: null}]) {
+            const btn = {}; await fitPropose(btn); out.push([box["#fitDone"].textContent, btn.disabled]); }
+          console.log(JSON.stringify(out)); })();"""
+    assert _run(js) == [
+        ["a: request #5 (pending), 1 new rule(s) left out; b: not proposed: connection lost; c: not proposed: nothing to change; "
+         "d: request #6 (pending). A second person approves it on the console's Requests tab, then Apply.", True],
+        ["a: nothing to change; b: not proposed: connection lost.", False],
+    ]
+
+
 def test_the_page_opens_with_how_much_needs_attention():
     got = _js("verdictLine", [
         "verdictLine({critical: 9, high: 2, medium: 14}, 3)",

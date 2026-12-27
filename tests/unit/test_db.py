@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 
 import psycopg
 import pytest
@@ -433,3 +434,156 @@ def test_a_rule_removed_and_added_in_one_request_is_left_as_it_is(store):
                              [("sg-1", "remove", HTTPS_VPC, ""), ("sg-1", "add", HTTPS_VPC, "")]) is None
     (req,) = store.requests(rid=rid)
     assert [(c["op"], c["rule"]["source"]) for c in req["changes"]] == [("add", "10.9.0.0/24")]
+
+
+def _p(proto, lo, hi, source):
+    return (IN, proto, lo, hi, source)
+
+
+def _https(source):
+    return _p("tcp", 443, 443, source)
+
+
+def _since(store, how, *changes):
+    """What happened to sg-1 after a plan was made: approved changes, still waiting to be applied or applied."""
+    with store:
+        store.set_approvals(False, "bob", "one person in this test")
+        store.propose(ACCT, REGION, "bob", "changed since", "", [("sg-1", op, r, "") for op, r in changes])
+        if how == "applied":
+            store.synced(ACCT, REGION, "sg-1", group(store.rules(ACCT, REGION, "sg-1", "desired")), "bob", "tool", "applied")
+            store.settle(ACCT, REGION)
+        store.set_approvals(True, "bob", "and on again")
+
+
+def _propose(store, *changes):
+    with store:
+        rid = store.propose(ACCT, REGION, "alice", "from an older plan", "", [("sg-1", op, r, "") for op, r in changes])
+    (req,) = store.requests(rid=rid)
+    return sorted((c["op"], c["rule"]["source"]) for c in req["changes"]), req["reason"]
+
+
+@pytest.mark.parametrize("how", ["approved", "applied"])
+def test_what_replaces_a_rule_taken_out_since_the_plan_is_left_out(store, how, caplog):
+    """The removal had nothing left to remove and was dropped, and the narrower rule was still added: access taken
+    away on purpose came back for the clients the plan had seen (#126)."""
+    _since(store, how, ("add", _https("10.0.9.9/32")))  # wanted already: not one of those left out
+    _since(store, how, ("remove", HTTPS_VPC))
+    out = (OUT, "-1", -1, -1, "10.9.0.0/16")
+    old = [("remove", HTTPS_VPC), ("add", _https("10.0.7.7/32")), ("add", _https("10.0.8.0/24")), ("add", _https("10.0.9.9/32"))]
+    got, reason = _propose(store, *old, ("remove", ALL_OUT), ("add", out), ("add", _https("192.168.0.9/32")))
+    assert got == [("add", "10.9.0.0/16"), ("add", "192.168.0.9/32"), ("remove", "0.0.0.0/0")]
+    assert "2 new rule(s) left out" in reason and "10.0.7.7/32" in caplog.text
+    n = len(store.requests())
+    with store, pytest.raises(Refused, match="no longer wanted.* its removal is approved.* add a rule for them"):
+        store.propose(ACCT, REGION, "alice", "from an older plan", "", [("sg-1", op, r, "") for op, r in old])
+    assert len(store.requests()) == n
+
+
+@pytest.mark.parametrize("held, since, asked, want", [
+    # still let in by another rule the request narrows
+    ([_https("10.0.7.0/24")], [("remove", HTTPS_VPC)],
+     [("remove", HTTPS_VPC), ("remove", _https("10.0.7.0/24")), ("add", _https("10.0.7.7/32"))],
+     [("add", "10.0.7.7/32"), ("remove", "10.0.7.0/24")]),
+    # sg_compact: one block for two rules, of which one went: the other keeps its own rule
+    ([_https("10.1.0.0/25"), _https("10.1.0.128/25")], [("remove", _https("10.1.0.0/25"))],
+     [("remove", _https("10.1.0.0/25")), ("remove", _https("10.1.0.128/25")), ("add", _https("10.1.0.0/24")), ("add", SSH_WORLD)],
+     [("add", "0.0.0.0/0")]),
+    # sg_tightener: wider in addresses and narrower in ports than the rule still there, so it covers neither that nor is covered
+    ([_p("tcp", 8000, 9000, "10.2.4.0/23"), _p("tcp", 8000, 9000, "10.0.0.0/8")], [("remove", _p("tcp", 8000, 9000, "10.0.0.0/8"))],
+     [("remove", _p("tcp", 8000, 9000, "10.0.0.0/8")), ("remove", _p("tcp", 8000, 9000, "10.2.4.0/23")),
+      ("add", _p("tcp", 8443, 8443, "10.2.0.0/16")), ("add", SSH_WORLD)], [("add", "0.0.0.0/0")]),
+    # a rule given back as it is, for clients a wider one lets in: gone since, it is a new rule, or they were cut off
+    ([_https("10.6.0.0/16"), _https("10.6.2.0/23")], [("remove", _https("10.6.2.0/23"))],
+     [("remove", _https("10.6.0.0/16")), ("remove", _https("10.6.2.0/23")), ("add", _https("10.6.2.0/23"))],
+     [("add", "10.6.2.0/23"), ("remove", "10.6.0.0/16")]),
+    # all traffic taken out: a rule for one port of it, in a block that is wider
+    ([_p("-1", -1, -1, "10.3.0.0/24")], [("remove", _p("-1", -1, -1, "10.3.0.0/24"))],
+     [("remove", _p("-1", -1, -1, "10.3.0.0/24")), ("add", _p("udp", 53, 53, "10.3.0.0/23")), ("add", _https("10.9.0.7/32"))], [("add", "10.9.0.7/32")]),
+    # ICMP: a type is no range, so the rule for type 3 does not let ping in
+    ([_p("icmp", 8, -1, "10.4.0.0/16"), _p("icmp", 3, -1, "10.4.0.0/16")], [("remove", _p("icmp", 8, -1, "10.4.0.0/16"))],
+     [("remove", _p("icmp", 8, -1, "10.4.0.0/16")), ("add", _p("icmp", 8, -1, "10.4.0.7/32")),
+      ("remove", _p("icmp", 3, -1, "10.4.0.0/16")), ("add", _p("icmp", 3, -1, "10.4.0.8/32"))], [("add", "10.4.0.8/32"), ("remove", "10.4.0.0/16")]),
+    # another protocol, another port and another direction are not what was taken out
+    ([_p("tcp", 80, 80, "10.5.0.0/16")], [("remove", _p("tcp", 80, 80, "10.5.0.0/16"))],
+     [("remove", _p("tcp", 80, 80, "10.5.0.0/16")), ("add", _p("udp", 80, 80, "10.5.0.1/32")), ("add", _p("tcp", 81, 81, "10.5.0.2/32")),
+      ("add", (OUT, "tcp", 80, 80, "10.5.0.3/32")), ("add", _p("tcp", 80, 80, "2001:db8::/64"))],
+     [("add", "10.5.0.1/32"), ("add", "10.5.0.2/32"), ("add", "10.5.0.3/32"), ("add", "2001:db8::/64")]),
+    # approved, not applied yet: narrowed, not retired, and a newer read saw one more client
+    ([], [("remove", HTTPS_VPC), ("add", _https("10.0.7.7/32"))],
+     [("remove", HTTPS_VPC), ("add", _https("10.0.7.7/32")), ("add", _https("10.0.7.8/32"))], [("add", "10.0.7.8/32")]),
+    # the same with narrower ports in a block that is wider than the rule's own
+    ([_p("tcp", 8000, 9000, "10.2.4.0/23")], [("remove", _p("tcp", 8000, 9000, "10.2.4.0/23")), ("add", _p("tcp", 8443, 8443, "10.2.0.0/16"))],
+     [("remove", _p("tcp", 8000, 9000, "10.2.4.0/23")), ("add", _p("tcp", 8443, 8443, "10.2.0.0/16")), ("add", _p("tcp", 8500, 8500, "10.2.4.5/32"))],
+     [("add", "10.2.4.5/32")]),
+    # retired by a request that adds something else to the group: that does not make it narrowed
+    ([], [("remove", HTTPS_VPC), ("add", SSH_WORLD)], [("remove", HTTPS_VPC), ("add", _https("10.0.7.7/32")), ("add", _https("192.168.0.9/32"))],
+     [("add", "192.168.0.9/32")]),
+])  # fmt: skip
+def test_what_replaces_a_rule_still_there_is_not(store, held, since, asked, want):
+    if held:
+        _since(store, "applied", *(("add", r) for r in held))
+    _since(store, "approved", *since)
+    assert _propose(store, *asked)[0] == want
+
+
+@pytest.mark.parametrize("how", ["approved", "applied"])
+@pytest.mark.parametrize("narrowed_to", [["10.0.7.7/32"], ["10.0.7.7/32", "10.0.8.0/24"]])
+def test_a_narrower_rule_taken_out_too_stays_out(store, how, narrowed_to):
+    """Narrowed by one request, and the narrower rule retired by the next. Until both were applied an older plan or an
+    older request brought it back: the first request still counted as a narrowing."""
+    old = [("remove", HTTPS_VPC), *(("add", _https(s)) for s in narrowed_to)]
+    with store:
+        rid = store.propose(ACCT, REGION, "alice", "the same, asked twice", "", [("sg-1", op, r, "") for op, r in old])
+    _since(store, how, *old)
+    _since(store, how, ("remove", _https("10.0.7.7/32")))
+    assert _propose(store, *old, ("add", SSH_WORLD))[0] == [("add", "0.0.0.0/0")]
+    with store, pytest.raises(Refused, match="out of date"):
+        store.decide(rid, "bob", True)
+    if len(narrowed_to) == 1:  # nothing is left of the rule: a client that only another plan saw stays out as well
+        assert _propose(store, old[0], ("add", _https("10.0.9.9/32")), ("add", _https("192.168.0.9/32")))[0] == [("add", "192.168.0.9/32")]
+
+
+def test_a_rule_taken_out_and_wanted_again_is_replaced(store):
+    """Its removal is still among the approved requests, and a later one put it back: sg_compact may merge it."""
+    other, next_to_it = _https("10.7.0.0/16"), _https("10.1.0.0/16")
+    _since(store, "applied", ("add", other), ("add", next_to_it))
+    for changes in ([("remove", HTTPS_VPC), ("remove", other)], [("add", HTTPS_VPC)]):
+        _since(store, "approved", *changes)
+    got = _propose(store, ("remove", HTTPS_VPC), ("remove", next_to_it), ("add", _https("10.0.0.0/15")), ("remove", other), ("add", _https("10.7.0.7/32")))[0]
+    assert got == [("add", "10.0.0.0/15"), ("remove", "10.0.0.0/16"), ("remove", "10.1.0.0/16")]
+
+
+def test_a_rule_added_outside_the_tool_is_still_narrowed(store):
+    """In AWS and not wanted, but nobody took it out here: a request from a read adds what replaces it, as before."""
+    outside = _https("172.16.0.0/16")
+    with store:
+        store.observe(ACCT, REGION, {"sg-1": group({HTTPS_VPC: "", ALL_OUT: "", outside: ""}), "sg-2": group({outside: ""})}, "reconciler")
+        rid = store.propose(ACCT, REGION, "alice", "another group's own", "", [("sg-2", "remove", outside, "")])
+        store.decide(rid, "bob", True)
+        # a merge is approved but is no list of rule changes, and a removal that was rejected took nothing out
+        store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status, decided_by, decided_at) VALUES "
+                         "(?, ?, ?, 'alice', 'merge', '', '{\"kind\": \"merge\"}', 'approved', 'bob', ?)", (sg_db._now(), ACCT, REGION, sg_db._now()))
+        store.db.execute("INSERT INTO requests (at, account, region, proposer, reason, ticket, changes, status) VALUES (?, ?, ?, 'alice', 'no', '', ?, "
+                         "'rejected')", (sg_db._now(), ACCT, REGION, json.dumps([{"group": "sg-1", "op": "remove", "rule": sg_db._rule_json(outside)}])))
+    got, reason = _propose(store, ("remove", outside), ("add", _https("172.16.0.7/32")))
+    assert got == [("add", "172.16.0.7/32")] and reason == "from an older plan"
+
+
+@pytest.mark.parametrize("since, ok", [([("remove", HTTPS_VPC)], False), ([("add", SSH_WORLD)], True),
+                                       ([("remove", HTTPS_VPC), ("add", _https("10.0.7.7/32")), ("add", _https("10.0.7.8/32"))], True)])  # fmt: skip
+def test_a_request_older_than_the_removal_is_not_approved(store, since, ok):
+    """It was right when it was made. Approved after the rule was taken out, it let the clients back in all the same."""
+    with store:
+        rid = store.propose(ACCT, REGION, "alice", "narrower", "", [("sg-1", "remove", HTTPS_VPC, ""), ("sg-1", "add", _https("10.0.7.7/32"), "")])
+    _since(store, "approved", *since)
+    before = store.rules(ACCT, REGION, "sg-1", "desired")
+    if ok:
+        with store:
+            store.decide(rid, "bob", True)
+        assert store._request(rid)["status"] == "approved" and _https("10.0.7.7/32") in store.rules(ACCT, REGION, "sg-1", "desired")
+        return
+    with store, pytest.raises(Refused, match="out of date"):
+        store.decide(rid, "bob", True)
+    assert store._request(rid)["status"] == "pending" and store.rules(ACCT, REGION, "sg-1", "desired") == before
+    with store:
+        store.decide(rid, "bob", False, "out of date")

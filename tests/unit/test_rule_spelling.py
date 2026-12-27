@@ -283,3 +283,20 @@ def test_the_fix_dialog_says_every_icmp_type_where_a_group_lets_others_in(accoun
         got = con.fix_refused({"account": ACCOUNT, "region": REGION, "eni": ENI, "src": "192.0.2.8", "proto": proto, "port": port})
         assert f"already lets others in on {what} to this interface" in got["recommend"]["why"] and got["what"] == what
     assert "already serves ${esc(f.what)}" in _page("sg_console.html")
+
+
+@pytest.mark.parametrize("ask", ["tighten", "remediate"])
+def test_a_rule_the_group_no_longer_wants_is_not_let_back_in_narrower(account, ask):
+    con = account(PERMS["tcp 443"], PERMS["ping"])
+    st = con.store()
+    with st:
+        st.set_approvals(False, ACTOR, "one person in this test")
+        st.propose(ACCOUNT, REGION, ACTOR, "retired", "", [(GID, "remove", _held(PERMS["tcp 443"]), "")])  # after the read
+        st.set_approvals(True, ACTOR, "and on again")
+    st.close()
+    before = len(_asked(con))
+    got = con.tighten({"account": ACCOUNT, "region": REGION}) if ask == "tighten" else \
+        con.remediate({"account": ACCOUNT, "days": 40, "groups": [GID]})["requests"][0]
+    assert got["left_out"].startswith("1 new rule(s) left out: what they would replace"), "said on the page"
+    new = _asked(con)[:-before]  # newest request first
+    assert sorted(new) == [("add", ("in", "icmp", 8, -1, "10.1.0.7/32")), ("remove", _held(PERMS["ping"]))]

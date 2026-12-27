@@ -125,6 +125,21 @@ python sg_db.py apply --region eu-west-1      # request 12 is marked applied onc
   `sg_compact plan` becomes one request with `propose --plan plan.json --reason "…"`. When the plan
   was made with `--no-coverage-check`, `propose` warns and the request's reason says so, so the
   approver can see that groups no flow log saw were planned too.
+- A plan or a read can ask to replace a rule that was taken out: one no longer wanted, and either gone from AWS
+  or removed by an approved request that adds no rule, still wanted, that lets in some of the same. The new rules
+  that would let its clients back in are left out. That counts every rule of the group taken out this way, not only
+  the one the plan names: when an approved request removed a /24 and the plan replaces the /8 around it, a client in
+  that /24 is left out too. A removal such a new rule was to make up for is left out with it, so nobody is cut
+  off. The request's reason and the page say how many. With nothing left to change there is no request. An
+  approved removal holds even when a newer read sees traffic through the rule, which AWS still has until it is
+  applied: if the clients should get in after all, add a rule for them.
+- A pending request that would do this because a rule went after it was made cannot be approved: reject it and
+  propose again. Remediate refuses a merge that lets in what one of its groups no longer wants.
+- Not checked: what a request does not name. A wider block from `sg_compact plan` can still cover a rule that the
+  plan left alone and that was removed since. A request for a rule that was no longer wanted when it was made (one
+  added outside the tool, or already narrowed) holds the new rules only, and can still be approved after the last
+  of the old ones is gone. And a merge is checked when it is asked for, not when it is approved or applied: when a
+  rule of one of its groups is taken out in between, reject the merge and ask again.
 - While approval is on, `sg_tightener apply` and `sg_compact apply` refuse and say to propose the
   plan. `sg_extend` (break-glass) and `revert` go straight through and are recorded as such.
 - `approvals off --reason "…"` (audited) makes the proposer's request approved at once, for a single

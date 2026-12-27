@@ -432,6 +432,16 @@ def totals(plan_groups: list[dict], merges: list[dict], groups: dict) -> dict:
 
 
 # ------------------------------------------------------------------------------------------- proposing
+def _changes(g: dict) -> list[tuple]:
+    """A planned group's changes as sg_db.Store.propose takes them."""
+    out = []
+    for r in g["rules"]:
+        if r["action"] in ACTIONABLE:
+            out.append((g["id"], "remove", _tup("in", r["proto"], r["from"], r["to"], r["source"]), r["desc"]))
+            out += [(g["id"], "add", _tup("in", n["proto"], n["from"], n["to"], n["source"]), r["desc"]) for n in r["new"]]
+    return out
+
+
 def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dict, chosen: list[str],
             merge_ids: list[str], actor: str, ticket: str = "") -> list[dict]:
     """The chosen groups' changes as one rule request per region, and each chosen merge as a request of its own
@@ -449,21 +459,32 @@ def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dic
         raise RemediateError(f"untick the merge of {'; of '.join(bad)} and propose again: a rule (in another account, or not "
                              "applied yet) names the group in brackets as its source or destination, so merging would "
                              "change who that rule lets through")  # fmt: skip
+    for m in merges:  # the merged rules come from the read and from what AWS holds: neither knows what is wanted no more
+        for x in m["members"]:
+            g = next(g for g in p["groups"] if (g["region"], g["id"]) == (m["region"], x["id"]))
+            want = store.rules(account, m["region"], x["id"], "desired")
+            ok = set(want)
+            for r in g["rules"]:
+                old, *new = _changes({**g, "rules": [r]}) or [("", "", None)]
+                ok |= {c[2] for c in new} if old[2] in want else set()
+            back = sorted((after(g, groups) | set(groups[m["region"]][x["id"]].get("out") or {})) - ok)
+            if back:
+                raise RemediateError(f"untick the merge of {' + '.join(y['name'] for y in m['members'])} and propose again: it would let in "
+                                     f"what {x['name']} no longer wants: {'; '.join(map(sg_db.rule_text, back[:3]))}"
+                                     f"{' and more' if len(back) > 3 else ''}. Apply or adopt the changes that wait in {m['region']}, "
+                                     "then read the account again")  # fmt: skip
     if not picked and not merges:
         raise RemediateError("nothing chosen to change")
-    made = []
+    made, refused = [], []
     days = p["have_days"] or p["days"]
     regions = sorted({g["region"] for g in picked} | {m["region"] for m in merges})
     for region in regions:
-        changes = []
-        for g in (x for x in picked if x["region"] == region):
-            for r in g["rules"]:
-                if r["action"] not in ACTIONABLE:
-                    continue
-                changes.append((g["id"], "remove", _tup("in", r["proto"], r["from"], r["to"], r["source"]), r["desc"]))
-                changes += [(g["id"], "add", _tup("in", n["proto"], n["from"], n["to"], n["source"]), r["desc"]) for n in r["new"]]
+        changes = [c for g in picked if g["region"] == region for c in _changes(g)]
         for m in (x for x in merges if x["region"] == region):
             have = after(next(g for g in p["groups"] if g["id"] == m["target"] and g["region"] == region), groups)
+            # a rule the target dropped before is not what the members' rules replace: left in, it would hold them back
+            want = store.rules(account, region, m["target"], "desired")
+            changes = [c for c in changes if c[:2] != (m["target"], "remove") or c[2] in want]
             changes += [(m["target"], "add", t, "merged") for t in
                         sorted(sg_db._rule_tuple(x) for x in m["union"]) if t not in have]  # fmt: skip
         n_rules = sum(1 for c in changes if c[1] == "remove")
@@ -474,10 +495,15 @@ def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dic
             reason = (f"Remediate {account} {region}: {len([g for g in picked if g['region'] == region])} group(s), "
                       f"{n_rules} rule(s) cut to what {rests_on:g} days of VPC flow logs show in use "
                       f"({cut:,} fewer IPv4 addresses let in)")  # fmt: skip
-            with store:
-                rid = store.propose(account, region, actor, reason, ticket, changes)
+            rid = None
+            try:
+                with store:
+                    rid = store.propose(account, region, actor, reason, ticket, changes)
+            except sg_db.Refused as exc:  # the other regions are still asked for, then this is said
+                refused.append(f"{region}: {exc}")
             if rid:
-                made.append({"id": rid, "kind": "rules", "region": region, "changes": len(changes)})
+                made.append({"id": rid, "kind": "rules", "region": region, "changes": len(changes),
+                             "left_out": sg_db.left_out(store._request(rid))})  # fmt: skip
         for m in (x for x in merges if x["region"] == region):
             members = [x["id"] for x in m["members"] if x["id"] != m["target"]]
             enis = {a["eni"]: sorted(a["groups"]) for a in assets.get(region) or [] if set(a["groups"]) & set(members)}
@@ -496,6 +522,9 @@ def propose(store: sg_db.Store, account: str, p: dict, groups: dict, assets: dic
                 if not store.approvals():
                     store._approve(mid, actor, "approvals are off")
             made.append({"id": mid, "kind": "merge", "region": region, "enis": len(enis)})
+    if refused:
+        others = f". Proposed all the same: {', '.join('#' + str(x['id']) for x in made)}" if made else ""
+        raise RemediateError("; ".join(refused) + others)
     return made
 
 

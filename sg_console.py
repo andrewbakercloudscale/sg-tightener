@@ -3488,7 +3488,8 @@ class Console:
             with st:
                 rid = st.propose(account, region, actor, str(body.get("reason") or ""), str(body.get("ticket") or ""),
                                  changes)  # fmt: skip
-            return {"id": rid, "status": st._request(rid)["status"] if rid else "nothing to change"}
+            r = st._request(rid) if rid else {"status": "nothing to change", "reason": ""}
+            return {"id": rid, "status": r["status"], "left_out": sg_db.left_out(r)}
         finally:
             st.close()
 

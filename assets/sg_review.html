@@ -606,17 +606,21 @@ details.xr-fold > summary { margin: 0 0 10px; }
   }
   async function fitPropose(btn) {
     const res = state.fit.res, plans = fitPlans(res), out = [];
+    let made = 0;
     btn.disabled = true; $("#fitDone").textContent = "Proposing…";
-    try {
-      for (const [region, plan] of Object.entries(plans)) {
-        const changes = plan.groups.flatMap((g) => [...g.revoke.map((p) => ["remove", p]), ...g.authorise.map((p) => ["add", p])].flatMap(([op, p]) => p.IpRanges.map((x) => ({ group: g.group_id, op, rule: { direction: "in", proto: p.IpProtocol, from: p.FromPort ?? -1, to: p.ToPort ?? -1, source: x.CidrIp, description: x.Description || "" } }))));
+    for (const [region, plan] of Object.entries(plans)) {
+      let said;
+      const changes = plan.groups.flatMap((g) => [...g.revoke.map((p) => ["remove", p]), ...g.authorise.map((p) => ["add", p])].flatMap(([op, p]) => p.IpRanges.map((x) => ({ group: g.group_id, op, rule: { direction: "in", proto: p.IpProtocol, from: p.FromPort ?? -1, to: p.ToPort ?? -1, source: x.CidrIp, description: x.Description || "" } }))));
+      try {
         const r = await fetch("/api/propose", { method: "POST", headers: { "Content-Type": "application/json", "X-SG-Token": DATA.console.token }, body: JSON.stringify({ account: DATA.account, region, reason: $("#fitWhy").value, changes }) });
         const j = await r.json();
-        if (!r.ok) throw new Error(j.error || r.statusText);
-        out.push(`${region}: request #${j.id} (${j.status})`);
-      }
-      $("#fitDone").textContent = `${out.join("; ")}. A second person approves it on the console's Requests tab, then Apply.`;
-    } catch (e) { $("#fitDone").textContent = `Not proposed: ${e.message}`; btn.disabled = false; }
+        if (r.ok && j.id) made++;
+        said = !r.ok ? `not proposed: ${j.error || r.statusText}` : j.id ? `request #${j.id} (${j.status})${j.left_out ? `, ${j.left_out}` : ""}` : j.status;
+      } catch (e) { said = `not proposed: ${e.message}`; }  // does not hide the requests made for the other regions
+      out.push(`${region}: ${said}`);
+    }
+    $("#fitDone").textContent = `${out.join("; ")}.${made ? " A second person approves it on the console's Requests tab, then Apply." : ""}`;
+    btn.disabled = made > 0;
   }
 
   // ---- blast radius: what one IP address can reach, now and after the Tighten settings
