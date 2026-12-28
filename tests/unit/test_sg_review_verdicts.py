@@ -23,7 +23,8 @@ def _data_dir(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def week():
-    doc = demo.build_doc(demo.ACCOUNT, time.time(), 7)
+    noon = 1798372800  # 2026-12-27. The made-up traffic differs by the hour of the day, and at some the client that moved is not in it
+    doc = demo.build_doc(demo.ACCOUNT, noon, 7)
     return doc, sg_review.build(doc, "1w", "", demo.INTERNAL, sg_review.parse_names(demo.NAMES))
 
 

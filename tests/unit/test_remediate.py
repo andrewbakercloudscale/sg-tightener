@@ -228,8 +228,8 @@ def test_propose_makes_a_rules_request_and_a_merge_request(world):
         st.close()
 
 
-@pytest.mark.parametrize("held, said", [(10.0, "10"), (0.0, "8"), (None, "8")], ids=["10 of 90", "a flow log made again a moment ago", "not known"])
-def test_a_request_says_the_days_its_rules_rest_on(held, said, world, monkeypatch):
+@pytest.mark.parametrize("held", [10.0, 0.0, None], ids=["10 of 90", "a flow log made again a moment ago", "not known"])
+def test_a_request_says_the_days_its_rules_rest_on(held, world, monkeypatch):
     """Its region was read for 10 days, another for 90: the request said 90."""
     c, plan = world["console"], rem.plan
 
@@ -248,7 +248,7 @@ def test_a_request_says_the_days_its_rules_rest_on(held, said, world, monkeypatc
     st = sg_db.Store(world["db"])
     try:
         (r,) = st.requests()
-        assert f"what {said}" in r["reason"] and "days of VPC flow logs show" in r["reason"] and p["have_days"] > 80
+        assert f"what {held or p['have_days']:g} days of VPC flow logs show" in r["reason"] and p["have_days"] > 80
     finally:
         st.close()
 

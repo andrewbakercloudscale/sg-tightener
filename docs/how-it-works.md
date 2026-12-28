@@ -529,8 +529,9 @@ review `plan.json` by hand.
   of the whole window, so for an interface that was up for part of it only it is
   lower than of its own time. What an interface that is
   gone lost holds no group back, and nor does a log whose format lacks the
-  fields for it (`analyse` says so). The review page does not look at
-  `SKIPDATA` yet.
+  fields for it (`analyse` says so). `sg_review` does not look at `SKIPDATA`
+  yet, so a list from `sg_review approved` holds no group back for it, and
+  Remediate can remove a rule used only then.
 * **Not narrowed to replies and scanners.** Security groups are stateful, so
   replies to connections a host opened are accepted whatever its rules say,
   and flow logs record them as inbound traffic to ports from 32768 up. A rule
