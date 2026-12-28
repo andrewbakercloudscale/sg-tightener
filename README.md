@@ -269,7 +269,7 @@ refers to them by id ([why](#security-groups-live-in-a-local-database-not-in-ter
 | | Groups on a Network Load Balancer behind a PrivateLink endpoint service (consumers' addresses are not in your flow logs) |
 | | Groups whose interfaces are not covered by the flow logs analysed |
 | | Groups on no network interface (launch templates, scaled to zero, standby), or only on interfaces attached to nothing or on stopped instances that saw none: no traffic can reach them, so none seen is not evidence |
-| | Groups on an interface of which AWS lost flow-log records (`SKIPDATA`) in 1% of the window or more |
+| | Groups on an interface of which AWS lost flow-log records (`SKIPDATA`) in 1% of the window or more, with a list from `analyse`: `sg_review` does not look for them |
 
 The `/24` cut-off is configurable with `--prefix-threshold`. Held-back groups
 are listed in the plan under `skipped_groups` with the reason. Replacements
@@ -282,7 +282,7 @@ grants a source's `/24`, for clients whose addresses change).
 
 | Version | Highlights |
 |---|---|
-| **5.70.0** | Safer removals: `plan` and Remediate keep rules where hours were cut or failed to read, `plan` holds back groups on stopped instances or where AWS lost too many records, and a rule taken out since the read stays out; `plan` narrows ports too; up to 100,000 rows a query; flow logs through a monitoring account. See the [changelog](CHANGELOG.md) before you upgrade |
+| **5.70.0** | Safer removals: `plan` and Remediate keep rules where hours were cut or failed to read, `plan` holds back groups on stopped instances or where `analyse` finds that AWS lost too many records, and a rule taken out since the read stays out; `plan` narrows ports too; up to 100,000 rows a query; flow logs through a monitoring account. See the [changelog](CHANGELOG.md) before you upgrade |
 | **5.69.0** | Every screen explained in plain language, long tables in pages of 50; idle load balancers; Examine (nmap) for internal addresses; faster rebuilds and a database index fix |
 | **5.68.0** | Common network issues found automatically (Valkey 6380, Kafka/STS churn, RDS idle resets, GitHub, late resets, Instana) with checks and fixes; report ranges 1.5-6x faster |
 | **5.67.0** | Approved scanners' scans hidden from Rejected traffic unless Show their scans is ticked |
